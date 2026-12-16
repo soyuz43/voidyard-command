@@ -31,6 +31,8 @@ var target_in_arc: bool = false
 var target_in_range: bool = false
 var line_of_sight: bool = false
 var total_shots: int = 0
+var mount_forward: Vector3 = Vector3(0.0, 0.0, -1.0)
+var mount_basis: Basis = Basis.IDENTITY
 
 func setup(p_spec: Dictionary, fire_control: Dictionary) -> void:
 	spec = p_spec
@@ -41,6 +43,13 @@ func setup(p_spec: Dictionary, fire_control: Dictionary) -> void:
 	tracking_tolerance_rad = deg_to_rad(maxf(float(spec.get("tracking_tolerance_deg", 0.0)), 0.0))
 	acquire_time = maxf(float(spec.get("acquire_time", 0.0)), 0.0)
 	acquiring_timeout = maxf(float(spec.get("acquiring_timeout", 0.0)), acquire_time)
+	var raw_mount_normal = spec.get("mount_normal", Vector3(0.0, 0.0, -1.0))
+	if raw_mount_normal is Array and raw_mount_normal.size() >= 3:
+		mount_forward = Vector3(float(raw_mount_normal[0]), float(raw_mount_normal[1]), float(raw_mount_normal[2]))
+	elif raw_mount_normal is Vector3:
+		mount_forward = raw_mount_normal
+	mount_forward = mount_forward.normalized() if mount_forward.length_squared() > 0.000001 else Vector3(0.0, 0.0, -1.0)
+	mount_basis = ModuleMountSystem.basis_for_forward(mount_forward)
 	cooldown_state_time = maxf(float(fire_control.get("cooldown_state_time", 0.0)), 0.0)
 	fire_interval = 1.0 / maxf(float(spec.get("fire_rate", 0.0)), 0.001)
 	rest_yaw = clampf(deg_to_rad(float(spec.get("rest_yaw_deg", 0.0))), -yaw_limit_rad, yaw_limit_rad)
@@ -83,7 +92,7 @@ func tick(delta: float, p_target, local_direction: Vector3, distance: float, los
 		_recenter(delta)
 		return _result(false, false, distance)
 
-	var desired := desired_angles(local_direction)
+	var desired := desired_angles(_to_mount_local(local_direction))
 	target_in_arc = is_angles_in_gimbal(desired.x, desired.y)
 	if not target_in_arc:
 		_set_idle_gate("arc")
@@ -141,8 +150,13 @@ func is_angles_in_gimbal(yaw: float, pitch: float) -> bool:
 	return absf(yaw) <= yaw_limit_rad + 0.0001 and absf(pitch) <= pitch_limit_rad + 0.0001
 
 func is_direction_in_arc(local_direction: Vector3) -> bool:
-	var angles := desired_angles(local_direction)
+	var angles := desired_angles(_to_mount_local(local_direction))
 	return is_angles_in_gimbal(angles.x, angles.y)
+
+func _to_mount_local(ship_local_direction: Vector3) -> Vector3:
+	if mount_basis == Basis.IDENTITY:
+		return ship_local_direction
+	return mount_basis.inverse() * ship_local_direction
 
 func _advance_traversal(delta: float, desired_yaw: float, desired_pitch: float) -> void:
 	var clamped_yaw := clampf(desired_yaw, -yaw_limit_rad, yaw_limit_rad)

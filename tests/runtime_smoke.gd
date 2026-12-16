@@ -12,7 +12,8 @@ func _ready() -> void:
 
 func _run() -> void:
 	var test_save_path := "res://.userdata/smoke_designs.json"
-	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("res://.userdata"))
+	var legacy_save_path := "res://.userdata/smoke_legacy_v1.json"
+	_ensure_temp_dir()
 	GameState.save_path = test_save_path
 	GameState.designs.clear()
 	var main = MainScene.instantiate()
@@ -27,48 +28,325 @@ func _run() -> void:
 	shipyard._select_hull("bastion_frigate")
 	await get_tree().process_frame
 	_check(shipyard._selected_hull_id == "bastion_frigate", "Hull switching updates the shipyard.")
-	_check(shipyard._slot_options.size() == 14, "Bastion exposes fourteen module slots.")
+	var editor: ShipyardEditor = shipyard._editor
+	_check(
+		editor != null and editor._graph != null and editor._viewport != null and editor._viewport_container != null,
+		"Graph shipyard creates its 3D editor SubViewport and skeleton graph."
+	)
+	_check(
+		editor != null and editor._viewport.size.x > 0.0 and editor._viewport.size.y > 0.0,
+		"Shipyard SubViewport receives a usable display size."
+	)
+	_check(
+		shipyard._debug_button != null and shipyard._tool_buttons.size() == ShipyardEditor.TOOL_LABELS.size(),
+		"Shipyard exposes graph tools and a debug toggle."
+	)
 
-	var option: OptionButton = shipyard._slot_options.get("weapon_0")
-	var rail_index := _find_option_index(option, "rail_cannon")
-	_check(rail_index > 0, "Rail Cannon is available to weapon slots.")
-	if rail_index > 0:
-		option.select(rail_index)
-		option.item_selected.emit(rail_index)
-		await get_tree().process_frame
-	_check(str(shipyard._design.assignments.get("weapon_0", "")) == "rail_cannon", "Slot edit updates the design.")
-	_check(int(shipyard._stats.get("weapon_count", 0)) == 4, "Slot edit recalculates combat stats.")
-	_check(not bool(shipyard._validation.get("valid", true)), "Power deficit invalidates the edited blueprint.")
-	_check(shipyard._test_button.disabled, "Battle Test disables for an invalid blueprint.")
+	shipyard._on_new_skeleton_pressed()
+	await get_tree().process_frame
+	var core_id := MaterialLibrary.get_core_node_id(Catalog.shipbuilding)
+	_check(
+		shipyard._design.nodes.size() == 1 and str(shipyard._design.nodes[0].get("id", "")) == core_id,
+		"New skeleton starts from the core node."
+	)
+	_check(
+		not bool(shipyard._validation.get("valid", true)) and shipyard._test_button.disabled,
+		"Core-only skeleton is blocked until engines and structure are added."
+	)
 
-	var pulse_index := _find_option_index(option, "pulse_laser")
-	if pulse_index > 0:
-		option.select(pulse_index)
-		option.item_selected.emit(pulse_index)
-		await get_tree().process_frame
-	_check(bool(shipyard._validation.get("valid", false)), "Restoring the pulse laser makes the blueprint valid.")
-	_check(not shipyard._test_button.disabled, "Battle Test enables for a valid blueprint.")
+	var n1: Dictionary = editor.add_node_at_grid(Vector3(0.24, 2.26, 0.12))
+	var n1_pos := SkeletonGraph.array_to_vector(n1.get("pos", []))
+	_check(
+		n1_pos.is_equal_approx(Vector3(0.0, 2.5, 0.0)),
+		"Placed nodes quantize deterministically to the configured 0.5 grid."
+	)
+	_check(
+		int(shipyard._stats.get("node_count", 0)) == 2 and shipyard._stat_labels.get("structure") != null,
+		"Live stats update immediately after placing a node."
+	)
+	var n2: Dictionary = editor.add_node_at_grid(Vector3(2.5, 0.0, 0.0))
+	var n3: Dictionary = editor.add_node_at_grid(Vector3(0.0, -2.5, 0.0))
+	var n4: Dictionary = editor.add_node_at_grid(Vector3(-2.5, 0.0, 0.0))
+	var n1_id := str(n1.get("id", ""))
+	var n2_id := str(n2.get("id", ""))
+	var n3_id := str(n3.get("id", ""))
+	var n4_id := str(n4.get("id", ""))
 
-	shipyard._name_edit.text = "Persisted Bastion"
-	shipyard._on_name_changed("Persisted Bastion")
+	editor.set_depth_offset(1.0)
+	var depth_node: Dictionary = editor.add_node_at_grid(Vector3(1.0, 1.5, 1.0))
+	_check(
+		absf(editor.depth_offset - 1.0) < 0.001 and absf(SkeletonGraph.array_to_vector(depth_node.get("pos", [])).z - 1.0) < 0.001,
+		"Depth stepping places nodes on an off-plane Z grid layer."
+	)
+	editor.delete_selection()
+	editor.set_depth_offset(0.0)
+	_check(int(shipyard._stats.get("node_count", 0)) == 5, "Depth test node deletes cleanly before continuing the build.")
+
+	var e1: Dictionary = editor.add_edge_between(core_id, n1_id, "steel", "keel_beam")
+	var e2: Dictionary = editor.add_edge_between(core_id, n2_id, "steel", "keel_beam")
+	var e3: Dictionary = editor.add_edge_between(core_id, n3_id, "steel", "keel_beam")
+	var e4: Dictionary = editor.add_edge_between(core_id, n4_id, "steel", "keel_beam")
+	var e5: Dictionary = editor.add_edge_between(n1_id, n2_id, "aluminum", "cross_brace")
+	var e6: Dictionary = editor.add_edge_between(n2_id, n3_id, "aluminum", "cross_brace")
+	var e7: Dictionary = editor.add_edge_between(n3_id, n4_id, "aluminum", "cross_brace")
+	var e8: Dictionary = editor.add_edge_between(n4_id, n1_id, "aluminum", "cross_brace")
+	var e1_id := str(e1.get("id", ""))
+	var e2_id := str(e2.get("id", ""))
+	var e5_id := str(e5.get("id", ""))
+	var e6_id := str(e6.get("id", ""))
+	var e7_id := str(e7.get("id", ""))
+	var e8_id := str(e8.get("id", ""))
+	_check(
+		not e1.is_empty() and not e8.is_empty() and int(shipyard._stats.get("edge_count", 0)) == 8,
+		"Drawing edges with steel and aluminum girders updates the graph and live edge count."
+	)
+	var mass_after_edges := float(shipyard._stats.get("mass", 0.0))
+	_check(
+		mass_after_edges > 0.0 and str(shipyard._stat_labels.get("mass").text) == "%.1f t" % mass_after_edges,
+		"Girder mass flows into the live stat panel."
+	)
+
+	var old_section := float(editor._graph.get_edge(e1_id).get("section_rating", 0.0))
+	var edge_mass_before_update := float(shipyard._stats.get("edge_mass", 0.0))
+	editor.select_object("edge", e1_id)
+	var edge_updated := editor.update_selected_edge("aluminum", "truss_strut")
+	var stored_e1: Dictionary = editor._graph.get_edge(e1_id)
+	_check(
+		edge_updated and str(stored_e1.get("material", "")) == "aluminum" and str(stored_e1.get("girder_type", "")) == "truss_strut"
+		and float(stored_e1.get("section_rating", 0.0)) > 0.0 and float(stored_e1.get("section_rating", 0.0)) < old_section,
+		"Per-edge material and girder edits update the selected girder and section rating."
+	)
+	_check(
+		absf(float(shipyard._stats.get("edge_mass", 0.0)) - edge_mass_before_update) > 0.01,
+		"Changing girder material/type recalculates edge mass live."
+	)
+
+	var p1: Dictionary = editor.plate_edge(e5_id, "+x", "steel", 0.1)
+	var p2: Dictionary = editor.plate_edge(e6_id, "-z", "steel", 0.1)
+	var p3: Dictionary = editor.plate_edge(e7_id, "-x", "steel", 0.1)
+	var p4: Dictionary = editor.plate_edge(e8_id, "+z", "steel", 0.1)
+	var p1_id := str(p1.get("id", ""))
+	var panel_mass := float(shipyard._stats.get("panel_mass", 0.0))
+	var armor_by_facing: Dictionary = shipyard._stats.get("armor_by_facing", {})
+	_check(
+		not p1.is_empty() and not p4.is_empty() and int(shipyard._stats.get("panel_count", 0)) == 4 and panel_mass > 0.0,
+		"Plating edges adds panels and live panel mass."
+	)
+	_check(
+		float(armor_by_facing.get("fore", 0.0)) > 0.0 and float(armor_by_facing.get("starboard", 0.0)) > 0.0
+		and float(armor_by_facing.get("aft", 0.0)) > 0.0 and float(armor_by_facing.get("port", 0.0)) > 0.0,
+		"Panel faces map to all four existing directional armor arcs."
+	)
+	var armor_label = shipyard._stat_labels.get("armor_facings")
+	_check(
+		armor_label != null and not str(armor_label.text).contains("--") and str(armor_label.text).contains("F"),
+		"Armor by facing is visible in the live stat panel."
+	)
+
+	var reactor_a: Dictionary = editor.mount_module(core_id, "fusion_core", "+y")
+	editor.mount_module(core_id, "fusion_core", "+y")
+	var engine_a: Dictionary = editor.mount_module(n4_id, "plasma_drive", "+x")
+	var engine_b: Dictionary = editor.mount_module(n4_id, "plasma_drive", "+x")
+	editor.mount_module(core_id, "deflector_mk1", "+y")
+	editor.mount_module(n1_id, "pulse_laser", "+x")
+	editor.mount_module(n3_id, "pulse_laser", "+x")
+	var engine_a_id := str(engine_a.get("id", ""))
+	var engine_b_id := str(engine_b.get("id", ""))
+	var stored_engine_a := _entry_by_id(shipyard._design.modules, engine_a_id)
+	var stored_engine_b := _entry_by_id(shipyard._design.modules, engine_b_id)
+	_check(
+		not reactor_a.is_empty() and not engine_a.is_empty() and int(shipyard._stats.get("module_count", 0)) == 7,
+		"Mounting reactor, engine, shield, and weapon modules updates the graph module count."
+	)
+	_check(
+		stored_engine_a.get("normal", []) == [1.0, 0.0, 0.0] and stored_engine_b.get("normal", []) == [1.0, 0.0, 0.0]
+		and reactor_a.get("normal", []) == [0.0, 1.0, 0.0],
+		"Module mounts store their hardpoint orientation normal."
+	)
+
+	var stats: Dictionary = shipyard._stats
+	var expected_stats: Dictionary = ShipCalculator.calculate_design(
+		Catalog.get_hull("bastion_frigate"),
+		shipyard._design,
+		Catalog.components,
+		Catalog.get_combat_config(),
+		Catalog.shipbuilding
+	)
+	_check(
+		bool(stats.get("graph_mode", false)) and int(stats.get("engine_count", 0)) == 2
+		and int(stats.get("shield_count", 0)) == 1 and int(stats.get("weapon_count", 0)) == 2
+		and float(stats.get("thrust", 0.0)) > 0.0 and float(stats.get("power_balance", 0.0)) >= 0.0
+		and float(stats.get("weapon_dps", 0.0)) > 0.0 and float(stats.get("max_weapon_range", 0.0)) > 0.0
+		and float(stats.get("average_accuracy", 0.0)) > 0.0,
+		"Graph modules feed power, crew, thrust, shield, weapon, and accuracy stats."
+	)
+	_check(
+		absf(float(stats.get("mass", 0.0)) - float(expected_stats.get("mass", 0.0))) < 0.001
+		and absf(float(stats.get("thrust", 0.0)) - float(expected_stats.get("thrust", 0.0))) < 0.001
+		and int(stats.get("cost", 0)) == int(expected_stats.get("cost", 0))
+		and absf(float(stats.get("build_time", 0.0)) - float(expected_stats.get("build_time", 0.0))) < 0.001,
+		"Shipyard live stats match the single ShipCalculator source of truth."
+	)
+	_check(
+		str(shipyard._stat_labels.get("thrust").text) == "%.0f" % float(stats.get("thrust", 0.0))
+		and str(shipyard._cost_label.text) == "%d cr" % int(stats.get("cost", 0))
+		and str(shipyard._time_label.text) == "%.0f s" % float(stats.get("build_time", 0.0)),
+		"Thrust, cost, and build time labels refresh after module mounts."
+	)
+	_check(
+		bool(shipyard._validation.get("valid", false)) and not shipyard._test_button.disabled,
+		"Completed graph blueprint passes blocking validation and enables Battle Test."
+	)
+
+	var hover_text := editor.get_hover_text_for_edge(e2_id)
+	_check(
+		hover_text.contains("steel") and hover_text.contains("keel_beam") and hover_text.contains("axial")
+		and hover_text.contains("bend") and hover_text.contains("stress") and hover_text.contains("fatigue"),
+		"Girder hover readout includes material, load, bending, stress, and reserved fatigue data."
+	)
+
+	shipyard._on_debug_pressed()
+	var debug_counts: Dictionary = editor.get_last_debug_counts()
+	_check(
+		editor.debug_enabled and shipyard._debug_button.text.contains("ON")
+		and int(debug_counts.get("stress_edges", 0)) == 8
+		and int(debug_counts.get("panel_normals", 0)) == 4
+		and int(debug_counts.get("thrust_arrows", 0)) == 2
+		and int(debug_counts.get("node_ids", 0)) == 5
+		and int(debug_counts.get("edge_ids", 0)) == 8
+		and int(debug_counts.get("grid_lines", 0)) > 0,
+		"Shipyard debug overlay draws stress heatmap, thrust arrows, panel normals, IDs, and grid."
+	)
+	shipyard._on_debug_pressed()
+	var debug_off_counts: Dictionary = editor.get_last_debug_counts()
+	_check(
+		not editor.debug_enabled and not shipyard._debug_button.text.contains("ON")
+		and int(debug_off_counts.get("stress_edges", -1)) == 0,
+		"Toggling the debug overlay off clears its geometry and counts."
+	)
+
+	var mass_before_delete := float(shipyard._stats.get("mass", 0.0))
+	var panel_mass_before_delete := float(shipyard._stats.get("panel_mass", 0.0))
+	editor.select_object("panel", p1_id)
+	var deleted := editor.delete_selection()
+	_check(
+		deleted and int(shipyard._stats.get("panel_count", -1)) == 3
+		and float(shipyard._stats.get("panel_mass", 0.0)) < panel_mass_before_delete,
+		"Deleting a selected panel updates graph counts and live mass."
+	)
+	_check(not shipyard._undo_button.disabled, "Undo is enabled after a graph mutation.")
+	shipyard._on_undo_pressed()
+	_check(
+		int(shipyard._stats.get("panel_count", 0)) == 4
+		and absf(float(shipyard._stats.get("mass", 0.0)) - mass_before_delete) < 0.001
+		and not shipyard._redo_button.disabled,
+		"Undo restores the deleted panel and its live stats."
+	)
+	shipyard._on_redo_pressed()
+	_check(int(shipyard._stats.get("panel_count", 0)) == 3, "Redo reapplies the graph deletion and live stats.")
+	shipyard._on_undo_pressed()
+	_check(
+		int(shipyard._stats.get("panel_count", 0)) == 4
+		and absf(float(shipyard._stats.get("mass", 0.0)) - mass_before_delete) < 0.001
+		and bool(shipyard._validation.get("valid", false)),
+		"Undo restores the battle-ready graph after redo verification."
+	)
+
+	var orphan: Dictionary = editor.add_node_at_grid(Vector3(0.0, -1.5, 0.0))
+	var orphan_id := str(orphan.get("id", ""))
+	var disconnected_errors := _validation_error_text(shipyard._validation)
+	_check(
+		not bool(shipyard._validation.get("valid", true)) and shipyard._test_button.disabled,
+		"Disconnected structure is a blocking validation error."
+	)
+	_check(
+		disconnected_errors.contains("Disconnected structure") and disconnected_errors.contains(orphan_id),
+		"Disconnected validation identifies the orphaned node ID."
+	)
+	shipyard._on_undo_pressed()
+	_check(
+		int(shipyard._stats.get("node_count", 0)) == 5 and bool(shipyard._validation.get("valid", false))
+		and not shipyard._test_button.disabled,
+		"Undoing an orphan node restores connectivity and battle readiness."
+	)
+
+	shipyard._design.fatigue[e1_id] = 0.125
+	shipyard._refresh_calculations()
+	var fatigue_hover := editor.get_hover_text_for_edge(e1_id)
+	_check(
+		fatigue_hover.contains("fatigue 0.1250")
+		and absf(float(shipyard._stats.get("mass", 0.0)) - float(expected_stats.get("mass", 0.0))) < 0.001,
+		"Reserved fatigue is displayed in hover data without changing derived stats."
+	)
+
+	shipyard._name_edit.text = "Smoke Graph Bastion"
+	shipyard._on_name_changed("Smoke Graph Bastion")
 	shipyard._on_save_pressed()
-	_check(GameState.designs.has("bastion_frigate"), "Shipyard Save stores the current blueprint.")
-	_check(FileAccess.file_exists(test_save_path), "Shipyard Save writes the JSON file.")
-	var expected_assignments: Dictionary = shipyard._design.assignments.duplicate(true)
+	_check(
+		GameState.designs.has("bastion_frigate") and FileAccess.file_exists(test_save_path),
+		"Shipyard Save persists the graph blueprint and writes JSON."
+	)
+	var expected_blueprint: Dictionary = BlueprintSerializer.to_dict(shipyard._design, Catalog.shipbuilding)
+	var expected_json: String = BlueprintSerializer.stringify(shipyard._design, false, Catalog.shipbuilding)
+	var required_keys := ["version", "hull_class", "grid_unit", "nodes", "edges", "panels", "modules", "fatigue"]
+	var schema_ok := int(expected_blueprint.get("version", 0)) == 2 and expected_blueprint.size() == required_keys.size()
+	for key in required_keys:
+		schema_ok = schema_ok and expected_blueprint.has(key)
+	_check(schema_ok, "Blueprint v2 exposes the required top-level schema fields.")
+	var saved_payload = JSON.parse_string(FileAccess.get_file_as_string(test_save_path))
+	var storage_wrapper_ok := false
+	if saved_payload is Dictionary:
+		var payload: Dictionary = saved_payload
+		var saved_designs = payload.get("designs", {})
+		storage_wrapper_ok = (
+			int(payload.get("version", 0)) == 2
+			and saved_designs is Dictionary
+			and (saved_designs as Dictionary).has("bastion_frigate")
+		)
+	_check(storage_wrapper_ok, "Saved persistence file uses the version 2 design wrapper.")
 	GameState.designs.clear()
 	GameState._load_saved_designs()
-	var loaded_design = GameState.get_design_for_hull("bastion_frigate")
-	_check(loaded_design.name == "Persisted Bastion", "Saved design name persists through reload.")
-	_check(loaded_design.assignments == expected_assignments, "Saved module assignments persist through reload.")
-	shipyard._on_reset_pressed()
-	_check(not GameState.designs.has("bastion_frigate"), "Shipyard Reset clears the saved blueprint.")
-	_check(shipyard._design.name == "Bastion Line Cruiser", "Shipyard Reset restores the stock design.")
-	_check(not shipyard._test_button.disabled, "Reset stock blueprint is battle-ready.")
-	_check(shipyard._design.assignments == shipyard._stats.get("assignments", {}), "Reset stock blueprint has valid assignments.")
-	DirAccess.remove_absolute(ProjectSettings.globalize_path(test_save_path))
-	GameState.save_path = GameState.SAVE_PATH
+	var loaded_design: ShipDesign = GameState.get_design_for_hull("bastion_frigate")
+	var loaded_json: String = BlueprintSerializer.stringify(loaded_design, false, Catalog.shipbuilding)
+	var loaded_stats := ShipCalculator.calculate_design(
+		Catalog.get_hull("bastion_frigate"),
+		loaded_design,
+		Catalog.components,
+		Catalog.get_combat_config(),
+		Catalog.shipbuilding
+	)
+	_check(
+		loaded_design.name == "Smoke Graph Bastion" and loaded_json == expected_json and int(loaded_design.version) == 2,
+		"Blueprint v2 survives a save/load round trip deterministically."
+	)
+	_check(
+		absf(float(loaded_stats.get("mass", 0.0)) - float(expected_stats.get("mass", 0.0))) < 0.001
+		and absf(float(loaded_stats.get("thrust", 0.0)) - float(expected_stats.get("thrust", 0.0))) < 0.001
+		and int(loaded_stats.get("cost", 0)) == int(expected_stats.get("cost", 0)),
+		"Reloaded graph blueprint reproduces mass, thrust, and cost."
+	)
 
-	main._show_battle(shipyard._design.duplicate_design())
+	_write_legacy_fixture(legacy_save_path)
+	GameState.save_path = legacy_save_path
+	GameState.designs.clear()
+	GameState._load_saved_designs()
+	var migrated_design: ShipDesign = GameState.get_design_for_hull("bastion_frigate")
+	var migrated_types: Dictionary = {}
+	for module in migrated_design.modules:
+		migrated_types[str(module.get("type", ""))] = true
+	_check(
+		int(migrated_design.version) == 2 and migrated_design.name == "Legacy Bastion"
+		and migrated_design.nodes.size() > 1 and migrated_design.edges.size() > 0,
+		"Legacy v1 blueprint loads by migrating onto a default graph skeleton."
+	)
+	_check(
+		migrated_types.has("fusion_core") and migrated_types.has("plasma_drive") and migrated_types.has("pulse_laser"),
+		"Migrated v1 slot assignments become mounted graph modules."
+	)
+	GameState.save_path = test_save_path
+
+	var graph_built_design: ShipDesign = shipyard._design.duplicate_design()
+	main._show_battle(graph_built_design)
 	await get_tree().process_frame
 	await get_tree().process_frame
 	var battle = main._current_screen
@@ -77,6 +355,37 @@ func _run() -> void:
 	_check(battle._camera != null, "Battle creates the tactical camera.")
 	_check(battle._selection_box != null, "Battle creates the selection overlay.")
 	var trial_design: ShipDesign = battle._player_design.duplicate_design()
+	var expected_battle_stats: Dictionary = ShipCalculator.calculate_design(
+		Catalog.get_hull("bastion_frigate"),
+		graph_built_design,
+		Catalog.components,
+		Catalog.get_combat_config(),
+		Catalog.shipbuilding
+	)
+	_check(
+		int(battle._player_design.nodes.size()) == 5 and int(battle._player_design.edges.size()) == 8
+		and int(battle._player_design.panels.size()) == 4 and int(battle._player_design.modules.size()) == 7,
+		"Battle trial consumes the graph-built blueprint through the same pipeline."
+	)
+	_check(
+		absf(float(battle._player_stats.get("mass", 0.0)) - float(expected_battle_stats.get("mass", 0.0))) < 0.001
+		and absf(float(battle._player_stats.get("thrust", 0.0)) - float(expected_battle_stats.get("thrust", 0.0))) < 0.001
+		and absf(float(battle._player_stats.get("max_speed", 0.0)) - float(expected_battle_stats.get("max_speed", 0.0))) < 0.001,
+		"2v2 trial uses graph-derived mass, thrust, and speed."
+	)
+	var stock_enemy_design: ShipDesign = Catalog.make_default_design("bastion_frigate")
+	_check(
+		battle._enemy_design.nodes.size() == stock_enemy_design.nodes.size()
+		and battle._enemy_design.edges.size() == stock_enemy_design.edges.size(),
+		"Stock enemy remains a default graph-built design."
+	)
+	var graph_player_ship: ShipController = battle._player_ships[0]
+	_check(
+		absf(float(graph_player_ship.stats.get("mass", 0.0)) - float(expected_battle_stats.get("mass", 0.0))) < 0.001
+		and absf(float(graph_player_ship.stats.get("thrust", 0.0)) - float(expected_battle_stats.get("thrust", 0.0))) < 0.001
+		and absf(graph_player_ship.max_speed - float(expected_battle_stats.get("max_speed", 0.0))) < 0.001,
+		"Spawned graph-built ship carries the solver aggregate into flight simulation."
+	)
 
 	var mover: ShipController = battle._player_ships[0]
 	var start_position := mover.global_position
@@ -485,13 +794,60 @@ func _scenario_move_to_obstacle(main, trial_design: ShipDesign) -> void:
 	_check(player.get_order_preview().is_empty(), "Move to an obstacle-projected destination completes.")
 	_check(player.global_position.distance_to(obstacle_position) >= obstacle_radius, "Ship remains outside obstacle geometry after arrival.")
 
-func _find_option_index(option: OptionButton, component_id: String) -> int:
-	if option == null:
-		return -1
-	for index in range(option.item_count):
-		if str(option.get_item_metadata(index)) == component_id:
-			return index
-	return -1
+func _ensure_temp_dir() -> void:
+	var directory := ProjectSettings.globalize_path("res://.userdata")
+	if not DirAccess.dir_exists_absolute(directory):
+		DirAccess.make_dir_recursive_absolute(directory)
+
+func _entry_by_id(entries: Array, entry_id: String) -> Dictionary:
+	for raw in entries:
+		if raw is Dictionary and str((raw as Dictionary).get("id", "")) == entry_id:
+			return raw
+	return {}
+
+func _validation_error_text(validation: Dictionary) -> String:
+	var messages := PackedStringArray()
+	for raw in validation.get("errors", []):
+		messages.append(str(raw))
+	return "\n".join(messages)
+
+func _write_legacy_fixture(path: String) -> void:
+	var payload := {
+		"version": 1,
+		"designs": {
+			"bastion_frigate": {
+				"version": 1,
+				"design_id": "legacy_bastion",
+				"name": "Legacy Bastion",
+				"hull_id": "bastion_frigate",
+				"assignments": {
+					"reactor_0": "fusion_core",
+					"reactor_1": "fusion_core",
+					"engine_0": "plasma_drive",
+					"engine_1": "plasma_drive",
+					"shield_0": "deflector_mk1",
+					"shield_1": "deflector_mk2",
+					"weapon_0": "pulse_laser",
+					"weapon_1": "pulse_laser",
+					"weapon_2": "plasma_battery",
+					"weapon_3": "plasma_battery",
+					"armor_0": "ceramic_plating",
+					"armor_1": "composite_plating",
+					"utility_0": "targeting_uplink",
+					"utility_1": "damage_control"
+				}
+			}
+		}
+	}
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if file != null:
+		file.store_string(JSON.stringify(payload, "\t"))
+		file.close()
+
+func _cleanup_temp_files() -> void:
+	for path in ["res://.userdata/smoke_designs.json", "res://.userdata/smoke_legacy_v1.json"]:
+		if FileAccess.file_exists(str(path)):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(str(path)))
 
 func _check(condition: bool, description: String) -> void:
 	_checks += 1
@@ -499,6 +855,8 @@ func _check(condition: bool, description: String) -> void:
 		_failures.append(description)
 
 func _finish() -> void:
+	_cleanup_temp_files()
+	GameState.save_path = GameState.SAVE_PATH
 	get_tree().paused = false
 	if _failures.is_empty():
 		print("RUNTIME SMOKE OK: %d checks passed." % _checks)

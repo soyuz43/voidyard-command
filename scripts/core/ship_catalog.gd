@@ -3,12 +3,14 @@ extends Node
 const HULLS_PATH := "res://data/hulls.json"
 const COMPONENTS_PATH := "res://data/components.json"
 const COMBAT_PATH := "res://data/combat.json"
+const SHIPBUILDING_PATH := "res://data/shipbuilding.json"
 
 var hulls: Dictionary = {}
 var hull_order: Array[String] = []
 var components: Dictionary = {}
 var components_by_category: Dictionary = {}
 var combat: Dictionary = {}
+var shipbuilding: Dictionary = {}
 var load_error: String = ""
 
 func _ready() -> void:
@@ -20,6 +22,7 @@ func reload() -> void:
 	components.clear()
 	components_by_category.clear()
 	combat.clear()
+	shipbuilding.clear()
 	load_error = ""
 	for category in ShipCalculator.CATEGORY_ORDER:
 		components_by_category[category] = []
@@ -33,6 +36,9 @@ func reload() -> void:
 	var combat_doc = _read_json(COMBAT_PATH)
 	if combat_doc != null:
 		_parse_combat(combat_doc)
+	var shipbuilding_doc = _read_json(SHIPBUILDING_PATH)
+	if shipbuilding_doc != null:
+		_parse_shipbuilding(shipbuilding_doc)
 
 func _read_json(path: String) -> Variant:
 	if not FileAccess.file_exists(path):
@@ -93,6 +99,12 @@ func _parse_combat(data: Variant) -> void:
 		return
 	combat = data
 
+func _parse_shipbuilding(data: Variant) -> void:
+	if typeof(data) != TYPE_DICTIONARY:
+		load_error = "Shipbuilding configuration root must be an object."
+		return
+	shipbuilding = data
+
 func get_hull(hull_id: String) -> Dictionary:
 	return hulls.get(hull_id, {})
 
@@ -104,6 +116,21 @@ func get_components_for(category: String) -> Array:
 
 func get_combat_config() -> Dictionary:
 	return combat
+
+func get_shipbuilding_config() -> Dictionary:
+	return shipbuilding
+
+func get_hull_budget(hull_id: String) -> Dictionary:
+	return MaterialLibrary.get_hull_budget(hull_id, shipbuilding)
+
+func get_girder_types() -> Dictionary:
+	return MaterialLibrary.get_girder_types(shipbuilding)
+
+func get_available_materials() -> Dictionary:
+	return MaterialLibrary.get_materials(shipbuilding, false)
+
+func get_all_materials() -> Dictionary:
+	return MaterialLibrary.get_materials(shipbuilding, true)
 
 func get_formation_template(template_id: String) -> Dictionary:
 	var formations: Dictionary = combat.get("formations", {})
@@ -118,17 +145,24 @@ func get_roe_states() -> Dictionary:
 
 func make_default_design(hull_id: String) -> ShipDesign:
 	var hull: Dictionary = get_hull(hull_id)
-	var design := ShipDesign.new()
-	design.design_id = hull_id
-	design.hull_id = hull_id
-	design.name = str(hull.get("default_name", hull.get("name", "Unnamed Design")))
-	var loadout = hull.get("default_loadout", {})
-	if loadout is Dictionary:
-		for slot_key in loadout.keys():
-			var component_id := str(loadout[slot_key])
-			if components.has(component_id):
-				design.assignments[str(slot_key)] = component_id
+	var blueprint := BlueprintSerializer.create_default_blueprint(hull_id, hull, components, shipbuilding)
+	var storage := {
+		"design_id": hull_id,
+		"name": str(hull.get("default_name", hull.get("name", "Unnamed Design"))),
+		"blueprint": blueprint
+	}
+	var design := ShipDesign.from_storage_dict(storage, shipbuilding)
 	return design
+
+func make_empty_design(hull_id: String) -> ShipDesign:
+	var hull: Dictionary = get_hull(hull_id)
+	var blueprint := BlueprintSerializer.create_empty_blueprint(hull_id, shipbuilding)
+	var storage := {
+		"design_id": hull_id,
+		"name": "%s Custom" % str(hull.get("name", "Custom Hull")),
+		"blueprint": blueprint
+	}
+	return ShipDesign.from_storage_dict(storage, shipbuilding)
 
 func component_summary(component: Dictionary) -> String:
 	var category := str(component.get("category", ""))

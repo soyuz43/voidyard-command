@@ -2,51 +2,48 @@ extends Control
 
 signal battle_requested(design: ShipDesign)
 
-const CATEGORY_SECTIONS := {
-	"reactor": "REACTORS",
-	"engine": "ENGINES",
-	"shield": "SHIELD PROJECTORS",
-	"weapon": "WEAPONS",
-	"armor": "ARMOR",
-	"utility": "UTILITY SYSTEMS"
-}
 const STAT_DEFINITIONS := [
-	["hull_hp", "Hull Integrity"],
-	["armor", "Armor"],
-	["shield", "Shield / Regen"],
-	["hull_repair", "Hull Repair"],
-	["weapon_dps", "Weapon DPS"],
-	["weapon_effective_dps", "Effective DPS"],
-	["mounts", "Mounts / Traversal"],
-	["max_weapon_range", "Max Weapon Range"],
-	["average_accuracy", "Average Hit Chance"],
-	["max_speed", "Max Speed"],
-	["turn_rate", "Turn Rate"],
-	["mass", "Total Mass"],
-	["thrust", "Total Thrust"],
-	["power", "Power Used / Output"],
-	["crew", "Crew"],
-	["slots", "Slots Filled"]
+	["mass", "Total Mass"], ["edge_mass", "Girder Mass"], ["panel_mass", "Panel Mass"],
+	["module_mass", "Module Mass"], ["thrust", "Resultant Thrust"], ["thrust_vector", "Thrust Vector"],
+	["twr", "Thrust / Weight"], ["max_speed", "Max Speed"], ["turn_rate", "Turn Rate"],
+	["armor", "Total Armor"], ["armor_facings", "Armor by Facing"], ["shield", "Shield / Regen"],
+	["hull_hp", "Hull Integrity"], ["hull_repair", "Hull Repair"], ["weapon_dps", "Weapon DPS"],
+	["weapon_effective_dps", "Effective DPS"], ["mounts", "Mounts / Traversal"], ["max_weapon_range", "Max Weapon Range"],
+	["average_accuracy", "Average Hit Chance"], ["power", "Power Used / Output"], ["crew", "Crew"],
+	["structure", "Nodes / Edges / Panels"], ["max_stress", "Max Stress Ratio"]
 ]
 
 var _selected_hull_id: String = ""
 var _design: ShipDesign = null
 var _stats: Dictionary = {}
 var _validation: Dictionary = {}
-var _preview: BlueprintPreview
+var _editor: ShipyardEditor
 var _hull_buttons: Dictionary = {}
-var _slot_options: Dictionary = {}
-var _slots_container: VBoxContainer
-var _slot_summary_label: Label
 var _name_edit: LineEdit
 var _hull_title_label: Label
 var _hull_role_label: Label
+var _budget_label: Label
 var _stat_labels: Dictionary = {}
 var _validation_box: VBoxContainer
 var _cost_label: Label
 var _time_label: Label
 var _status_label: Label
+var _hover_label: Label
+var _selection_label: Label
+var _module_summary_label: Label
 var _test_button: Button
+var _material_option: OptionButton
+var _girder_option: OptionButton
+var _panel_face_option: OptionButton
+var _panel_material_option: OptionButton
+var _panel_thickness_spin: SpinBox
+var _module_option: OptionButton
+var _normal_option: OptionButton
+var _depth_spin: SpinBox
+var _debug_button: Button
+var _undo_button: Button
+var _redo_button: Button
+var _tool_buttons: Dictionary = {}
 var _syncing_ui: bool = false
 
 func _ready() -> void:
@@ -62,18 +59,18 @@ func _build_ui() -> void:
 	_build_background()
 	var outer := MarginContainer.new()
 	outer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	outer.add_theme_constant_override("margin_left", 22)
-	outer.add_theme_constant_override("margin_right", 22)
-	outer.add_theme_constant_override("margin_top", 18)
-	outer.add_theme_constant_override("margin_bottom", 18)
+	outer.add_theme_constant_override("margin_left", 18)
+	outer.add_theme_constant_override("margin_right", 18)
+	outer.add_theme_constant_override("margin_top", 14)
+	outer.add_theme_constant_override("margin_bottom", 14)
 	add_child(outer)
 	var page := VBoxContainer.new()
-	page.add_theme_constant_override("separation", 14)
+	page.add_theme_constant_override("separation", 10)
 	outer.add_child(page)
 	_build_header(page)
 	var body := HBoxContainer.new()
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	body.add_theme_constant_override("separation", 14)
+	body.add_theme_constant_override("separation", 10)
 	page.add_child(body)
 	_build_left_panel(body)
 	_build_center_panel(body)
@@ -99,105 +96,219 @@ func _build_background() -> void:
 
 func _build_header(page: VBoxContainer) -> void:
 	var header := HBoxContainer.new()
-	header.custom_minimum_size.y = 56
-	header.add_theme_constant_override("separation", 14)
+	header.custom_minimum_size.y = 50
+	header.add_theme_constant_override("separation", 10)
 	page.add_child(header)
 	var title_box := VBoxContainer.new()
 	title_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	title_box.add_theme_constant_override("separation", 0)
 	header.add_child(title_box)
-	title_box.add_child(_make_label("VOIDYARD COMMAND", 26, UiKit.COL_TEXT))
-	title_box.add_child(_make_label("SHIPYARD / BUILD A HULL, FIT MODULES, TEST IT IN COMBAT", 12, UiKit.COL_MUTED))
-	var bay_label := _make_label("BLUEPRINT BAY 01", 13, UiKit.COL_ACCENT)
-	bay_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	header.add_child(bay_label)
+	title_box.add_child(_make_label("VOIDYARD COMMAND", 25, UiKit.COL_TEXT))
+	title_box.add_child(_make_label("GIRDER-GRAPH SHIPYARD / LAY KEEL, PLATE HULL, MOUNT SYSTEMS, TEST IN COMBAT", 11, UiKit.COL_MUTED))
+	_status_label = _make_label("Ready.", 13, UiKit.COL_MUTED)
+	_status_label.custom_minimum_size.x = 230
+	_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	header.add_child(_status_label)
+	var new_button := Button.new()
+	new_button.text = "NEW SKELETON"
+	new_button.pressed.connect(_on_new_skeleton_pressed)
+	header.add_child(new_button)
+	var save_button := Button.new()
+	save_button.text = "SAVE"
+	save_button.pressed.connect(_on_save_pressed)
+	header.add_child(save_button)
+	var reset_button := Button.new()
+	reset_button.text = "RESET STOCK"
+	reset_button.pressed.connect(_on_reset_pressed)
+	header.add_child(reset_button)
 
 func _build_left_panel(body: HBoxContainer) -> void:
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size.x = 252
+	panel.custom_minimum_size.x = 250
 	body.add_child(panel)
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 8)
+	vbox.add_theme_constant_override("separation", 7)
 	panel.add_child(vbox)
-	vbox.add_child(_make_section_label("HULL SELECT"))
+	vbox.add_child(_make_section_label("HULL CLASS"))
 	var group := ButtonGroup.new()
 	group.allow_unpress = false
 	for hull_id in Catalog.hull_order:
 		var hull: Dictionary = Catalog.get_hull(hull_id)
+		var budget: Dictionary = Catalog.get_hull_budget(hull_id)
 		var button := Button.new()
 		button.toggle_mode = true
 		button.button_group = group
 		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		button.custom_minimum_size = Vector2(0, 74)
-		button.text = "%s\n%s\n%d slots | %d cr" % [
-			str(hull.get("name", "Unknown Hull")),
-			str(hull.get("role", "")),
-			_hull_slot_count(hull),
-			int(hull.get("base_cost", 0))
-		]
-		button.add_theme_font_size_override("font_size", 13)
+		button.custom_minimum_size.y = 68
+		button.text = "%s\n%s\n%d nodes | %d modules" % [str(hull.get("name", "Unknown Hull")), str(hull.get("role", "")), int(budget.get("max_nodes", 0)), int(budget.get("max_module_slots", 0))]
+		button.add_theme_font_size_override("font_size", 12)
 		button.tooltip_text = str(hull.get("description", ""))
 		button.pressed.connect(_on_hull_button_pressed.bind(hull_id))
 		vbox.add_child(button)
 		_hull_buttons[hull_id] = button
+	_budget_label = _make_wrapped_label("", 12, UiKit.COL_MUTED)
+	vbox.add_child(_budget_label)
 	vbox.add_child(HSeparator.new())
-	vbox.add_child(_make_section_label("DESIGN PRESSURE"))
-	var hint := _make_wrapped_label("Every module adds mass, crew, cost, and power draw. Reactors create power; engines turn power into speed. A blueprint with a power deficit, no engines, or crew overflow cannot launch.", 14, UiKit.COL_MUTED)
-	hint.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	hint.vertical_alignment = VERTICAL_ALIGNMENT_TOP
-	vbox.add_child(hint)
-	var legend := _make_body_label("Cyan bar: shield\nGreen bar: hull\nSlots hold one module each.")
-	legend.add_theme_color_override("font_color", UiKit.COL_MUTED)
-	vbox.add_child(legend)
+	vbox.add_child(_make_section_label("BUILDER CONTROLS"))
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	vbox.add_child(scroll)
+	var controls := VBoxContainer.new()
+	controls.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	controls.add_theme_constant_override("separation", 5)
+	scroll.add_child(controls)
+	_material_option = OptionButton.new()
+	controls.add_child(_make_field_label("Girder Material"))
+	controls.add_child(_material_option)
+	_girder_option = OptionButton.new()
+	controls.add_child(_make_field_label("Girder Type"))
+	controls.add_child(_girder_option)
+	_panel_face_option = OptionButton.new()
+	controls.add_child(_make_field_label("Panel Face Normal"))
+	controls.add_child(_panel_face_option)
+	_panel_material_option = OptionButton.new()
+	controls.add_child(_make_field_label("Panel Material"))
+	controls.add_child(_panel_material_option)
+	var panel_config: Dictionary = Catalog.shipbuilding.get("panel", {})
+	_panel_thickness_spin = SpinBox.new()
+	_panel_thickness_spin.min_value = float(panel_config.get("min_thickness", 0.0))
+	_panel_thickness_spin.max_value = float(panel_config.get("max_thickness", 1.0))
+	_panel_thickness_spin.step = float(panel_config.get("thickness_step", 0.01))
+	_panel_thickness_spin.value = float(panel_config.get("default_thickness", 0.0))
+	controls.add_child(_make_field_label("Panel Thickness"))
+	controls.add_child(_panel_thickness_spin)
+	_module_option = OptionButton.new()
+	_module_option.fit_to_longest_item = false
+	_module_option.clip_text = true
+	controls.add_child(_make_field_label("Module Type"))
+	controls.add_child(_module_option)
+	_module_summary_label = _make_wrapped_label("", 11, UiKit.COL_MUTED)
+	controls.add_child(_module_summary_label)
+	_normal_option = OptionButton.new()
+	controls.add_child(_make_field_label("Mount Normal"))
+	controls.add_child(_normal_option)
+	_depth_spin = SpinBox.new()
+	_depth_spin.min_value = -8.0
+	_depth_spin.max_value = 8.0
+	_depth_spin.step = 0.5
+	controls.add_child(_make_field_label("Build Plane Depth (Z)"))
+	controls.add_child(_depth_spin)
+	var hint := _make_wrapped_label("Orbit: RMB drag\nPan: MMB or Alt+LMB\nZoom: Wheel\nUndo: Ctrl+Z / Redo: Ctrl+Y", 11, UiKit.COL_MUTED)
+	controls.add_child(hint)
+	_populate_builder_options()
+
+func _populate_builder_options() -> void:
+	var config: Dictionary = Catalog.shipbuilding
+	var materials: Dictionary = MaterialLibrary.get_materials(config, false)
+	for material_id in materials.keys():
+		var material: Dictionary = materials[material_id]
+		var index := _material_option.item_count
+		_material_option.add_item("%s (%.2fx mass)" % [str(material.get("label", material_id)), float(material.get("mass_multiplier", 1.0))])
+		_material_option.set_item_metadata(index, str(material_id))
+		var panel_index := _panel_material_option.item_count
+		_panel_material_option.add_item(str(material.get("label", material_id)))
+		_panel_material_option.set_item_metadata(panel_index, str(material_id))
+	var girders: Dictionary = MaterialLibrary.get_girder_types(config)
+	for girder_id in girders.keys():
+		var girder: Dictionary = girders[girder_id]
+		var index := _girder_option.item_count
+		_girder_option.add_item(str(girder.get("label", girder_id)))
+		_girder_option.set_item_metadata(index, str(girder_id))
+	for face in ModuleMountSystem.supported_normal_faces(config):
+		var panel_face_index := _panel_face_option.item_count
+		_panel_face_option.add_item(face)
+		_panel_face_option.set_item_metadata(panel_face_index, face)
+		var normal_index := _normal_option.item_count
+		_normal_option.add_item(face)
+		_normal_option.set_item_metadata(normal_index, face)
+	var component_ids: Array[String] = []
+	for component_id in Catalog.components.keys():
+		component_ids.append(str(component_id))
+	component_ids.sort()
+	for component_id in component_ids:
+		var component: Dictionary = Catalog.get_component(component_id)
+		var index := _module_option.item_count
+		_module_option.add_item("%s | %s" % [str(component.get("category", "")).to_upper(), Catalog.component_summary(component)])
+		_module_option.set_item_metadata(index, component_id)
+		_module_option.set_item_tooltip(index, Catalog.component_tooltip(component))
+	_material_option.item_selected.connect(_on_builder_controls_changed)
+	_girder_option.item_selected.connect(_on_builder_controls_changed)
+	_panel_face_option.item_selected.connect(_on_builder_controls_changed)
+	_panel_material_option.item_selected.connect(_on_builder_controls_changed)
+	_panel_thickness_spin.value_changed.connect(_on_panel_thickness_changed)
+	_module_option.item_selected.connect(_on_builder_controls_changed)
+	_normal_option.item_selected.connect(_on_builder_controls_changed)
+	_depth_spin.value_changed.connect(_on_depth_changed)
+	_sync_option_by_metadata(_material_option, "steel")
+	_sync_option_by_metadata(_panel_material_option, "steel")
+	_sync_option_by_metadata(_girder_option, "i_beam")
+	_sync_option_by_metadata(_panel_face_option, "+z")
+	_sync_option_by_metadata(_normal_option, "+x")
+	if _module_option.item_count > 0:
+		_module_option.select(0)
 
 func _build_center_panel(body: HBoxContainer) -> void:
 	var center := VBoxContainer.new()
 	center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	center.add_theme_constant_override("separation", 12)
+	center.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	center.add_theme_constant_override("separation", 8)
 	body.add_child(center)
-
-	var preview_panel := PanelContainer.new()
-	preview_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	preview_panel.size_flags_stretch_ratio = 0.85
-	center.add_child(preview_panel)
-	_preview = BlueprintPreview.new()
-	_preview.custom_minimum_size.y = 250
-	_preview.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_preview.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	preview_panel.add_child(_preview)
-
-	var loadout_panel := PanelContainer.new()
-	loadout_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	loadout_panel.size_flags_stretch_ratio = 1.35
-	center.add_child(loadout_panel)
-	var loadout_vbox := VBoxContainer.new()
-	loadout_vbox.add_theme_constant_override("separation", 8)
-	loadout_panel.add_child(loadout_vbox)
-	var loadout_header := HBoxContainer.new()
-	loadout_vbox.add_child(loadout_header)
-	loadout_header.add_child(_make_section_label("LOADOUT"))
-	var spacer := Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	loadout_header.add_child(spacer)
-	_slot_summary_label = _make_body_label("0 / 0 slots filled")
-	_slot_summary_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
-	loadout_header.add_child(_slot_summary_label)
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-	loadout_vbox.add_child(scroll)
-	_slots_container = VBoxContainer.new()
-	_slots_container.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_slots_container.add_theme_constant_override("separation", 6)
-	scroll.add_child(_slots_container)
+	var toolbar := HBoxContainer.new()
+	toolbar.add_theme_constant_override("separation", 5)
+	center.add_child(toolbar)
+	var group := ButtonGroup.new()
+	for tool in ShipyardEditor.TOOL_LABELS.keys():
+		var button := Button.new()
+		button.text = str(ShipyardEditor.TOOL_LABELS[tool])
+		button.toggle_mode = true
+		button.button_group = group
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.add_theme_font_size_override("font_size", 12)
+		button.pressed.connect(_on_tool_pressed.bind(str(tool)))
+		toolbar.add_child(button)
+		_tool_buttons[str(tool)] = button
+	_undo_button = Button.new()
+	_undo_button.text = "UNDO"
+	_undo_button.pressed.connect(_on_undo_pressed)
+	toolbar.add_child(_undo_button)
+	_redo_button = Button.new()
+	_redo_button.text = "REDO"
+	_redo_button.pressed.connect(_on_redo_pressed)
+	toolbar.add_child(_redo_button)
+	_debug_button = Button.new()
+	_debug_button.text = "DEBUG OFF"
+	_debug_button.pressed.connect(_on_debug_pressed)
+	toolbar.add_child(_debug_button)
+	var editor_panel := PanelContainer.new()
+	editor_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	editor_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	center.add_child(editor_panel)
+	_editor = ShipyardEditor.new()
+	_editor.custom_minimum_size = Vector2(420.0, 320.0)
+	_editor.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_editor.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	editor_panel.add_child(_editor)
+	_editor.graph_changed.connect(_on_graph_changed)
+	_editor.selection_changed.connect(_on_selection_changed)
+	_editor.hover_changed.connect(_on_hover_changed)
+	var footer := HBoxContainer.new()
+	footer.add_theme_constant_override("separation", 10)
+	center.add_child(footer)
+	_hover_label = _make_label("Hover a girder for load data.", 12, UiKit.COL_MUTED)
+	_hover_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_hover_label.clip_text = true
+	footer.add_child(_hover_label)
+	_selection_label = _make_label("No selection", 12, UiKit.COL_ACCENT)
+	footer.add_child(_selection_label)
+	_tool_buttons[ShipyardEditor.TOOL_SELECT].button_pressed = true
 
 func _build_right_panel(body: HBoxContainer) -> void:
 	var panel := PanelContainer.new()
 	panel.custom_minimum_size.x = 370
 	body.add_child(panel)
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 9)
+	vbox.add_theme_constant_override("separation", 7)
 	panel.add_child(vbox)
 	vbox.add_child(_make_section_label("BLUEPRINT IDENTITY"))
 	_name_edit = LineEdit.new()
@@ -205,81 +316,57 @@ func _build_right_panel(body: HBoxContainer) -> void:
 	_name_edit.max_length = 42
 	_name_edit.text_changed.connect(_on_name_changed)
 	vbox.add_child(_name_edit)
-	_hull_title_label = _make_label("", 17, UiKit.COL_TEXT)
+	_hull_title_label = _make_label("", 16, UiKit.COL_TEXT)
 	vbox.add_child(_hull_title_label)
 	_hull_role_label = _make_body_label("")
 	_hull_role_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
 	vbox.add_child(_hull_role_label)
 	vbox.add_child(HSeparator.new())
-
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	vbox.add_child(scroll)
 	var summary := VBoxContainer.new()
 	summary.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	summary.add_theme_constant_override("separation", 5)
+	summary.add_theme_constant_override("separation", 4)
 	scroll.add_child(summary)
-	summary.add_child(_make_section_label("PERFORMANCE"))
+	summary.add_child(_make_section_label("LIVE PERFORMANCE"))
 	for definition in STAT_DEFINITIONS:
 		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 10)
+		row.add_theme_constant_override("separation", 7)
 		summary.add_child(row)
-		var name_label := _make_label(str(definition[1]), 13, UiKit.COL_MUTED)
+		var name_label := _make_label(str(definition[1]), 12, UiKit.COL_MUTED)
 		name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row.add_child(name_label)
-		var value_label := _make_label("--", 13, UiKit.COL_TEXT)
+		var value_label := _make_label("--", 12, UiKit.COL_TEXT)
 		value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		value_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row.add_child(value_label)
 		_stat_labels[str(definition[0])] = value_label
-	vbox.add_child(HSeparator.new())
-	vbox.add_child(_make_section_label("VALIDATION"))
+	summary.add_child(HSeparator.new())
+	summary.add_child(_make_section_label("VALIDATION"))
 	_validation_box = VBoxContainer.new()
 	_validation_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_validation_box.add_theme_constant_override("separation", 5)
-	vbox.add_child(_validation_box)
-
+	_validation_box.add_theme_constant_override("separation", 4)
+	summary.add_child(_validation_box)
 	var cost_row := HBoxContainer.new()
 	cost_row.add_theme_constant_override("separation", 18)
 	vbox.add_child(cost_row)
 	var cost_box := VBoxContainer.new()
 	cost_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	cost_box.add_theme_constant_override("separation", 0)
 	cost_row.add_child(cost_box)
-	cost_box.add_child(_make_label("TOTAL COST", 11, UiKit.COL_MUTED))
-	_cost_label = _make_label("0 cr", 24, UiKit.COL_ACCENT)
+	cost_box.add_child(_make_label("TOTAL COST", 10, UiKit.COL_MUTED))
+	_cost_label = _make_label("0 cr", 22, UiKit.COL_ACCENT)
 	cost_box.add_child(_cost_label)
 	var time_box := VBoxContainer.new()
-	time_box.add_theme_constant_override("separation", 0)
 	cost_row.add_child(time_box)
-	time_box.add_child(_make_label("BUILD TIME", 11, UiKit.COL_MUTED))
-	_time_label = _make_label("0 s", 20, UiKit.COL_TEXT)
+	time_box.add_child(_make_label("BUILD TIME", 10, UiKit.COL_MUTED))
+	_time_label = _make_label("0 s", 22, UiKit.COL_TEXT)
 	time_box.add_child(_time_label)
-
-	_status_label = _make_body_label("")
-	_status_label.custom_minimum_size.y = 20
-	_status_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
-	vbox.add_child(_status_label)
-	var action_row := HBoxContainer.new()
-	action_row.add_theme_constant_override("separation", 8)
-	vbox.add_child(action_row)
-	var save_button := Button.new()
-	save_button.text = "Save"
-	save_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	save_button.pressed.connect(_on_save_pressed)
-	action_row.add_child(save_button)
-	var reset_button := Button.new()
-	reset_button.text = "Reset"
-	reset_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	reset_button.pressed.connect(_on_reset_pressed)
-	action_row.add_child(reset_button)
 	_test_button = Button.new()
 	_test_button.text = "BATTLE TEST"
-	_test_button.custom_minimum_size.y = 48
-	_test_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_test_button.add_theme_font_size_override("font_size", 17)
+	_test_button.custom_minimum_size.y = 44
+	_test_button.add_theme_font_size_override("font_size", 16)
 	_style_primary_button(_test_button)
 	_test_button.pressed.connect(_on_battle_pressed)
 	vbox.add_child(_test_button)
@@ -299,116 +386,55 @@ func _select_hull(hull_id: String) -> void:
 	if _hull_buttons.has(hull_id):
 		_hull_buttons[hull_id].button_pressed = true
 	_hull_title_label.text = str(hull.get("name", ""))
-	_hull_role_label.text = "%s  |  %d base crew / %d capacity" % [
-		str(hull.get("role", "")),
-		int(hull.get("crew_base", 0)),
-		int(hull.get("crew_capacity", 0))
-	]
-	_rebuild_slots(hull)
+	_hull_role_label.text = "%s  |  base crew %d / %d" % [str(hull.get("role", "")), int(hull.get("crew_base", 0)), int(hull.get("crew_capacity", 0))]
+	_editor.set_design(_design)
+	_sync_editor_controls_from_ui()
 	_refresh_calculations()
-	if GameState.designs.has(hull_id):
-		_status_label.text = "Saved blueprint loaded."
-	else:
-		_status_label.text = "Stock blueprint loaded."
+	_status_label.text = "Saved blueprint loaded." if GameState.designs.has(hull_id) else "Stock skeleton loaded."
 	_status_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
 
-func _rebuild_slots(hull: Dictionary) -> void:
-	_clear_children(_slots_container)
-	_slot_options.clear()
-	var slots: Dictionary = hull.get("slots", {})
-	for category in ShipCalculator.CATEGORY_ORDER:
-		var count: int = int(slots.get(category, 0))
-		if count <= 0:
-			continue
-		var header := HBoxContainer.new()
-		header.add_theme_constant_override("separation", 8)
-		_slots_container.add_child(header)
-		header.add_child(_make_label(str(CATEGORY_SECTIONS.get(category, category.to_upper())), 12, UiKit.COL_ACCENT))
-		var spacer := Control.new()
-		spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		header.add_child(spacer)
-		header.add_child(_make_label("%d slot%s" % [count, "" if count == 1 else "s"], 12, UiKit.COL_MUTED))
-		var choices: Array = Catalog.get_components_for(category)
-		for index in range(count):
-			var slot_key := "%s_%d" % [category, index]
-			var row := HBoxContainer.new()
-			row.add_theme_constant_override("separation", 8)
-			_slots_container.add_child(row)
-			var slot_name := _make_body_label(ShipCalculator.slot_label(slot_key))
-			slot_name.custom_minimum_size.x = 96
-			slot_name.add_theme_color_override("font_color", UiKit.COL_MUTED)
-			row.add_child(slot_name)
-			var option := OptionButton.new()
-			option.fit_to_longest_item = false
-			option.clip_text = true
-			option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			option.add_item("Empty slot")
-			option.set_item_metadata(0, "")
-			for raw_component in choices:
-				var component: Dictionary = raw_component
-				var item_index := option.item_count
-				option.add_item(Catalog.component_summary(component))
-				option.set_item_metadata(item_index, str(component.get("id", "")))
-				option.set_item_tooltip(item_index, Catalog.component_tooltip(component))
-			option.item_selected.connect(_on_slot_component_selected.bind(slot_key))
-			row.add_child(option)
-			_slot_options[slot_key] = option
-			_sync_option_selection(option, str(_design.assignments.get(slot_key, "")))
-		var gap := Control.new()
-		gap.custom_minimum_size.y = 2
-		_slots_container.add_child(gap)
-
-func _sync_option_selection(option: OptionButton, component_id: String) -> void:
-	var selected_index := 0
-	for index in range(option.item_count):
-		if str(option.get_item_metadata(index)) == component_id:
-			selected_index = index
-			break
-	option.select(selected_index)
-
 func _refresh_calculations() -> void:
-	if _design == null:
+	if _design == null or _editor == null:
 		return
 	var hull: Dictionary = Catalog.get_hull(_selected_hull_id)
-	_stats = ShipCalculator.calculate(hull, _design.assignments, Catalog.components, Catalog.get_combat_config())
-	_validation = ShipCalculator.validate(hull, _stats)
-	_preview.set_preview(hull, _stats, _design.name)
-	_slot_summary_label.text = "%d / %d slots filled" % [int(_stats.get("slots_filled", 0)), int(_stats.get("slots_total", 0))]
+	_stats = ShipCalculator.calculate_design(hull, _design, Catalog.components, Catalog.get_combat_config(), Catalog.shipbuilding)
+	_validation = ShipCalculator.validate_graph(hull, _stats, _design, Catalog.shipbuilding)
+	_editor.set_stats(_stats)
 	_update_stat_labels()
 	_update_validation_messages()
+	_update_budget_label()
 	_cost_label.text = "%d cr" % int(_stats.get("cost", 0))
 	_time_label.text = "%.0f s" % float(_stats.get("build_time", 0.0))
 	_test_button.disabled = not bool(_validation.get("valid", false))
-	if _test_button.disabled:
-		_test_button.tooltip_text = "Resolve blueprint errors before battle testing."
-	else:
-		_test_button.tooltip_text = "Launch a 2v2 trial against the stock version of this hull."
+	_test_button.tooltip_text = "Resolve blueprint errors before battle testing." if _test_button.disabled else "Launch a 2v2 trial with this graph-built ship."
+	_undo_button.disabled = not _editor.can_undo()
+	_redo_button.disabled = not _editor.can_redo()
 
 func _update_stat_labels() -> void:
-	_set_stat("hull_hp", "%d" % roundi(float(_stats.get("hull_hp", 0.0))))
-	_set_stat("armor", "%d  (%.0f%% reduction)" % [
-		roundi(float(_stats.get("armor", 0.0))),
-		float(_stats.get("armor_mitigation", 0.0)) * 100.0
-	])
-	_set_stat("shield", "%d  |  %.1f regen/s" % [
-		roundi(float(_stats.get("shield_capacity", 0.0))),
-		float(_stats.get("shield_regen", 0.0))
-	])
+	_set_stat("mass", "%.1f t" % float(_stats.get("mass", 0.0)))
+	_set_stat("edge_mass", "%.1f t" % float(_stats.get("edge_mass", 0.0)))
+	_set_stat("panel_mass", "%.1f t" % float(_stats.get("panel_mass", 0.0)))
+	_set_stat("module_mass", "%.1f t" % float(_stats.get("module_mass", 0.0)))
+	var thrust_vec: Vector3 = _stats.get("thrust_vector", Vector3.ZERO)
+	_set_stat("thrust", "%.0f" % float(_stats.get("thrust", 0.0)))
+	_set_stat("thrust_vector", "%.0f, %.0f, %.0f" % [thrust_vec.x, thrust_vec.y, thrust_vec.z])
+	_set_stat("twr", "%.3f" % float(_stats.get("twr", 0.0)))
+	_set_stat("max_speed", "%.1f u/s" % float(_stats.get("max_speed", 0.0)))
+	_set_stat("turn_rate", "%.0f deg/s" % float(_stats.get("turn_rate", 0.0)))
+	_set_stat("armor", "%.1f" % float(_stats.get("armor", 0.0)))
+	var facing_parts := PackedStringArray()
+	for raw_facing in _stats.get("defense_facings", []):
+		var facing: Dictionary = raw_facing
+		facing_parts.append("%s %.0f" % [str(facing.get("id", "")).substr(0, 1).to_upper(), float(facing.get("armor", 0.0))])
+	_set_stat("armor_facings", " | ".join(facing_parts))
+	_set_stat("shield", "%d | %.1f/s" % [roundi(float(_stats.get("shield_capacity", 0.0))), float(_stats.get("shield_regen", 0.0))])
+	_set_stat("hull_hp", "%.0f" % float(_stats.get("hull_hp", 0.0)))
 	_set_stat("hull_repair", "%.1f /s" % float(_stats.get("hull_repair", 0.0)))
 	_set_stat("weapon_dps", "%.1f" % float(_stats.get("weapon_dps", 0.0)))
 	_set_stat("weapon_effective_dps", "%.1f" % float(_stats.get("weapon_effective_dps", 0.0)))
-	_set_stat("mounts", "%d turret / %d fixed | %.0f deg/s" % [
-		int(_stats.get("turret_mount_count", 0)),
-		int(_stats.get("fixed_mount_count", 0)),
-		float(_stats.get("average_traversal_deg_per_sec", 0.0))
-	])
+	_set_stat("mounts", "%d turret / %d fixed | %.0f deg/s" % [int(_stats.get("turret_mount_count", 0)), int(_stats.get("fixed_mount_count", 0)), float(_stats.get("average_traversal_deg_per_sec", 0.0))])
 	_set_stat("max_weapon_range", "%.0f" % float(_stats.get("max_weapon_range", 0.0)))
 	_set_stat("average_accuracy", "%.0f%%" % (float(_stats.get("average_accuracy", 0.0)) * 100.0))
-	_set_stat("max_speed", "%.1f u/s" % float(_stats.get("max_speed", 0.0)))
-	_set_stat("turn_rate", "%.0f deg/s" % float(_stats.get("turn_rate", 0.0)))
-	_set_stat("mass", "%.0f t" % float(_stats.get("mass", 0.0)))
-	_set_stat("thrust", "%.0f" % float(_stats.get("thrust", 0.0)))
-
 	var power_generated := float(_stats.get("power_generated", 0.0))
 	var power_used := float(_stats.get("power_used", 0.0))
 	var power_balance := float(_stats.get("power_balance", 0.0))
@@ -417,54 +443,167 @@ func _update_stat_labels() -> void:
 		power_color = UiKit.COL_DANGER
 	elif power_generated > 0.0 and power_used / power_generated > 0.95:
 		power_color = UiKit.COL_WARN
-	_set_stat("power", "%d / %d  (%s)" % [roundi(power_used), roundi(power_generated), _signed_number(power_balance)], power_color)
-
+	_set_stat("power", "%d / %d (%s)" % [roundi(power_used), roundi(power_generated), _signed_number(power_balance)], power_color)
 	var crew_used := int(_stats.get("crew_used", 0))
 	var crew_capacity := int(_stats.get("crew_capacity", 0))
-	var crew_color := UiKit.COL_TEXT
-	if crew_used > crew_capacity:
-		crew_color = UiKit.COL_DANGER
-	elif crew_capacity > 0 and float(crew_used) / float(crew_capacity) > 0.90:
-		crew_color = UiKit.COL_WARN
-	_set_stat("crew", "%d / %d" % [crew_used, crew_capacity], crew_color)
+	_set_stat("crew", "%d / %d" % [crew_used, crew_capacity], UiKit.COL_DANGER if crew_used > crew_capacity else UiKit.COL_TEXT)
+	_set_stat("structure", "%d / %d / %d" % [int(_stats.get("node_count", 0)), int(_stats.get("edge_count", 0)), int(_stats.get("panel_count", 0))])
+	var load_result: Dictionary = _stats.get("load_result", {})
+	var stress_color := UiKit.COL_GOOD
+	if not load_result.get("overstressed_edges", []).is_empty():
+		stress_color = UiKit.COL_DANGER
+	elif not load_result.get("marginal_edges", []).is_empty():
+		stress_color = UiKit.COL_WARN
+	_set_stat("max_stress", "%.2f" % float(_stats.get("max_stress_ratio", 0.0)), stress_color)
 
-	var slots_filled := int(_stats.get("slots_filled", 0))
-	var slots_total := int(_stats.get("slots_total", 0))
-	_set_stat("slots", "%d / %d" % [slots_filled, slots_total], UiKit.COL_TEXT if slots_filled == slots_total else UiKit.COL_WARN)
+func _update_budget_label() -> void:
+	var budget: Dictionary = _stats.get("budget", {})
+	_budget_label.text = "Budget: %d/%d nodes | %d/%d edges | %d/%d modules\nMass %.1f/%.1f t | Cost %d/%d cr" % [
+		int(_stats.get("node_count", 0)), int(budget.get("max_nodes", 0)),
+		int(_stats.get("edge_count", 0)), int(budget.get("max_edges", 0)),
+		int(_stats.get("module_count", 0)), int(budget.get("max_module_slots", 0)),
+		float(_stats.get("mass", 0.0)), float(budget.get("max_mass", 0.0)),
+		int(_stats.get("cost", 0)), int(budget.get("max_cost", 0))
+	]
 
 func _update_validation_messages() -> void:
 	_clear_children(_validation_box)
 	var errors: Array = _validation.get("errors", [])
 	var warnings: Array = _validation.get("warnings", [])
 	if errors.is_empty() and warnings.is_empty():
-		var ok_label := _make_wrapped_label("Flight-ready: no blocking issues.", 14, UiKit.COL_GOOD)
-		_validation_box.add_child(ok_label)
+		_validation_box.add_child(_make_wrapped_label("Flight-ready: no blocking issues.", 13, UiKit.COL_GOOD))
 	for message in errors:
-		_validation_box.add_child(_make_wrapped_label("ERROR: %s" % str(message), 14, UiKit.COL_DANGER))
+		_validation_box.add_child(_make_wrapped_label("ERROR: %s" % str(message), 13, UiKit.COL_DANGER))
 	for message in warnings:
-		_validation_box.add_child(_make_wrapped_label("WARN: %s" % str(message), 14, UiKit.COL_WARN))
+		_validation_box.add_child(_make_wrapped_label("WARN: %s" % str(message), 13, UiKit.COL_WARN))
 
-func _on_slot_component_selected(index: int, slot_key: String) -> void:
-	if _syncing_ui or _design == null:
-		return
-	var option: OptionButton = _slot_options.get(slot_key)
-	if option == null:
-		return
-	var component_id := str(option.get_item_metadata(index))
-	if component_id.is_empty():
-		_design.assignments.erase(slot_key)
-	else:
-		_design.assignments[slot_key] = component_id
+func _on_graph_changed() -> void:
 	_mark_unsaved()
 	_refresh_calculations()
+
+func _on_selection_changed(object_type: String, object_id: String) -> void:
+	if object_type.is_empty():
+		_selection_label.text = "No selection"
+		return
+	_selection_label.text = "%s %s" % [object_type.to_upper(), object_id]
+	_syncing_ui = true
+	if object_type == "edge":
+		for edge in _design.edges:
+			if str(edge.get("id", "")) == object_id:
+				var material_id := str(edge.get("material", ""))
+				var girder_type := str(edge.get("girder_type", ""))
+				_sync_option_by_metadata(_material_option, material_id)
+				_sync_option_by_metadata(_girder_option, girder_type)
+				if _editor != null:
+					_editor.selected_material = material_id
+					_editor.selected_girder_type = girder_type
+				break
+	elif object_type == "panel":
+		for panel in _design.panels:
+			if str(panel.get("id", "")) == object_id:
+				var panel_face := str(panel.get("face", "+z"))
+				var panel_material := str(panel.get("material", "steel"))
+				var panel_thickness := float(panel.get("thickness", 0.1))
+				_sync_option_by_metadata(_panel_face_option, panel_face)
+				_sync_option_by_metadata(_panel_material_option, panel_material)
+				_panel_thickness_spin.value = panel_thickness
+				if _editor != null:
+					_editor.selected_panel_face = panel_face
+					_editor.selected_panel_material = panel_material
+					_editor.selected_panel_thickness = panel_thickness
+				break
+	elif object_type == "module":
+		for module in _design.modules:
+			if str(module.get("id", "")) == object_id:
+				var module_type := str(module.get("type", ""))
+				_sync_option_by_metadata(_module_option, module_type)
+				var normal := ModuleMountSystem.parse_normal(module.get("normal", "+x"))
+				var normal_face := SkeletonGraph.normal_to_face(normal)
+				_sync_option_by_metadata(_normal_option, normal_face)
+				if _editor != null:
+					_editor.selected_module_type = module_type
+					_editor.selected_mount_normal = normal_face
+				_update_module_summary()
+				break
+	_syncing_ui = false
+
+func _on_hover_changed(text: String) -> void:
+	_hover_label.text = text if not text.is_empty() else "Hover a girder for material, load, stress, and fatigue data."
+
+func _on_tool_pressed(tool: String) -> void:
+	_editor.set_tool(tool)
+
+func _on_builder_controls_changed(_index: int = 0) -> void:
+	if _syncing_ui or _editor == null:
+		return
+	var material_id := _selected_metadata(_material_option, "steel")
+	var girder_type := _selected_metadata(_girder_option, "i_beam")
+	var panel_face := _selected_metadata(_panel_face_option, "+z")
+	var panel_material := _selected_metadata(_panel_material_option, "steel")
+	var module_id := _selected_metadata(_module_option, "")
+	var normal_face := _selected_metadata(_normal_option, "+x")
+	_editor.selected_material = material_id
+	_editor.selected_girder_type = girder_type
+	_editor.selected_panel_face = panel_face
+	_editor.selected_panel_material = panel_material
+	_editor.selected_panel_thickness = float(_panel_thickness_spin.value)
+	_editor.selected_module_type = module_id
+	_editor.selected_mount_normal = normal_face
+	_update_module_summary()
+	if _editor.selection_type == "edge":
+		_editor.update_selected_edge(material_id, girder_type)
+	elif _editor.selection_type == "panel":
+		_editor.update_selected_panel(panel_face, panel_material, float(_panel_thickness_spin.value))
+	elif _editor.selection_type == "module":
+		_editor.update_selected_module(module_id, normal_face)
+
+func _on_panel_thickness_changed(_value: float) -> void:
+	if _syncing_ui or _editor == null:
+		return
+	var panel_face := _selected_metadata(_panel_face_option, "+z")
+	var panel_material := _selected_metadata(_panel_material_option, "steel")
+	var panel_thickness := float(_panel_thickness_spin.value)
+	_editor.selected_panel_face = panel_face
+	_editor.selected_panel_material = panel_material
+	_editor.selected_panel_thickness = panel_thickness
+	if _editor.selection_type == "panel":
+		_editor.update_selected_panel(panel_face, panel_material, panel_thickness)
+
+func _sync_editor_controls_from_ui() -> void:
+	if _editor == null:
+		return
+	_editor.selected_material = _selected_metadata(_material_option, "steel")
+	_editor.selected_girder_type = _selected_metadata(_girder_option, "i_beam")
+	_editor.selected_panel_face = _selected_metadata(_panel_face_option, "+z")
+	_editor.selected_panel_material = _selected_metadata(_panel_material_option, "steel")
+	_editor.selected_panel_thickness = float(_panel_thickness_spin.value)
+	_editor.selected_module_type = _selected_metadata(_module_option, "")
+	_editor.selected_mount_normal = _selected_metadata(_normal_option, "+x")
+	_update_module_summary()
+
+func _on_depth_changed(value: float) -> void:
+	if _editor != null:
+		_editor.set_depth_offset(value)
+
+func _on_undo_pressed() -> void:
+	if _editor != null and _editor.undo():
+		_status_label.text = "Undo."
+
+func _on_redo_pressed() -> void:
+	if _editor != null and _editor.redo():
+		_status_label.text = "Redo."
+
+func _on_debug_pressed() -> void:
+	if _editor == null:
+		return
+	_editor.toggle_debug_overlay()
+	_debug_button.text = "DEBUG ON" if _editor.debug_enabled else "DEBUG OFF"
 
 func _on_name_changed(new_text: String) -> void:
 	if _syncing_ui or _design == null:
 		return
 	_design.name = new_text
 	_mark_unsaved()
-	if _preview != null:
-		_preview.set_preview(Catalog.get_hull(_selected_hull_id), _stats, _design.name)
 
 func _on_hull_button_pressed(hull_id: String) -> void:
 	if hull_id == _selected_hull_id:
@@ -472,13 +611,26 @@ func _on_hull_button_pressed(hull_id: String) -> void:
 	_persist_current_silently()
 	_select_hull(hull_id)
 
+func _on_new_skeleton_pressed() -> void:
+	if _selected_hull_id.is_empty():
+		return
+	_design = Catalog.make_empty_design(_selected_hull_id)
+	_syncing_ui = true
+	_name_edit.text = _design.name
+	_syncing_ui = false
+	_editor.set_design(_design)
+	_sync_editor_controls_from_ui()
+	_refresh_calculations()
+	_status_label.text = "New core-only skeleton started."
+	_status_label.add_theme_color_override("font_color", UiKit.COL_WARN)
+
 func _on_save_pressed() -> void:
 	if _design == null:
 		return
 	_sanitize_current_design()
 	var ok := GameState.save_design(_design)
 	if ok:
-		_status_label.text = "Blueprint saved."
+		_status_label.text = "Blueprint v2 saved."
 		_status_label.add_theme_color_override("font_color", UiKit.COL_GOOD)
 	else:
 		_status_label.text = GameState.save_error
@@ -489,7 +641,7 @@ func _on_reset_pressed() -> void:
 		return
 	GameState.reset_design(_selected_hull_id)
 	_select_hull(_selected_hull_id)
-	_status_label.text = "Restored the stock blueprint."
+	_status_label.text = "Restored the stock skeleton."
 	_status_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
 
 func _on_battle_pressed() -> void:
@@ -508,32 +660,63 @@ func _persist_current_silently() -> void:
 func _sanitize_current_design() -> void:
 	if _design == null:
 		return
-	_design.assignments = _stats.get("assignments", {}).duplicate(true)
 	if _design.name.strip_edges().is_empty():
 		var hull: Dictionary = Catalog.get_hull(_selected_hull_id)
 		_design.name = str(hull.get("default_name", hull.get("name", "Custom Design")))
 		_syncing_ui = true
 		_name_edit.text = _design.name
 		_syncing_ui = false
-		if _preview != null:
-			_preview.set_preview(hull, _stats, _design.name)
 
 func _mark_unsaved() -> void:
 	_status_label.text = "Unsaved changes."
 	_status_label.add_theme_color_override("font_color", UiKit.COL_WARN)
 
-func _hull_slot_count(hull: Dictionary) -> int:
-	var slots: Dictionary = hull.get("slots", {})
-	var total := 0
-	for category in ShipCalculator.CATEGORY_ORDER:
-		total += int(slots.get(category, 0))
-	return total
+func _unhandled_key_input(event: InputEvent) -> void:
+	if _name_edit != null and _name_edit.has_focus():
+		return
+	if not (event is InputEventKey) or not event.pressed or event.echo:
+		return
+	var key_event: InputEventKey = event
+	if key_event.ctrl_pressed and key_event.keycode == KEY_Z:
+		if key_event.shift_pressed:
+			_on_redo_pressed()
+		else:
+			_on_undo_pressed()
+		get_viewport().set_input_as_handled()
+	elif key_event.ctrl_pressed and key_event.keycode == KEY_Y:
+		_on_redo_pressed()
+		get_viewport().set_input_as_handled()
+	elif key_event.keycode == KEY_DELETE or key_event.keycode == KEY_BACKSPACE:
+		if _editor != null:
+			_editor.delete_selection()
+		get_viewport().set_input_as_handled()
+	elif key_event.keycode == KEY_F3:
+		_on_debug_pressed()
+		get_viewport().set_input_as_handled()
+
+func _update_module_summary() -> void:
+	if _module_summary_label == null:
+		return
+	var component_id := _selected_metadata(_module_option, "")
+	var component: Dictionary = Catalog.get_component(component_id)
+	_module_summary_label.text = Catalog.component_summary(component) if not component.is_empty() else ""
+
+func _selected_metadata(option: OptionButton, fallback: String) -> String:
+	if option == null or option.selected < 0:
+		return fallback
+	return str(option.get_item_metadata(option.selected))
+
+func _sync_option_by_metadata(option: OptionButton, value: String) -> void:
+	if option == null:
+		return
+	for index in range(option.item_count):
+		if str(option.get_item_metadata(index)) == value:
+			option.select(index)
+			return
 
 func _signed_number(value: float) -> String:
 	var rounded := roundi(value)
-	if rounded > 0:
-		return "+%d" % rounded
-	return "%d" % rounded
+	return "+%d" % rounded if rounded > 0 else "%d" % rounded
 
 func _set_stat(key: String, text: String, color: Color = UiKit.COL_TEXT) -> void:
 	var label: Label = _stat_labels.get(key)
@@ -551,14 +734,16 @@ func _style_primary_button(button: Button) -> void:
 	button.add_theme_color_override("font_color", Color.WHITE)
 	button.add_theme_color_override("font_hover_color", Color.WHITE)
 	button.add_theme_color_override("font_pressed_color", Color.WHITE)
-	button.add_theme_color_override("font_focus_color", Color.WHITE)
 	button.add_theme_color_override("font_disabled_color", Color(UiKit.COL_MUTED, 0.55))
 
 func _make_section_label(text: String) -> Label:
-	return _make_label(text, 12, UiKit.COL_ACCENT)
+	return _make_label(text, 11, UiKit.COL_ACCENT)
+
+func _make_field_label(text: String) -> Label:
+	return _make_label(text, 11, UiKit.COL_MUTED)
 
 func _make_body_label(text: String) -> Label:
-	return _make_label(text, 14, UiKit.COL_TEXT)
+	return _make_label(text, 13, UiKit.COL_TEXT)
 
 func _make_wrapped_label(text: String, font_size: int, color: Color) -> Label:
 	var label := _make_label(text, font_size, color)

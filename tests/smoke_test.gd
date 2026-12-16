@@ -8,6 +8,13 @@ const ROEComponentScript = preload("res://scripts/combat/components/roe_componen
 const OrderQueueComponentScript = preload("res://scripts/combat/components/order_queue_component.gd")
 const SteeringComponentScript = preload("res://scripts/combat/components/steering_component.gd")
 const FormationGroupScript = preload("res://scripts/combat/components/formation_group.gd")
+const MaterialLibraryScript = preload("res://scripts/shipbuilding/material_library.gd")
+const SkeletonGraphScript = preload("res://scripts/shipbuilding/skeleton_graph.gd")
+const ConnectivityCheckerScript = preload("res://scripts/shipbuilding/connectivity_checker.gd")
+const PanelSystemScript = preload("res://scripts/shipbuilding/panel_system.gd")
+const ModuleMountSystemScript = preload("res://scripts/shipbuilding/module_mount_system.gd")
+const LoadSolverScript = preload("res://scripts/shipbuilding/load_solver.gd")
+const BlueprintSerializerScript = preload("res://scripts/shipbuilding/blueprint_serializer.gd")
 
 class DummyFormationMember:
 	extends RefCounted
@@ -26,12 +33,14 @@ func _initialize() -> void:
 	var hull_doc = _load_json("res://data/hulls.json")
 	var component_doc = _load_json("res://data/components.json")
 	var combat_doc = _load_json("res://data/combat.json")
-	if typeof(hull_doc) != TYPE_DICTIONARY or typeof(component_doc) != TYPE_DICTIONARY or typeof(combat_doc) != TYPE_DICTIONARY:
+	var shipbuilding_doc = _load_json("res://data/shipbuilding.json")
+	if typeof(hull_doc) != TYPE_DICTIONARY or typeof(component_doc) != TYPE_DICTIONARY or typeof(combat_doc) != TYPE_DICTIONARY or typeof(shipbuilding_doc) != TYPE_DICTIONARY:
 		_failures.append("Could not parse catalog JSON files.")
 		_finish()
 		return
 
 	var hulls: Array = hull_doc.get("hulls", [])
+	var shipbuilding: Dictionary = shipbuilding_doc
 	var components: Dictionary = {}
 	for raw_component in component_doc.get("components", []):
 		var component: Dictionary = raw_component
@@ -314,7 +323,441 @@ func _initialize() -> void:
 	var corrected_position: Vector3 = steering.resolve_obstacle_overlap(Vector3(0.0, 0.0, -10.0), 3.0, [{"position": Vector3(0.0, 0.0, -10.0), "radius": 4.0}])
 	_check(corrected_position.distance_to(Vector3(0.0, 0.0, -10.0)) > 4.0, "Hard obstacle resolution pushes ships outside the obstacle radius.")
 
+	_run_graph_checks(hulls, components, combat, shipbuilding)
 	_finish()
+
+func _run_graph_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
+	_check(int(shipbuilding.get("schema_version", 0)) == 2, "Shipbuilding data declares schema version 2.")
+	var budget_k: Dictionary = MaterialLibraryScript.get_hull_budget("kestrel_corvette", shipbuilding)
+	var budget_b: Dictionary = MaterialLibraryScript.get_hull_budget("bastion_frigate", shipbuilding)
+	var budget_l: Dictionary = MaterialLibraryScript.get_hull_budget("leviathan_destroyer", shipbuilding)
+	_check(
+		int(budget_k.get("legacy_slots", 0)) == 8
+		and int(budget_b.get("legacy_slots", 0)) == 14
+		and int(budget_l.get("legacy_slots", 0)) == 22,
+		"Hull budgets preserve the 8/14/22 legacy slot counts."
+	)
+	_check(
+		int(budget_k.get("max_nodes", 0)) < int(budget_b.get("max_nodes", 0))
+		and int(budget_b.get("max_nodes", 0)) < int(budget_l.get("max_nodes", 0))
+		and int(budget_k.get("max_edges", 0)) < int(budget_b.get("max_edges", 0))
+		and int(budget_b.get("max_edges", 0)) < int(budget_l.get("max_edges", 0)),
+		"Hull budgets scale graph complexity by class."
+	)
+
+	var available_materials: Dictionary = MaterialLibraryScript.get_materials(shipbuilding, false)
+	var all_materials: Dictionary = MaterialLibraryScript.get_materials(shipbuilding, true)
+	_check(available_materials.size() == 2 and available_materials.has("steel") and available_materials.has("aluminum"), "Only steel and aluminum are exposed to the builder.")
+	var titanium: Dictionary = all_materials.get("titanium", {})
+	var composite: Dictionary = all_materials.get("composite", {})
+	_check(
+		not titanium.is_empty() and not bool(titanium.get("available", true))
+		and not composite.is_empty() and not bool(composite.get("available", true)),
+		"Titanium and composite remain reserved data rows."
+	)
+
+	var steel_i: Dictionary = MaterialLibraryScript.effective_girder("i_beam", "steel", shipbuilding)
+	var aluminum_i: Dictionary = MaterialLibraryScript.effective_girder("i_beam", "aluminum", shipbuilding)
+	var aluminum_material: Dictionary = MaterialLibraryScript.get_material("aluminum", shipbuilding)
+	_check(absf(float(aluminum_i.get("mass_per_length", 0.0)) - float(steel_i.get("mass_per_length", 0.0)) * float(aluminum_material.get("mass_multiplier", 0.0))) < 0.0001, "Aluminum girder mass derives from girder mass per length times material mass multiplier.")
+	_check(absf(float(aluminum_i.get("strength_rating", 0.0)) - float(steel_i.get("strength_rating", 0.0)) * float(aluminum_material.get("strength_multiplier", 0.0))) < 0.01, "Aluminum girder strength derives from girder rating times material strength multiplier.")
+	_check(absf(float(aluminum_i.get("stiffness", 0.0)) - float(steel_i.get("stiffness", 0.0)) * float(aluminum_material.get("stiffness_multiplier", 0.0))) < 0.0001, "Aluminum girder stiffness derives from girder stiffness times material stiffness multiplier.")
+	_check(float(aluminum_i.get("cost_per_length", 0.0)) < float(steel_i.get("cost_per_length", 0.0)), "Aluminum is cheaper per length than steel.")
+
+	var length_graph := _graph_source(
+		[_node_record("core", 0.0, 0.0), _node_record("n001", 4.0, 0.0)],
+		[_edge_record("e000", "core", "n001", "aluminum", "truss_strut")]
+	)
+	var length_load: Dictionary = LoadSolverScript.solve(length_graph, components, shipbuilding, combat)
+	var length_edge: Dictionary = _find_edge_result(length_load, "e000")
+	var aluminum_truss: Dictionary = MaterialLibraryScript.effective_girder("truss_strut", "aluminum", shipbuilding)
+	_check(absf(float(length_edge.get("mass", 0.0)) - 4.0 * float(aluminum_truss.get("mass_per_length", 0.0))) < 0.0001, "Solver girder mass is length times material-adjusted girder mass.")
+
+	var snap_graph = SkeletonGraphScript.new(shipbuilding)
+	snap_graph.add_node(Vector3.ZERO, "core")
+	var snapped_edge: Dictionary = snap_graph.add_edge("core", snap_graph.add_node(Vector3(4.0, 0.0, 0.0))["id"], "aluminum", "truss_strut")
+	_check(absf(float(snapped_edge.get("section_rating", 0.0)) - float(aluminum_truss.get("strength_rating", 0.0))) < 0.01, "Edge section rating stores the material-adjusted girder strength.")
+
+	for raw_hull in hulls:
+		var hull: Dictionary = raw_hull
+		var hull_id := str(hull.get("id", ""))
+		var blueprint: Dictionary = BlueprintSerializerScript.create_default_blueprint(hull_id, hull, components, shipbuilding)
+		var design = ShipDesignScript.from_dict(blueprint, shipbuilding)
+		var stats: Dictionary = ShipCalculatorScript.calculate_design(hull, design, components, combat, shipbuilding)
+		var validation: Dictionary = ShipCalculatorScript.validate_graph(hull, stats, design, shipbuilding)
+		_check(bool(stats.get("graph_mode", false)) and float(stats.get("mass", 0.0)) > 0.0 and float(stats.get("thrust", 0.0)) > 0.0, "%s stock hull calculates through the graph pipeline." % hull_id)
+		_check(bool(validation.get("valid", false)), "%s stock graph blueprint validates." % hull_id)
+	var empty_design = ShipDesignScript.from_dict(BlueprintSerializerScript.create_empty_blueprint("kestrel_corvette", shipbuilding), shipbuilding)
+	var empty_stats: Dictionary = ShipCalculatorScript.calculate_design(hulls[0], empty_design, components, combat, shipbuilding)
+	var empty_validation: Dictionary = ShipCalculatorScript.validate_graph(hulls[0], empty_stats, empty_design, shipbuilding)
+	_check(empty_design.nodes.size() == 1 and str(empty_design.nodes[0].get("id", "")) == "core", "New skeleton starts with only the core node.")
+	_check(not bool(empty_validation.get("valid", true)), "Core-only skeleton is blocked until engines are installed.")
+
+	var snapped := SkeletonGraphScript.snap_position(Vector3(0.74, -0.26, 0.24), 0.5, 4)
+	_check(snapped.distance_to(Vector3(0.5, -0.5, 0.0)) < 0.00001, "Grid snapping quantizes each axis to the configured grid unit.")
+	var snap_design_graph = SkeletonGraphScript.new(shipbuilding)
+	snap_design_graph.add_node(Vector3(0.01, 0.01, 0.01), "core")
+	var snapped_node: Dictionary = snap_design_graph.add_node(Vector3(1.26, 0.74, -0.24))
+	var snapped_pos: Array = snapped_node.get("pos", [])
+	_check(str(snapped_node.get("id", "")) == "n001" and absf(float(snapped_pos[0]) - 1.5) < 0.00001 and absf(float(snapped_pos[1]) - 0.5) < 0.00001 and absf(float(snapped_pos[2])) < 0.00001, "Graph nodes snap to deterministic grid coordinates on add.")
+
+	var ion: Dictionary = components.get("ion_drive", {})
+	var ion_mass := float(ion.get("mass", 0.0))
+	var ion_thrust := float(ion.get("thrust", 0.0))
+	var axial_graph := _graph_source(
+		[_node_record("core", 0.0, 0.0), _node_record("n001", 2.0, 0.0)],
+		[_edge_record("e000", "core", "n001", "steel", "i_beam")],
+		[],
+		[{"id": "m000", "node": "n001", "type": "ion_drive", "normal": [1.0, 0.0, 0.0]}]
+	)
+	var axial_load: Dictionary = LoadSolverScript.solve(axial_graph, components, shipbuilding, combat)
+	var axial_edge: Dictionary = _find_edge_result(axial_load, "e000")
+	var axial_expected_mass := 2.0 * float(steel_i.get("mass_per_length", 0.0)) + ion_mass
+	_check(absf(float(axial_load.get("total_mass", 0.0)) - axial_expected_mass) < 0.001, "Total mass sums girder, panel, and module masses.")
+	_check(absf(float(axial_edge.get("axial_load", 0.0)) - ion_thrust) < 0.01, "Axial solver load matches thrust carried by a straight beam.")
+	_check(absf(float(axial_edge.get("bending_moment", 0.0))) < 0.001, "Pure axial thrust produces zero beam bending moment.")
+	_check(absf(float(axial_edge.get("stress_ratio", 0.0)) - ion_thrust / float(steel_i.get("section_area", 1.0)) / float(steel_i.get("strength_rating", 1.0))) < 0.0001, "Axial stress ratio uses load over section area and material strength.")
+
+	var bend_graph := _graph_source(
+		[_node_record("core", 0.0, 0.0), _node_record("n001", 2.0, 0.0), _node_record("n002", 2.0, 2.0)],
+		[_edge_record("e000", "core", "n001", "steel", "i_beam"), _edge_record("e001", "n001", "n002", "steel", "i_beam")],
+		[],
+		[{"id": "m000", "node": "n002", "type": "ion_drive", "normal": [0.0, 1.0, 0.0]}]
+	)
+	var bend_load: Dictionary = LoadSolverScript.solve(bend_graph, components, shipbuilding, combat)
+	var bend_root_edge: Dictionary = _find_edge_result(bend_load, "e000")
+	var bend_leg_edge: Dictionary = _find_edge_result(bend_load, "e001")
+	var member_mass := 2.0 * float(steel_i.get("mass_per_length", 0.0))
+	var bend_total_mass := 2.0 * member_mass + ion_mass
+	var bend_accel := ion_thrust / bend_total_mass
+	var expected_root_com_x := (2.0 * ion_mass + 2.0 * member_mass + 1.0 * member_mass) / bend_total_mass
+	var expected_bending := ion_thrust * expected_root_com_x
+	_check(absf(float(bend_root_edge.get("axial_load", 0.0))) < 0.01 and absf(float(bend_root_edge.get("transverse_force", 0.0)) - ion_thrust) < 0.01, "Force decomposition isolates transverse load on a side-thrust arm.")
+	_check(absf(float(bend_root_edge.get("lever_arm", 0.0)) - expected_root_com_x) < 0.001 and absf(float(bend_root_edge.get("bending_moment", 0.0)) - expected_bending) < 0.01, "Bending moment equals transverse force times parent-referenced lever arm.")
+	_check(absf(float(bend_leg_edge.get("axial_load", 0.0)) - bend_accel * (ion_mass + member_mass)) < 0.01 and absf(float(bend_leg_edge.get("bending_moment", 0.0))) < 0.001, "Downstream subtree mass feeds each connected girder in the rooted tree.")
+
+	var multi_graph := _graph_source(
+		[_node_record("core", 0.0, 0.0), _node_record("n001", 2.0, 0.0), _node_record("n002", 0.0, 2.0)],
+		[_edge_record("e000", "core", "n001"), _edge_record("e001", "core", "n002")],
+		[],
+		[
+			{"id": "m000", "node": "n001", "type": "ion_drive", "normal": [1.0, 0.0, 0.0]},
+			{"id": "m001", "node": "n002", "type": "ion_drive", "normal": [0.0, 1.0, 0.0]}
+		]
+	)
+	var multi_load: Dictionary = LoadSolverScript.solve(multi_graph, components, shipbuilding, combat)
+	var multi_expected_mass := 2.0 * member_mass + 2.0 * ion_mass
+	var multi_expected_thrust := Vector3(ion_thrust, ion_thrust, 0.0)
+	_check(multi_load.get("thrust_sources", []).size() == 2 and (multi_load.get("total_thrust_vector", Vector3.ZERO) as Vector3).distance_to(multi_expected_thrust) < 0.01, "Multiple thrust sources superpose as body-frame vectors.")
+	_check((multi_load.get("acceleration", Vector3.ZERO) as Vector3).distance_to(multi_expected_thrust / multi_expected_mass) < 0.0001, "Resultant acceleration equals superposed thrust divided by total mass.")
+
+	var warp: Dictionary = components.get("warp_drive", {})
+	var torque_graph := _graph_source(
+		[_node_record("core", 0.0, 0.0), _node_record("n001", 0.0, 4.0)],
+		[_edge_record("e000", "core", "n001")],
+		[],
+		[{"id": "m000", "node": "n001", "type": "warp_drive", "normal": [1.0, 0.0, 0.0]}]
+	)
+	var torque_load: Dictionary = LoadSolverScript.solve(torque_graph, components, shipbuilding, combat)
+	var torque_limit := float(shipbuilding.get("physics", {}).get("torque_warning_threshold", 0.0))
+	_check(float(torque_load.get("torque_magnitude", 0.0)) > torque_limit and _warnings_contain(torque_load, "net torque"), "Offset thrust flags a net-torque warning.")
+	_check(not torque_load.get("off_axis_engines", []).has("m000"), "A forward-facing offset engine is flagged for torque, not off-axis angle.")
+
+	var over_graph := _graph_source(
+		[_node_record("core", 0.0, 0.0), _node_record("n001", 8.0, 0.0), _node_record("n002", 8.0, 8.0)],
+		[
+			_edge_record("e000", "core", "n001", "aluminum", "cross_brace"),
+			_edge_record("e001", "n001", "n002", "aluminum", "cross_brace")
+		],
+		[],
+		[
+			{"id": "m000", "node": "n002", "type": "warp_drive", "normal": [0.0, 1.0, 0.0]},
+			{"id": "m001", "node": "core", "type": "antimatter_core", "normal": [0.0, 1.0, 0.0]},
+			{"id": "m002", "node": "core", "type": "deflector_mk1", "normal": [0.0, 1.0, 0.0]}
+		]
+	)
+	var over_stats: Dictionary = ShipCalculatorScript.calculate_graph(hulls[0], over_graph, components, combat, shipbuilding)
+	var over_validation: Dictionary = ShipCalculatorScript.validate_graph(hulls[0], over_stats, over_graph, shipbuilding)
+	var over_load: Dictionary = over_stats.get("load_result", {})
+	_check(over_load.get("overstressed_edges", []).has("e000") and float(over_load.get("max_stress_ratio", 0.0)) > 1.0, "A long aluminum cantilever produces an overstressed girder.")
+	_check(_warnings_contain(over_load, "Overstressed girder e000") and over_load.get("off_axis_engines", []).has("m000"), "Overstress and off-axis engine mounts surface as actionable warnings.")
+	_check(bool(over_validation.get("valid", false)) and _validation_has_warning(over_validation, "Overstressed girder e000"), "Overstressed girders warn without blocking launch.")
+
+	_run_graph_structure_checks(hulls, components, combat, shipbuilding)
+
+func _run_graph_structure_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
+	var disconnected_graph := _graph_source(
+		[_node_record("core", 0.0, 0.0), _node_record("n001", 2.0, 0.0), _node_record("n002", 0.0, 2.0), _node_record("n003", 0.0, 4.0)],
+		[_edge_record("e000", "core", "n001"), _edge_record("e001", "n002", "n003")]
+	)
+	var connectivity: Dictionary = ConnectivityCheckerScript.analyze(disconnected_graph, shipbuilding)
+	var orphan_nodes: Array = connectivity.get("orphan_nodes", [])
+	var orphan_edges: Array = connectivity.get("orphan_edges", [])
+	_check(not bool(connectivity.get("connected", true)), "BFS rejects a graph with a detached component.")
+	_check(orphan_nodes.size() == 2 and str(orphan_nodes[0]) == "n002" and str(orphan_nodes[1]) == "n003", "Connectivity reports orphaned node IDs in sorted order.")
+	_check(orphan_edges.size() == 1 and str(orphan_edges[0]) == "e001", "Connectivity reports edges inside detached components.")
+	var connected_graph := _graph_source(
+		[_node_record("core", 0.0, 0.0), _node_record("n001", 2.0, 0.0)],
+		[_edge_record("e000", "core", "n001")]
+	)
+	var connected_result: Dictionary = ConnectivityCheckerScript.analyze(connected_graph, shipbuilding)
+	_check(bool(connected_result.get("connected", false)) and connected_result.get("orphan_nodes", []).is_empty() and connected_result.get("orphan_edges", []).is_empty(), "BFS accepts a graph connected to the core node.")
+
+	var blocked_graph := _graph_source(
+		[_node_record("core", 0.0, 0.0), _node_record("n001", 2.0, 0.0), _node_record("n002", 0.0, 2.0), _node_record("n003", 0.0, 4.0)],
+		[_edge_record("e000", "core", "n001"), _edge_record("e001", "n002", "n003")],
+		[],
+		[
+			{"id": "m000", "node": "core", "type": "antimatter_core", "normal": [0.0, 1.0, 0.0]},
+			{"id": "m001", "node": "core", "type": "warp_drive", "normal": [1.0, 0.0, 0.0]}
+		]
+	)
+	var blocked_stats: Dictionary = ShipCalculatorScript.calculate_graph(hulls[0], blocked_graph, components, combat, shipbuilding)
+	var blocked_validation: Dictionary = ShipCalculatorScript.validate_graph(hulls[0], blocked_stats, blocked_graph, shipbuilding)
+	_check(not bool(blocked_validation.get("valid", true)), "Disconnected components block launch validation.")
+	_check(_validation_has_error(blocked_validation, "Disconnected structure") and _validation_has_error(blocked_validation, "n002") and _validation_has_error(blocked_validation, "n003"), "Disconnected validation identifies the orphaned nodes.")
+
+	var raw_blueprint := {
+		"version": 2,
+		"hull_class": "kestrel_corvette",
+		"grid_unit": 0.5,
+		"nodes": [
+			{"id": "n002", "pos": [1.23456, -0.00001, 0.0]},
+			{"id": "core", "pos": [0.0, 0.0, 0.0]}
+		],
+		"edges": [
+			{
+				"id": "e001", "a": "core", "b": "n002", "material": "aluminum",
+				"girder_type": "truss_strut", "section_rating": 999999.123456
+			}
+		],
+		"panels": [
+			{"id": "p001", "edge": "e001", "face": "+Z", "material": "steel", "thickness": 0.123456}
+		],
+		"modules": [
+			{"id": "m001", "node": "n002", "type": "ion_drive", "normal": "+x"}
+		],
+		"fatigue": {"e001": 0.123456, "core": 0.00001}
+	}
+	var canonical: Dictionary = BlueprintSerializerScript.to_dict(raw_blueprint, shipbuilding)
+	var required_keys := ["version", "hull_class", "grid_unit", "nodes", "edges", "panels", "modules", "fatigue"]
+	var schema_keys_ok := canonical.size() == required_keys.size()
+	for key in required_keys:
+		schema_keys_ok = schema_keys_ok and canonical.has(key)
+	_check(schema_keys_ok and int(canonical.get("version", 0)) == 2, "Blueprint v2 serializes the exact required top-level schema.")
+	var canonical_nodes: Array = canonical.get("nodes", [])
+	var canonical_edges: Array = canonical.get("edges", [])
+	var canonical_panels: Array = canonical.get("panels", [])
+	var canonical_modules: Array = canonical.get("modules", [])
+	var canonical_fatigue: Dictionary = canonical.get("fatigue", {})
+	var node_two_pos: Array = (canonical_nodes[1] as Dictionary).get("pos", []) if canonical_nodes.size() > 1 else []
+	_check(canonical_nodes.size() == 2 and str((canonical_nodes[0] as Dictionary).get("id", "")) == "core", "Blueprint serializer sorts nodes by stable ID.")
+	_check(node_two_pos.size() == 3 and absf(float(node_two_pos[0]) - 1.2346) < 0.000001 and absf(float(node_two_pos[1])) < 0.000001, "Blueprint serializer rounds node coordinates to fixed precision.")
+	_check(absf(float((canonical_edges[0] as Dictionary).get("section_rating", 0.0)) - 999999.1235) < 0.0001, "Blueprint serializer rounds edge section ratings to fixed precision.")
+	_check(str((canonical_panels[0] as Dictionary).get("face", "")) == "+z" and absf(float((canonical_panels[0] as Dictionary).get("thickness", 0.0)) - 0.1235) < 0.0001, "Blueprint serializer canonicalizes panel faces and thickness.")
+	var module_normal: Array = (canonical_modules[0] as Dictionary).get("normal", [])
+	_check(module_normal.size() == 3 and absf(float(module_normal[0]) - 1.0) < 0.0001, "Blueprint serializer preserves hardpoint mount orientation.")
+	var fatigue_keys: Array = canonical_fatigue.keys()
+	_check(fatigue_keys.size() == 2 and str(fatigue_keys[0]) == "core" and absf(float(canonical_fatigue.get("e001", 0.0)) - 0.1235) < 0.0001, "Blueprint serializer sorts fatigue IDs and rounds values.")
+	var first_json: String = BlueprintSerializerScript.stringify(canonical, true, shipbuilding)
+	var second_json: String = BlueprintSerializerScript.stringify(canonical, true, shipbuilding)
+	var round_design = ShipDesignScript.from_dict(canonical, shipbuilding)
+	var round_json: String = BlueprintSerializerScript.stringify(round_design, true, shipbuilding)
+	_check(first_json == second_json and first_json == round_json, "Blueprint v2 serialization is deterministic across a round trip.")
+
+	var legacy_payload := {
+		"version": 1,
+		"design_id": "legacy_bastion",
+		"name": "Legacy Bastion",
+		"hull_id": "bastion_frigate",
+		"assignments": {
+			"reactor_0": "fusion_core",
+			"engine_0": "plasma_drive",
+			"engine_1": "plasma_drive"
+		}
+	}
+	var migrated_design = ShipDesignScript.from_dict(legacy_payload, shipbuilding)
+	var migrated_types: Dictionary = {}
+	for module in migrated_design.modules:
+		migrated_types[str(module.get("type", ""))] = true
+	_check(int(migrated_design.version) == 2 and migrated_design.hull_id == "bastion_frigate" and migrated_design.name == "Legacy Bastion", "Legacy v1 blueprint migrates to a v2 graph design with identity preserved.")
+	_check(migrated_design.nodes.size() > 1 and migrated_design.edges.size() > 0 and migrated_types.has("fusion_core") and migrated_types.has("plasma_drive"), "Legacy v1 assignments migrate onto a default skeleton with module mounts.")
+	var migrated_stats: Dictionary = ShipCalculatorScript.calculate_design(hulls[1], migrated_design, components, combat, shipbuilding)
+	_check(int(migrated_stats.get("engine_count", 0)) == 2 and absf(float(migrated_stats.get("power_generated", 0.0)) - 82.0) < 0.01, "Migrated v1 loadout evaluates through graph-driven stats.")
+	var migrated_v2: Dictionary = BlueprintSerializerScript.to_dict(migrated_design, shipbuilding)
+	_check(int(migrated_v2.get("version", 0)) == 2 and migrated_v2.has("nodes") and migrated_v2.has("fatigue"), "Migrated design saves back as blueprint v2.")
+
+	var outer_nodes := [
+		_node_record("core", 0.0, 0.0), _node_record("n001", 4.0, 0.0),
+		_node_record("n002", 4.0, 2.0), _node_record("n003", 0.0, 2.0)
+	]
+	var outer_edges := [
+		_edge_record("e000", "core", "n001", "steel", "i_beam"),
+		_edge_record("e001", "n001", "n002", "steel", "i_beam"),
+		_edge_record("e002", "n002", "n003", "steel", "i_beam"),
+		_edge_record("e003", "n003", "core", "steel", "i_beam")
+	]
+	var outer_panels := [
+		{"id": "p000", "edge": "e000", "face": "+z", "material": "steel", "thickness": 0.1},
+		{"id": "p001", "edge": "e002", "face": "+z", "material": "steel", "thickness": 0.1}
+	]
+	var single_hull := _graph_source(outer_nodes, outer_edges, outer_panels)
+	var double_nodes: Array = outer_nodes.duplicate(true)
+	double_nodes.append_array([
+		_node_record("n004", 1.0, 0.5), _node_record("n005", 3.0, 0.5),
+		_node_record("n006", 3.0, 1.5), _node_record("n007", 1.0, 1.5)
+	])
+	var double_edges: Array = outer_edges.duplicate(true)
+	double_edges.append_array([
+		_edge_record("e004", "n004", "n005", "steel", "i_beam"),
+		_edge_record("e005", "n005", "n006", "steel", "i_beam"),
+		_edge_record("e006", "n006", "n007", "steel", "i_beam"),
+		_edge_record("e007", "n007", "n004", "steel", "i_beam"),
+		_edge_record("e008", "core", "n004", "steel", "truss_strut")
+	])
+	var double_panels: Array = outer_panels.duplicate(true)
+	double_panels.append_array([
+		{"id": "p002", "edge": "e004", "face": "+z", "material": "steel", "thickness": 0.1},
+		{"id": "p003", "edge": "e006", "face": "+z", "material": "steel", "thickness": 0.1}
+	])
+	var double_hull := _graph_source(double_nodes, double_edges, double_panels)
+	var single_stats: Dictionary = ShipCalculatorScript.calculate_graph(hulls[0], single_hull, components, combat, shipbuilding)
+	var double_stats: Dictionary = ShipCalculatorScript.calculate_graph(hulls[0], double_hull, components, combat, shipbuilding)
+	var unit_panel: Dictionary = MaterialLibraryScript.panel_properties("steel", 0.1, 1.0, shipbuilding)
+	var expected_single_armor := 8.0 * float(unit_panel.get("armor", 0.0))
+	var expected_double_armor := 12.0 * float(unit_panel.get("armor", 0.0))
+	_check(int(single_stats.get("panel_count", 0)) == 2 and int(double_stats.get("panel_count", 0)) == 4, "Double hull adds an inner plated girder ring.")
+	_check(absf(float(single_stats.get("armor_by_facing", {}).get("starboard", 0.0)) - expected_single_armor) < 0.01, "Single hull plating maps +Z panels to starboard armor.")
+	_check(absf(float(double_stats.get("armor_by_facing", {}).get("starboard", 0.0)) - expected_double_armor) < 0.01 and float(double_stats.get("mass", 0.0)) > float(single_stats.get("mass", 0.0)), "Double hull measurably increases mass and facing armor.")
+	_check(absf(float(double_stats.get("panel_mass", 0.0)) - float(single_stats.get("panel_mass", 0.0)) - 4.0 * float(unit_panel.get("mass", 0.0))) < 0.01, "Double hull inner panels add their full deterministic panel mass.")
+	var starboard_facing: Dictionary = _find_facing(double_stats.get("defense_facings", []), "starboard")
+	var defense = DefenseComponentScript.new()
+	defense.setup(double_stats, combat)
+	var starboard_arc: Dictionary = defense.get_arc("starboard")
+	_check(absf(float(starboard_facing.get("armor", 0.0)) - expected_double_armor) < 0.01 and defense.arc_id_for_impact(Vector3(-1.0, 0.0, 0.0), Basis.IDENTITY) == "starboard", "Graph panel facings feed the combat directional defense arcs.")
+	_check(absf(float(starboard_arc.get("armor", 0.0)) - expected_double_armor) < 0.01, "DefenseComponent consumes graph-derived facing armor unchanged.")
+	var starboard_weights: Dictionary = PanelSystemScript.arc_weights_for_normal(Vector3(0.0, 0.0, 1.0), combat, shipbuilding)
+	var fore_weights: Dictionary = PanelSystemScript.arc_weights_for_normal(Vector3(1.0, 0.0, 0.0), combat, shipbuilding)
+	_check(absf(float(starboard_weights.get("starboard", 0.0)) - 1.0) < 0.001 and absf(float(fore_weights.get("fore", 0.0)) - 1.0) < 0.001 and PanelSystemScript.graph_to_combat_vector(Vector3.RIGHT).distance_to(Vector3.FORWARD) < 0.001, "Panel normals map onto the existing fore/starboard combat convention.")
+
+	var mount_graph := _graph_source(
+		[_node_record("core", 0.0, 0.0)],
+		[],
+		[],
+		[{"id": "m000", "node": "core", "type": "plasma_battery", "normal": [0.0, 1.0, 0.0]}]
+	)
+	var mount_stats: Dictionary = ShipCalculatorScript.calculate_graph(hulls[0], mount_graph, components, combat, shipbuilding)
+	var weapons: Array = mount_stats.get("weapons", [])
+	var weapon: Dictionary = weapons[0] if not weapons.is_empty() else {}
+	_check(str(weapon.get("hardpoint_orientation", "")) == "+y" and (weapon.get("mount_normal", Vector3.ZERO) as Vector3).distance_to(Vector3.UP) < 0.001, "Module mounts carry hardpoint orientation into combat weapon specs.")
+	var mount_component = MountComponentScript.new()
+	mount_component.setup(weapon, combat.get("fire_control", {}))
+	var up_basis: Basis = ModuleMountSystemScript.basis_for_forward(Vector3.UP)
+	var down_basis: Basis = ModuleMountSystemScript.basis_for_forward(Vector3.DOWN)
+	_check(mount_component.is_direction_in_arc(Vector3.UP), "A vertical hardpoint rotates its firing-arc frame to match the mount normal.")
+	_check((up_basis * Vector3.FORWARD).distance_to(Vector3.UP) < 0.001 and (down_basis * Vector3.FORWARD).distance_to(Vector3.DOWN) < 0.001, "Mount orientation bases are valid for vertical normals.")
+
+	_check(MaterialLibraryScript.classify_stress("steel", 0.39, shipbuilding) == "safe" and MaterialLibraryScript.classify_stress("steel", 0.4, shipbuilding) == "marginal", "Steel stress below the endurance threshold is safe and at the threshold is marginal.")
+	_check(MaterialLibraryScript.classify_stress("aluminum", 0.05, shipbuilding) == "marginal" and MaterialLibraryScript.classify_stress("aluminum", 1.0, shipbuilding) == "overstressed", "Aluminum has no safe endurance band below the overstress limit.")
+
+	var fatigue_source: Dictionary = {"fatigue": {}}
+	var synthetic_load := {
+		"edge_results": [
+			{"edge_id": "e_steel_safe", "material": "steel", "stress_ratio": 0.2},
+			{"edge_id": "e_steel_active", "material": "steel", "stress_ratio": 0.6},
+			{"edge_id": "e_alu_low", "material": "aluminum", "stress_ratio": 0.2},
+			{"edge_id": "e_alu_mid", "material": "aluminum", "stress_ratio": 0.5},
+			{"edge_id": "e_alu_high", "material": "aluminum", "stress_ratio": 1.0}
+		]
+	}
+	var fatigue: Dictionary = LoadSolverScript.accumulate_fatigue(fatigue_source, synthetic_load, 1.0, shipbuilding)
+	_check(absf(float(fatigue.get("e_steel_safe", 0.0))) < 0.000001 and float(fatigue.get("e_steel_active", 0.0)) > 0.0, "Steel skips fatigue below endurance and accumulates above it.")
+	_check(float(fatigue.get("e_alu_low", 0.0)) > 0.0, "Aluminum accumulates fatigue below steel's endurance threshold.")
+	var mid_fatigue := float(fatigue.get("e_alu_mid", 0.0))
+	var high_fatigue := float(fatigue.get("e_alu_high", 0.0))
+	_check(mid_fatigue > 0.0 and absf(high_fatigue / mid_fatigue - 4.0) < 0.01, "Fatigue accumulation is weighted super-linearly by stress ratio.")
+
+	var reversed_graph: Dictionary = multi_graph_for_determinism(hulls, components, shipbuilding)
+	var first_result: Dictionary = LoadSolverScript.solve(reversed_graph, components, shipbuilding, combat)
+	var shuffled: Dictionary = reversed_graph.duplicate(true)
+	shuffled["nodes"].reverse()
+	shuffled["edges"].reverse()
+	shuffled["modules"].reverse()
+	var second_result: Dictionary = LoadSolverScript.solve(shuffled, components, shipbuilding, combat)
+	_check(_load_signature(first_result) == _load_signature(second_result), "Solver output is deterministic under input ordering.")
+
+func multi_graph_for_determinism(_hulls: Array, _components: Dictionary, _shipbuilding: Dictionary) -> Dictionary:
+	return _graph_source(
+		[_node_record("core", 0.0, 0.0), _node_record("n001", 2.0, 0.0), _node_record("n002", 0.0, 2.0)],
+		[_edge_record("e000", "core", "n001"), _edge_record("e001", "core", "n002")],
+		[],
+		[
+			{"id": "m000", "node": "n001", "type": "ion_drive", "normal": [1.0, 0.0, 0.0]},
+			{"id": "m001", "node": "n002", "type": "ion_drive", "normal": [0.0, 1.0, 0.0]}
+		]
+	)
+
+func _graph_source(nodes: Array, edges: Array, panels: Array = [], modules: Array = []) -> Dictionary:
+	return {
+		"version": 2,
+		"hull_class": "kestrel_corvette",
+		"grid_unit": 0.5,
+		"nodes": nodes,
+		"edges": edges,
+		"panels": panels,
+		"modules": modules,
+		"fatigue": {}
+	}
+
+func _node_record(node_id: String, x: float, y: float, z: float = 0.0) -> Dictionary:
+	return {"id": node_id, "pos": [x, y, z]}
+
+func _edge_record(edge_id: String, node_a: String, node_b: String, material: String = "steel", girder_type: String = "i_beam") -> Dictionary:
+	return {
+		"id": edge_id,
+		"a": node_a,
+		"b": node_b,
+		"material": material,
+		"girder_type": girder_type,
+		"section_rating": 0.0
+	}
+
+func _find_edge_result(load_result: Dictionary, edge_id: String) -> Dictionary:
+	for raw in load_result.get("edge_results", []):
+		if raw is Dictionary and str((raw as Dictionary).get("edge_id", "")) == edge_id:
+			return raw
+	return {}
+
+func _warnings_contain(load_result: Dictionary, needle: String) -> bool:
+	for raw_warning in load_result.get("warnings", []):
+		if str(raw_warning).contains(needle):
+			return true
+	return false
+
+func _validation_has_warning(validation: Dictionary, needle: String) -> bool:
+	for raw_warning in validation.get("warnings", []):
+		if str(raw_warning).contains(needle):
+			return true
+	return false
+
+func _validation_has_error(validation: Dictionary, needle: String) -> bool:
+	for raw_error in validation.get("errors", []):
+		if str(raw_error).contains(needle):
+			return true
+	return false
+
+func _find_facing(facings: Array, facing_id: String) -> Dictionary:
+	for raw in facings:
+		if raw is Dictionary and str((raw as Dictionary).get("id", "")) == facing_id:
+			return raw
+	return {}
+
+func _load_signature(load_result: Dictionary) -> String:
+	var parts := PackedStringArray()
+	for raw in load_result.get("edge_results", []):
+		var edge: Dictionary = raw
+		parts.append("%s:%.8f:%.8f" % [str(edge.get("edge_id", "")), float(edge.get("stress_ratio", 0.0)), float(edge.get("bending_moment", 0.0))])
+	return "|".join(parts)
 
 func _load_json(path: String) -> Variant:
 	if not FileAccess.file_exists(path):

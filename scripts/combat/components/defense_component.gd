@@ -28,14 +28,20 @@ func setup(stats: Dictionary, combat_config: Dictionary) -> void:
 
 	var shield_capacity := float(stats.get("shield_capacity", 0.0))
 	var shield_regen := float(stats.get("shield_regen", 0.0))
+	var facing_armor_by_id: Dictionary = {}
+	for raw_facing in stats.get("defense_facings", []):
+		if raw_facing is Dictionary:
+			var facing: Dictionary = raw_facing
+			facing_armor_by_id[str(facing.get("id", ""))] = float(facing.get("armor", 0.0))
 	for raw_arc in defense.get("arcs", []):
 		var arc_def: Dictionary = raw_arc
 		var share := float(arc_def.get("shield_share", 0.0))
-		var arc_armor := armor_total * float(arc_def.get("armor_multiplier", 0.0))
+		var arc_id := str(arc_def.get("id", ""))
+		var arc_armor := float(facing_armor_by_id.get(arc_id, armor_total * float(arc_def.get("armor_multiplier", 0.0))))
 		var arc_mitigation := _mitigation_for_armor(arc_armor)
 		var capacity := shield_capacity * share
 		arcs.append({
-			"id": str(arc_def.get("id", "")),
+			"id": arc_id,
 			"label": str(arc_def.get("label", "")),
 			"center_deg": float(arc_def.get("center_deg", 0.0)),
 			"width_deg": float(arc_def.get("width_deg", 90.0)),
