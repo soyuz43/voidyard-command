@@ -1,0 +1,908 @@
+class_name ShipyardEditor
+extends Control
+
+signal graph_changed
+signal selection_changed(selection_type: String, selection_id: String)
+signal hover_changed(text: String)
+
+const TOOL_SELECT := "select"
+const TOOL_NODE := "node"
+const TOOL_EDGE := "edge"
+const TOOL_PANEL := "panel"
+const TOOL_MODULE := "module"
+const TOOL_DELETE := "delete"
+const TOOL_LABELS := {
+	TOOL_SELECT: "Select",
+	TOOL_NODE: "Place Node",
+	TOOL_EDGE: "Draw Edge",
+	TOOL_PANEL: "Plate Edge",
+	TOOL_MODULE: "Mount Module",
+	TOOL_DELETE: "Delete"
+}
+
+var design: ShipDesign = null
+var stats: Dictionary = {}
+var config: Dictionary = {}
+var grid_unit: float = 0.5
+var depth_offset: float = 0.0
+var active_tool: String = TOOL_SELECT
+var selected_material: String = "steel"
+var selected_girder_type: String = "i_beam"
+var selected_panel_face: String = "+z"
+var selected_panel_material: String = "steel"
+var selected_panel_thickness: float = 0.1
+var selected_module_type: String = ""
+var selected_mount_normal: String = "+x"
+var selection_type: String = ""
+var selection_id: String = ""
+var debug_enabled: bool = false
+var hover_text: String = ""
+
+var _graph: SkeletonGraph
+var _undo_stack: Array[Dictionary] = []
+var _redo_stack: Array[Dictionary] = []
+var _edge_start_node: String = ""
+var _viewport_container: SubViewportContainer
+var _viewport: SubViewport
+var _world_root: Node3D
+var _camera: Camera3D
+var _visual_root: Node3D
+var _base_grid: MeshInstance3D
+var _debug_root: Node3D
+var _camera_target: Vector3 = Vector3.ZERO
+var _camera_yaw: float = 0.0
+var _camera_pitch: float = 0.18
+var _camera_distance: float = 12.0
+var _dragging_orbit: bool = false
+var _dragging_pan: bool = false
+var _last_mouse: Vector2 = Vector2.ZERO
+var _status_banner: Label
+var _last_debug_counts: Dictionary = {}
+
+func _ready() -> void:
+	mouse_filter = Control.MOUSE_FILTER_PASS
+	clip_contents = true
+	_build_viewport()
+
+func _build_viewport() -> void:
+	_viewport_container = SubViewportContainer.new()
+	_viewport_container.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_viewport_container.stretch = true
+	_viewport_container.mouse_filter = Control.MOUSE_FILTER_STOP
+	_viewport_container.gui_input.connect(_on_viewport_input)
+	add_child(_viewport_container)
+	_viewport = SubViewport.new()
+	_viewport.own_world_3d = true
+	_viewport.transparent_bg = false
+	_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	_viewport.msaa_3d = Viewport.MSAA_2X
+	_viewport_container.add_child(_viewport)
+	_world_root = Node3D.new()
+	_viewport.add_child(_world_root)
+	var environment := WorldEnvironment.new()
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color("#06111f")
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color("#7fa6c8")
+	env.ambient_light_energy = 0.65
+	environment.environment = env
+	_world_root.add_child(environment)
+	var light := DirectionalLight3D.new()
+	light.rotation_degrees = Vector3(-42.0, -32.0, 0.0)
+	light.light_energy = 1.25
+	_world_root.add_child(light)
+	_camera = Camera3D.new()
+	_camera.fov = 45.0
+	_camera.near = 0.05
+	_camera.far = 500.0
+	_world_root.add_child(_camera)
+	_visual_root = Node3D.new()
+	_world_root.add_child(_visual_root)
+	_debug_root = Node3D.new()
+	_world_root.add_child(_debug_root)
+	_status_banner = Label.new()
+	_status_banner.position = Vector2(12.0, 10.0)
+	_status_banner.add_theme_font_size_override("font_size", 12)
+	_status_banner.add_theme_color_override("font_color", Color("#9fc4dc"))
+	_status_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_status_banner)
+	_update_camera_transform()
+
+func set_design(p_design: ShipDesign) -> void:
+	design = p_design
+	config = Catalog.shipbuilding if not Catalog.shipbuilding.is_empty() else MaterialLibrary.load_config()
+	grid_unit = maxf(float(design.grid_unit), MaterialLibrary.get_grid_unit(config)) if design != null else MaterialLibrary.get_grid_unit(config)
+	selected_panel_thickness = float(config.get("panel", {}).get("default_thickness", selected_panel_thickness))
+	selected_panel_face = str(config.get("panel", {}).get("default_face", selected_panel_face))
+	_graph = SkeletonGraph.new(config)
+	_graph.load_design(design)
+	_undo_stack.clear()
+	_redo_stack.clear()
+	_edge_start_node = ""
+	selection_type = ""
+	selection_id = ""
+	_fit_camera_to_design()
+	_rebuild_visuals()
+
+func set_stats(p_stats: Dictionary) -> void:
+	stats = p_stats
+	_rebuild_visuals()
+
+func set_tool(tool: String) -> void:
+	if TOOL_LABELS.has(tool):
+		active_tool = tool
+		_edge_start_node = ""
+		_update_status_banner()
+
+func set_depth_offset(value: float) -> void:
+	var precision := int(config.get("serialization_precision", 4))
+	depth_offset = SkeletonGraph.snap_position(Vector3(0.0, 0.0, value), grid_unit, precision).z
+	_rebuild_visuals()
+
+func toggle_debug_overlay() -> void:
+	debug_enabled = not debug_enabled
+	_rebuild_visuals()
+
+func set_debug_enabled(value: bool) -> void:
+	if debug_enabled != value:
+		debug_enabled = value
+		_rebuild_visuals()
+
+func select_object(object_type: String, object_id: String) -> void:
+	selection_type = object_type if not object_id.is_empty() else ""
+	selection_id = object_id if not object_id.is_empty() else ""
+	_rebuild_visuals()
+	selection_changed.emit(selection_type, selection_id)
+
+func clear_selection() -> void:
+	select_object("", "")
+
+func add_node_at_grid(position: Vector3) -> Dictionary:
+	if design == null:
+		return {}
+	_push_undo()
+	var node := _graph.add_node(position)
+	if node.is_empty():
+		_undo_stack.pop_back()
+		return {}
+	_after_mutation()
+	select_object("node", str(node.get("id", "")))
+	return node
+
+func add_edge_between(node_a: String, node_b: String, material_id: String = "", girder_type: String = "") -> Dictionary:
+	if design == null:
+		return {}
+	_push_undo()
+	var material := material_id if not material_id.is_empty() else selected_material
+	var girder := girder_type if not girder_type.is_empty() else selected_girder_type
+	var edge := _graph.add_edge(node_a, node_b, material, girder)
+	if edge.is_empty():
+		_undo_stack.pop_back()
+		return {}
+	_after_mutation()
+	select_object("edge", str(edge.get("id", "")))
+	return edge
+
+func plate_edge(edge_id: String, face: String = "", material_id: String = "", thickness: float = -1.0) -> Dictionary:
+	if design == null:
+		return {}
+	_push_undo()
+	var resolved_face := face if not face.is_empty() else selected_panel_face
+	var resolved_material := material_id if not material_id.is_empty() else selected_panel_material
+	var resolved_thickness := thickness if thickness >= 0.0 else selected_panel_thickness
+	var panel := _graph.add_panel(edge_id, resolved_face, resolved_material, resolved_thickness)
+	if panel.is_empty():
+		_undo_stack.pop_back()
+		return {}
+	_after_mutation()
+	select_object("panel", str(panel.get("id", "")))
+	return panel
+
+func mount_module(node_id: String, component_id: String = "", normal_face: String = "") -> Dictionary:
+	if design == null:
+		return {}
+	_push_undo()
+	var component := component_id if not component_id.is_empty() else selected_module_type
+	var face := normal_face if not normal_face.is_empty() else selected_mount_normal
+	var module := _graph.add_module(node_id, component, SkeletonGraph.face_normal(face))
+	if module.is_empty():
+		_undo_stack.pop_back()
+		return {}
+	_after_mutation()
+	select_object("module", str(module.get("id", "")))
+	return module
+
+func update_selected_edge(material_id: String, girder_type: String) -> bool:
+	if selection_type != "edge" or selection_id.is_empty():
+		return false
+	if MaterialLibrary.effective_girder(girder_type, material_id, config).is_empty():
+		return false
+	var edge := _graph.get_edge(selection_id)
+	if edge.is_empty():
+		return false
+	_push_undo()
+	var effective := MaterialLibrary.effective_girder(girder_type, material_id, config)
+	edge["material"] = material_id
+	edge["girder_type"] = girder_type
+	edge["section_rating"] = float(effective.get("strength_rating", 0.0))
+	_after_mutation()
+	return true
+
+func update_selected_panel(face: String, material_id: String, thickness: float) -> bool:
+	if selection_type != "panel" or selection_id.is_empty():
+		return false
+	var panel_index := -1
+	for index in range(_graph.panels.size()):
+		if str(_graph.panels[index].get("id", "")) == selection_id:
+			panel_index = index
+			break
+	if panel_index < 0:
+		return false
+	_push_undo()
+	_graph.panels[panel_index]["face"] = SkeletonGraph.canonical_face_name(face)
+	_graph.panels[panel_index]["material"] = material_id
+	var panel_config: Dictionary = config.get("panel", {})
+	_graph.panels[panel_index]["thickness"] = clampf(thickness, float(panel_config.get("min_thickness", thickness)), float(panel_config.get("max_thickness", thickness)))
+	_after_mutation()
+	return true
+
+func update_selected_module(component_id: String, normal_face: String) -> bool:
+	if selection_type != "module" or selection_id.is_empty() or component_id.is_empty():
+		return false
+	var normal := SkeletonGraph.face_normal(normal_face)
+	if normal.length_squared() <= 0.000001:
+		return false
+	var module_index := -1
+	for index in range(_graph.modules.size()):
+		if str(_graph.modules[index].get("id", "")) == selection_id:
+			module_index = index
+			break
+	if module_index < 0:
+		return false
+	_push_undo()
+	_graph.modules[module_index]["type"] = component_id
+	_graph.modules[module_index]["normal"] = SkeletonGraph.vector_to_array(normal)
+	_after_mutation()
+	return true
+
+func delete_selection() -> bool:
+	if selection_type.is_empty() or selection_id.is_empty():
+		return false
+	_push_undo()
+	var removed := false
+	match selection_type:
+		"node":
+			removed = _graph.delete_node(selection_id, true)
+		"edge":
+			removed = _graph.delete_edge(selection_id)
+		"panel":
+			removed = _graph.delete_panel(selection_id)
+		"module":
+			removed = _graph.delete_module(selection_id)
+	if not removed:
+		_undo_stack.pop_back()
+		return false
+	selection_type = ""
+	selection_id = ""
+	_after_mutation()
+	selection_changed.emit("", "")
+	return true
+
+func undo() -> bool:
+	if _undo_stack.is_empty() or design == null:
+		return false
+	_redo_stack.append(_snapshot())
+	var snapshot: Dictionary = _undo_stack.pop_back()
+	_apply_snapshot(snapshot)
+	return true
+
+func redo() -> bool:
+	if _redo_stack.is_empty() or design == null:
+		return false
+	_undo_stack.append(_snapshot())
+	var snapshot: Dictionary = _redo_stack.pop_back()
+	_apply_snapshot(snapshot)
+	return true
+
+func can_undo() -> bool:
+	return not _undo_stack.is_empty()
+
+func can_redo() -> bool:
+	return not _redo_stack.is_empty()
+
+func snap_screen_position(screen_position: Vector2) -> Vector3:
+	var plane := Plane(Vector3(0.0, 0.0, 1.0), depth_offset)
+	var origin := _camera.project_ray_origin(screen_position)
+	var direction := _camera.project_ray_normal(screen_position)
+	var intersection = plane.intersects_ray(origin, direction)
+	if intersection == null:
+		return Vector3.ZERO
+	var point: Vector3 = intersection
+	point.z = depth_offset
+	return SkeletonGraph.snap_position(point, grid_unit, int(config.get("serialization_precision", 4)))
+
+func orbit_camera(delta_x: float, delta_y: float) -> void:
+	_camera_yaw -= delta_x * 0.008
+	_camera_pitch = clampf(_camera_pitch - delta_y * 0.008, -1.35, 1.35)
+	_update_camera_transform()
+
+func pan_camera(delta_x: float, delta_y: float) -> void:
+	var right := _camera.global_transform.basis.x
+	var up := _camera.global_transform.basis.y
+	var scale_factor := _camera_distance * 0.0014
+	_camera_target += (-right * delta_x + up * delta_y) * scale_factor
+	_update_camera_transform()
+
+func zoom_camera(wheel_amount: float) -> void:
+	_camera_distance = clampf(_camera_distance * (0.9 if wheel_amount > 0.0 else 1.1), 2.0, 80.0)
+	_update_camera_transform()
+
+func fit_camera_to_design() -> void:
+	_fit_camera_to_design()
+
+func get_hover_text_for_edge(edge_id: String) -> String:
+	if edge_id.is_empty():
+		return ""
+	var edge := _graph.get_edge(edge_id) if _graph != null else {}
+	if edge.is_empty():
+		return ""
+	var result := LoadSolver.get_edge_result(stats.get("load_result", {}), edge_id)
+	if result.is_empty():
+		return "%s | %s %s | no solver result" % [edge_id, str(edge.get("material", "")), str(edge.get("girder_type", ""))]
+	var fatigue := float(design.fatigue.get(edge_id, 0.0)) if design != null else 0.0
+	return "%s | %s %s | L %.2f m | M %.2f t | axial %.1f | bend %.1f | stress %.2f %s | fatigue %.4f" % [
+		edge_id,
+		str(edge.get("material", "")),
+		str(edge.get("girder_type", "")),
+		float(result.get("length", 0.0)),
+		float(result.get("mass", 0.0)),
+		float(result.get("axial_load", 0.0)),
+		float(result.get("bending_moment", 0.0)),
+		float(result.get("stress_ratio", 0.0)),
+		str(result.get("classification", "")),
+		fatigue
+	]
+
+func get_last_debug_counts() -> Dictionary:
+	return _last_debug_counts.duplicate(true)
+
+func _snapshot() -> Dictionary:
+	return {
+		"design_id": design.design_id,
+		"name": design.name,
+		"blueprint": BlueprintSerializer.to_dict(design, config)
+	}
+
+func _push_undo() -> void:
+	if design == null:
+		return
+	_undo_stack.append(_snapshot())
+	if _undo_stack.size() > 100:
+		_undo_stack.pop_front()
+	_redo_stack.clear()
+
+func _apply_snapshot(snapshot: Dictionary) -> void:
+	var restored := ShipDesign.from_storage_dict(snapshot, config)
+	design.version = restored.version
+	design.design_id = restored.design_id
+	design.name = restored.name
+	design.hull_id = restored.hull_id
+	design.hull_class = restored.hull_class
+	design.grid_unit = restored.grid_unit
+	design.nodes = restored.nodes.duplicate(true)
+	design.edges = restored.edges.duplicate(true)
+	design.panels = restored.panels.duplicate(true)
+	design.modules = restored.modules.duplicate(true)
+	design.fatigue = restored.fatigue.duplicate(true)
+	_graph.load_design(design)
+	selection_type = ""
+	selection_id = ""
+	_after_mutation(true)
+	selection_changed.emit("", "")
+
+func _after_mutation(emit_signal: bool = true) -> void:
+	_graph.sort_graph()
+	_graph.apply_to_design(design)
+	_rebuild_visuals()
+	if emit_signal:
+		graph_changed.emit()
+
+func _update_camera_transform() -> void:
+	if _camera == null:
+		return
+	var horizontal := cos(_camera_pitch) * _camera_distance
+	var offset := Vector3(sin(_camera_yaw) * horizontal, sin(_camera_pitch) * _camera_distance, cos(_camera_yaw) * horizontal)
+	_camera.position = _camera_target + offset
+	_camera.look_at(_camera_target, Vector3.UP)
+
+func _fit_camera_to_design() -> void:
+	if _graph == null or _graph.nodes.is_empty():
+		_camera_target = Vector3.ZERO
+		_camera_distance = 12.0
+		_update_camera_transform()
+		return
+	var minimum := Vector3(INF, INF, INF)
+	var maximum := Vector3(-INF, -INF, -INF)
+	for node in _graph.nodes:
+		var point := SkeletonGraph.array_to_vector(node.get("pos", []))
+		minimum = minimum.min(point)
+		maximum = maximum.max(point)
+	_camera_target = (minimum + maximum) * 0.5
+	_camera_distance = clampf((maximum - minimum).length() * 1.8 + 4.0, 5.0, 70.0)
+	_update_camera_transform()
+
+func _on_viewport_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var mouse_button: InputEventMouseButton = event
+		if mouse_button.button_index == MOUSE_BUTTON_RIGHT:
+			_dragging_orbit = mouse_button.pressed
+			_last_mouse = mouse_button.position
+			_viewport_container.accept_event()
+			return
+		if mouse_button.button_index == MOUSE_BUTTON_MIDDLE or (mouse_button.button_index == MOUSE_BUTTON_LEFT and mouse_button.alt_pressed):
+			_dragging_pan = mouse_button.pressed
+			_last_mouse = mouse_button.position
+			_viewport_container.accept_event()
+			return
+		if mouse_button.pressed and mouse_button.button_index == MOUSE_BUTTON_WHEEL_UP:
+			zoom_camera(1.0)
+			_viewport_container.accept_event()
+			return
+		if mouse_button.pressed and mouse_button.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			zoom_camera(-1.0)
+			_viewport_container.accept_event()
+			return
+		if mouse_button.pressed and mouse_button.button_index == MOUSE_BUTTON_LEFT and not mouse_button.alt_pressed:
+			_handle_left_click(mouse_button.position)
+			_viewport_container.accept_event()
+	elif event is InputEventMouseMotion:
+		var motion: InputEventMouseMotion = event
+		if _dragging_orbit:
+			orbit_camera(motion.relative.x, motion.relative.y)
+		elif _dragging_pan:
+			pan_camera(motion.relative.x, motion.relative.y)
+		else:
+			_update_hover(motion.position)
+		_last_mouse = motion.position
+		_viewport_container.accept_event()
+
+func _handle_left_click(screen_position: Vector2) -> void:
+	if design == null:
+		return
+	var hit := hit_test(screen_position)
+	match active_tool:
+		TOOL_SELECT:
+			if hit.is_empty():
+				clear_selection()
+			else:
+				select_object(str(hit.get("type", "")), str(hit.get("id", "")))
+		TOOL_DELETE:
+			if not hit.is_empty():
+				select_object(str(hit.get("type", "")), str(hit.get("id", "")))
+				delete_selection()
+		TOOL_NODE:
+			if not hit.is_empty() and str(hit.get("type", "")) == "node":
+				select_object("node", str(hit.get("id", "")))
+			else:
+				add_node_at_grid(snap_screen_position(screen_position))
+		TOOL_EDGE:
+			if hit.is_empty() or str(hit.get("type", "")) != "node":
+				_edge_start_node = ""
+				_update_status_banner()
+				return
+			var node_id := str(hit.get("id", ""))
+			if _edge_start_node.is_empty():
+				_edge_start_node = node_id
+				select_object("node", node_id)
+			elif _edge_start_node == node_id:
+				_edge_start_node = ""
+			else:
+				var first_node := _edge_start_node
+				_edge_start_node = ""
+				add_edge_between(first_node, node_id)
+			_update_status_banner()
+		TOOL_PANEL:
+			if not hit.is_empty() and str(hit.get("type", "")) == "edge":
+				plate_edge(str(hit.get("id", "")))
+		TOOL_MODULE:
+			if not hit.is_empty() and str(hit.get("type", "")) == "node":
+				if not selected_module_type.is_empty():
+					mount_module(str(hit.get("id", "")))
+		_:
+			pass
+
+func hit_test(screen_position: Vector2) -> Dictionary:
+	if _graph == null or _camera == null:
+		return {}
+	var best_node := ""
+	var best_node_distance := 12.0
+	for node in _graph.nodes:
+		var world := SkeletonGraph.array_to_vector(node.get("pos", []))
+		var projected := _camera.unproject_position(world)
+		var distance := projected.distance_to(screen_position)
+		if distance <= best_node_distance:
+			best_node_distance = distance
+			best_node = str(node.get("id", ""))
+	if not best_node.is_empty():
+		return {"type": "node", "id": best_node}
+	var best_edge := ""
+	var best_edge_distance := 9.0
+	for edge in _graph.edges:
+		var first := _graph.get_node(str(edge.get("a", "")))
+		var second := _graph.get_node(str(edge.get("b", "")))
+		if first.is_empty() or second.is_empty():
+			continue
+		var first_screen := _camera.unproject_position(SkeletonGraph.array_to_vector(first.get("pos", [])))
+		var second_screen := _camera.unproject_position(SkeletonGraph.array_to_vector(second.get("pos", [])))
+		var distance := _point_segment_distance(screen_position, first_screen, second_screen)
+		if distance <= best_edge_distance:
+			best_edge_distance = distance
+			best_edge = str(edge.get("id", ""))
+	if not best_edge.is_empty():
+		return {"type": "edge", "id": best_edge}
+	return {}
+
+func _update_hover(screen_position: Vector2) -> void:
+	var hit := hit_test(screen_position)
+	var next_text := ""
+	if not hit.is_empty() and str(hit.get("type", "")) == "edge":
+		next_text = get_hover_text_for_edge(str(hit.get("id", "")))
+	elif not hit.is_empty() and str(hit.get("type", "")) == "node":
+		var node := _graph.get_node(str(hit.get("id", "")))
+		var pos := SkeletonGraph.array_to_vector(node.get("pos", []))
+		next_text = "NODE %s | (%.2f, %.2f, %.2f)" % [str(hit.get("id", "")), pos.x, pos.y, pos.z]
+	if next_text != hover_text:
+		hover_text = next_text
+		hover_changed.emit(hover_text)
+
+func _point_segment_distance(point: Vector2, first: Vector2, second: Vector2) -> float:
+	var segment := second - first
+	var length_squared := segment.length_squared()
+	if length_squared <= 0.000001:
+		return point.distance_to(first)
+	var t := clampf((point - first).dot(segment) / length_squared, 0.0, 1.0)
+	return point.distance_to(first + segment * t)
+
+func _update_status_banner() -> void:
+	if _status_banner == null:
+		return
+	var suffix := ""
+	if not _edge_start_node.is_empty():
+		suffix = " | edge start: %s" % _edge_start_node
+	_status_banner.text = "%s | depth Z %.2f | grid %.2f%s" % [str(TOOL_LABELS.get(active_tool, active_tool)), depth_offset, grid_unit, suffix]
+
+func _rebuild_visuals() -> void:
+	if _visual_root == null:
+		return
+	_clear_children(_visual_root)
+	_clear_children(_debug_root)
+	_last_debug_counts = {
+		"grid_lines": 0,
+		"node_ids": 0,
+		"edge_ids": 0,
+		"panel_normals": 0,
+		"thrust_arrows": 0,
+		"stress_edges": 0
+	}
+	_update_status_banner()
+	if _graph == null:
+		return
+	_base_grid = _build_grid_mesh(Color(0.26, 0.56, 0.78, 0.24), 10.0, grid_unit, false)
+	_visual_root.add_child(_base_grid)
+	var edge_results: Dictionary = _edge_result_map()
+	_build_node_visuals()
+	_build_edge_visuals(edge_results)
+	_build_panel_visuals()
+	_build_module_visuals()
+	if debug_enabled:
+		_build_debug_overlay(edge_results)
+
+func _build_node_visuals() -> void:
+	for node in _graph.nodes:
+		var node_id := str(node.get("id", ""))
+		var position := SkeletonGraph.array_to_vector(node.get("pos", []))
+		var sphere := SphereMesh.new()
+		sphere.radius = 0.085
+		sphere.height = 0.17
+		sphere.radial_segments = 12
+		sphere.rings = 6
+		var instance := MeshInstance3D.new()
+		instance.mesh = sphere
+		instance.position = position
+		var color := Color("#f3c94f") if node_id == MaterialLibrary.get_core_node_id(config) else Color("#b8d8ee")
+		if selection_type == "node" and selection_id == node_id:
+			color = Color("#7df9ff")
+		elif not _edge_start_node.is_empty() and _edge_start_node == node_id:
+			color = Color("#ffb35c")
+		instance.material_override = _make_material(color, 0.5)
+		instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_visual_root.add_child(instance)
+
+func _build_edge_visuals(edge_results: Dictionary) -> void:
+	for edge in _graph.edges:
+		var edge_id := str(edge.get("id", ""))
+		var first_node := _graph.get_node(str(edge.get("a", "")))
+		var second_node := _graph.get_node(str(edge.get("b", "")))
+		if first_node.is_empty() or second_node.is_empty():
+			continue
+		var first := SkeletonGraph.array_to_vector(first_node.get("pos", []))
+		var second := SkeletonGraph.array_to_vector(second_node.get("pos", []))
+		var delta := second - first
+		var length := delta.length()
+		if length <= 0.0001:
+			continue
+		var direction := delta / length
+		var effective := MaterialLibrary.effective_girder(str(edge.get("girder_type", "")), str(edge.get("material", "")), config)
+		var color := Color.from_string(str(effective.get("color", "#78a9c8")), Color("#78a9c8")).lerp(
+			Color.from_string(str(effective.get("material_color", "#ffffff")), Color.WHITE), 0.28
+		)
+		var result: Dictionary = edge_results.get(edge_id, {})
+		if debug_enabled and not result.is_empty():
+			color = MaterialLibrary.stress_color(str(result.get("classification", "")), config)
+			_last_debug_counts["stress_edges"] = int(_last_debug_counts.get("stress_edges", 0)) + 1
+		var selected := selection_type == "edge" and selection_id == edge_id
+		if selected:
+			color = Color("#7df9ff")
+		var cylinder := CylinderMesh.new()
+		var thickness := float(effective.get("visual_thickness", 0.1))
+		cylinder.top_radius = thickness * (0.62 if selected else 0.45)
+		cylinder.bottom_radius = cylinder.top_radius
+		cylinder.height = length
+		cylinder.radial_segments = 7
+		cylinder.rings = 1
+		var instance := MeshInstance3D.new()
+		instance.mesh = cylinder
+		instance.material_override = _make_material(color, 0.55 if selected or debug_enabled else 0.12)
+		instance.basis = _basis_align_y(direction)
+		instance.position = (first + second) * 0.5
+		instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_visual_root.add_child(instance)
+
+func _build_panel_visuals() -> void:
+	var panel_result: Dictionary = stats.get("load_result", {}).get("panel_result", {})
+	var metrics_by_id: Dictionary = {}
+	for raw_metric in panel_result.get("panels", []):
+		if raw_metric is Dictionary:
+			metrics_by_id[str((raw_metric as Dictionary).get("id", ""))] = raw_metric
+	var panel_config: Dictionary = config.get("panel", {})
+	var offset := float(panel_config.get("offset", 0.04))
+	var span := float(panel_config.get("span", 1.0))
+	var alpha := float(panel_config.get("color_alpha", 0.62))
+	for panel in _graph.panels:
+		var panel_id := str(panel.get("id", ""))
+		var edge := _graph.get_edge(str(panel.get("edge", "")))
+		if edge.is_empty():
+			continue
+		var first_node := _graph.get_node(str(edge.get("a", "")))
+		var second_node := _graph.get_node(str(edge.get("b", "")))
+		if first_node.is_empty() or second_node.is_empty():
+			continue
+		var first := SkeletonGraph.array_to_vector(first_node.get("pos", []))
+		var second := SkeletonGraph.array_to_vector(second_node.get("pos", []))
+		var edge_delta := second - first
+		var length := edge_delta.length()
+		if length <= 0.0001:
+			continue
+		var edge_direction := edge_delta / length
+		var normal := SkeletonGraph.face_normal(str(panel.get("face", "+z")))
+		var tangent := edge_direction - normal * edge_direction.dot(normal)
+		if tangent.length_squared() <= 0.0001:
+			tangent = normal.cross(Vector3.UP)
+			if tangent.length_squared() <= 0.0001:
+				tangent = normal.cross(Vector3.RIGHT)
+		tangent = tangent.normalized()
+		var bitangent := normal.cross(tangent).normalized()
+		var metric: Dictionary = metrics_by_id.get(panel_id, {})
+		var color_text := str(metric.get("color", MaterialLibrary.get_material(str(panel.get("material", "")), config).get("color", "#a8bfd1")))
+		var color := Color.from_string(color_text, Color("#a8bfd1"))
+		if selection_type == "panel" and selection_id == panel_id:
+			color = Color("#7df9ff")
+		var box := BoxMesh.new()
+		box.size = Vector3(maxf(length, 0.1), span, maxf(float(panel.get("thickness", 0.1)) * 0.45, 0.025))
+		var instance := MeshInstance3D.new()
+		instance.mesh = box
+		instance.material_override = _make_material(Color(color.r, color.g, color.b, alpha), 0.0, true)
+		instance.basis = Basis(tangent, bitangent, normal)
+		instance.position = (first + second) * 0.5 + normal * offset
+		instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_visual_root.add_child(instance)
+
+func _build_module_visuals() -> void:
+	var resolved: Array = stats.get("load_result", {}).get("resolved_modules", [])
+	var counts_by_node: Dictionary = {}
+	for raw_entry in resolved:
+		if not (raw_entry is Dictionary):
+			continue
+		var entry: Dictionary = raw_entry
+		if not bool(entry.get("node_valid", false)) or not bool(entry.get("component_valid", false)):
+			continue
+		var node_id := str(entry.get("node", ""))
+		var module_id := str(entry.get("id", ""))
+		var category := str(entry.get("category", ""))
+		var ordinal := int(counts_by_node.get(node_id, 0))
+		counts_by_node[node_id] = ordinal + 1
+		var normal: Vector3 = entry.get("normal", Vector3(0.0, 0.0, 1.0))
+		var origin: Vector3 = entry.get("origin", Vector3.ZERO)
+		var center := origin + normal * (0.18 + float(ordinal) * 0.14)
+		var mesh: PrimitiveMesh
+		if category == "reactor" or category == "shield":
+			var sphere := SphereMesh.new()
+			sphere.radius = 0.15 if category == "reactor" else 0.13
+			sphere.height = sphere.radius * 2.0
+			sphere.radial_segments = 10
+			sphere.rings = 5
+			mesh = sphere
+		else:
+			var box := BoxMesh.new()
+			box.size = Vector3(0.24, 0.16, 0.20) if category != "weapon" else Vector3(0.30, 0.12, 0.14)
+			mesh = box
+		var color := _module_category_color(category)
+		if selection_type == "module" and selection_id == module_id:
+			color = Color("#7df9ff")
+		var instance := MeshInstance3D.new()
+		instance.mesh = mesh
+		instance.position = center
+		instance.material_override = _make_material(color, 0.35 if category != "shield" else 0.55, category == "shield")
+		instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_visual_root.add_child(instance)
+
+func _build_debug_overlay(edge_results: Dictionary) -> void:
+	var debug_grid := _build_grid_mesh(Color(0.38, 0.86, 1.0, 0.48), 10.0, grid_unit, true)
+	_debug_root.add_child(debug_grid)
+	_last_debug_counts["grid_lines"] = int(ceil(20.0 / grid_unit)) * 2 + 2
+	var normal_mesh := ImmediateMesh.new()
+	var normal_material := _make_unshaded_material(Color("#ffd66b"))
+	normal_mesh.surface_begin(Mesh.PRIMITIVE_LINES, normal_material)
+	var panel_metrics: Dictionary = {}
+	for raw_metric in stats.get("load_result", {}).get("panel_result", {}).get("panels", []):
+		if raw_metric is Dictionary:
+			panel_metrics[str((raw_metric as Dictionary).get("id", ""))] = raw_metric
+	for panel in _graph.panels:
+		var metric: Dictionary = panel_metrics.get(str(panel.get("id", "")), {})
+		if metric.is_empty():
+			continue
+		var center: Vector3 = metric.get("center", Vector3.ZERO) + (metric.get("normal", Vector3.ZERO) as Vector3) * float(config.get("panel", {}).get("offset", 0.04))
+		var normal: Vector3 = metric.get("normal", Vector3.ZERO)
+		normal_mesh.surface_add_vertex(center)
+		normal_mesh.surface_add_vertex(center + normal * 0.42)
+		_last_debug_counts["panel_normals"] = int(_last_debug_counts.get("panel_normals", 0)) + 1
+	normal_mesh.surface_end()
+	var normal_instance := MeshInstance3D.new()
+	normal_instance.mesh = normal_mesh
+	normal_instance.material_override = normal_material
+	normal_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_debug_root.add_child(normal_instance)
+
+	var arrow_mesh := ImmediateMesh.new()
+	var arrow_material := _make_unshaded_material(Color("#64f0ff"))
+	arrow_mesh.surface_begin(Mesh.PRIMITIVE_LINES, arrow_material)
+	for source_entry in stats.get("load_result", {}).get("thrust_sources", []):
+		var origin: Vector3 = source_entry.get("origin", Vector3.ZERO)
+		var vector: Vector3 = source_entry.get("vector", Vector3.ZERO)
+		if vector.length_squared() <= 0.000001:
+			continue
+		var direction := vector.normalized()
+		var tip := origin + direction * 1.15
+		arrow_mesh.surface_add_vertex(origin)
+		arrow_mesh.surface_add_vertex(tip)
+		var side := direction.cross(Vector3(0.0, 0.0, 1.0))
+		if side.length_squared() <= 0.0001:
+			side = direction.cross(Vector3.UP)
+		side = side.normalized()
+		arrow_mesh.surface_add_vertex(tip)
+		arrow_mesh.surface_add_vertex(tip - direction * 0.22 + side * 0.10)
+		arrow_mesh.surface_add_vertex(tip)
+		arrow_mesh.surface_add_vertex(tip - direction * 0.22 - side * 0.10)
+		_last_debug_counts["thrust_arrows"] = int(_last_debug_counts.get("thrust_arrows", 0)) + 1
+	arrow_mesh.surface_end()
+	var arrow_instance := MeshInstance3D.new()
+	arrow_instance.mesh = arrow_mesh
+	arrow_instance.material_override = arrow_material
+	arrow_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_debug_root.add_child(arrow_instance)
+
+	for node in _graph.nodes:
+		var node_id := str(node.get("id", ""))
+		var position := SkeletonGraph.array_to_vector(node.get("pos", [])) + Vector3(0.0, 0.16, 0.0)
+		_debug_root.add_child(_make_id_label(node_id, position, Color("#b8f4ff")))
+		_last_debug_counts["node_ids"] = int(_last_debug_counts.get("node_ids", 0)) + 1
+	for edge in _graph.edges:
+		var edge_id := str(edge.get("id", ""))
+		var first := _graph.get_node(str(edge.get("a", "")))
+		var second := _graph.get_node(str(edge.get("b", "")))
+		if first.is_empty() or second.is_empty():
+			continue
+		var midpoint := (SkeletonGraph.array_to_vector(first.get("pos", [])) + SkeletonGraph.array_to_vector(second.get("pos", []))) * 0.5
+		var result: Dictionary = edge_results.get(edge_id, {})
+		_debug_root.add_child(_make_id_label(edge_id, midpoint + Vector3(0.0, -0.14, 0.0), Color("#f7dc8a")))
+		_last_debug_counts["edge_ids"] = int(_last_debug_counts.get("edge_ids", 0)) + 1
+
+func _build_grid_mesh(color: Color, extent: float, step: float, full_depth: bool) -> MeshInstance3D:
+	var mesh := ImmediateMesh.new()
+	var material := _make_unshaded_material(color)
+	mesh.surface_begin(Mesh.PRIMITIVE_LINES, material)
+	var steps := int(floor(extent / maxf(step, 0.001)))
+	for index in range(-steps, steps + 1):
+		var coordinate := float(index) * step
+		mesh.surface_add_vertex(Vector3(coordinate, -extent, depth_offset))
+		mesh.surface_add_vertex(Vector3(coordinate, extent, depth_offset))
+		mesh.surface_add_vertex(Vector3(-extent, coordinate, depth_offset))
+		mesh.surface_add_vertex(Vector3(extent, coordinate, depth_offset))
+	if full_depth:
+		mesh.surface_add_vertex(Vector3(0.0, 0.0, depth_offset))
+		mesh.surface_add_vertex(Vector3(0.0, 0.0, depth_offset - 1.0))
+	mesh.surface_end()
+	var instance := MeshInstance3D.new()
+	instance.mesh = mesh
+	instance.material_override = material
+	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return instance
+
+func _make_id_label(text: String, position: Vector3, color: Color) -> Label3D:
+	var label := Label3D.new()
+	label.text = text
+	label.position = position
+	label.font_size = 28
+	label.pixel_size = 0.0038
+	label.modulate = color
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.no_depth_test = true
+	label.outline_size = 5
+	return label
+
+func _edge_result_map() -> Dictionary:
+	var result: Dictionary = {}
+	for raw in stats.get("load_result", {}).get("edge_results", []):
+		if raw is Dictionary:
+			result[str((raw as Dictionary).get("edge_id", ""))] = raw
+	return result
+
+func _module_category_color(category: String) -> Color:
+	match category:
+		"reactor":
+			return Color("#ffd166")
+		"engine":
+			return Color("#ff8c42")
+		"shield":
+			return Color("#5ad8ff")
+		"weapon":
+			return Color("#ff5b7f")
+		"armor":
+			return Color("#81a8c2")
+		"utility":
+			return Color("#9be37a")
+		_:
+			return Color("#d6e8f5")
+
+func _basis_align_y(direction: Vector3) -> Basis:
+	if direction.dot(Vector3.UP) < -0.9999:
+		return Basis(Vector3.RIGHT, PI)
+	return Basis(Quaternion(Vector3.UP, direction.normalized()))
+
+func _make_unshaded_material(color: Color) -> StandardMaterial3D:
+	var material := StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.albedo_color = color
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA if color.a < 0.999 else BaseMaterial3D.TRANSPARENCY_DISABLED
+	material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return material
+
+func _make_material(color: Color, emission_energy: float = 0.0, transparent: bool = false) -> StandardMaterial3D:
+	var material := StandardMaterial3D.new()
+	material.albedo_color = color
+	material.metallic = 0.35
+	material.roughness = 0.48
+	if transparent or color.a < 0.99:
+		material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	if emission_energy > 0.0:
+		material.emission_enabled = true
+		material.emission = Color(color.r, color.g, color.b)
+		material.emission_energy_multiplier = emission_energy
+	return material
+
+func _clear_children(node: Node) -> void:
+	for child in node.get_children():
+		node.remove_child(child)
+		child.queue_free()

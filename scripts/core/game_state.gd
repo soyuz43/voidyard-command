@@ -1,6 +1,7 @@
 extends Node
 
 const SAVE_PATH := "user://shipyard_designs.json"
+const SAVE_VERSION := 2
 
 var designs: Dictionary = {}
 var pending_battle: Dictionary = {}
@@ -28,11 +29,24 @@ func reset_design(hull_id: String) -> void:
 	_write_saved_designs()
 
 func set_battle_design(design: ShipDesign) -> void:
-	pending_battle = design.to_dict()
+	if design == null:
+		pending_battle = {}
+		return
+	pending_battle = {
+		"design_id": design.design_id,
+		"name": design.name,
+		"hull_id": design.hull_id,
+		"blueprint": BlueprintSerializer.to_dict(design, Catalog.shipbuilding)
+	}
 
 func get_battle_design() -> ShipDesign:
 	if not pending_battle.is_empty():
-		var design := ShipDesign.from_dict(pending_battle)
+		var carrier := {
+			"design_id": str(pending_battle.get("design_id", "")),
+			"name": str(pending_battle.get("name", "Unnamed Design")),
+			"blueprint": pending_battle.get("blueprint", pending_battle)
+		}
+		var design := ShipDesign.from_storage_dict(carrier, Catalog.shipbuilding)
 		if Catalog.hulls.has(design.hull_id):
 			return design
 	var fallback_hull := "kestrel_corvette"
@@ -51,22 +65,40 @@ func _load_saved_designs() -> void:
 	var raw_designs = parsed.get("designs", {})
 	if typeof(raw_designs) != TYPE_DICTIONARY:
 		return
+	var hull_keys: Array[String] = []
 	for hull_id in raw_designs.keys():
+		hull_keys.append(str(hull_id))
+	hull_keys.sort()
+	for hull_id in hull_keys:
 		var raw_design = raw_designs[hull_id]
 		if typeof(raw_design) != TYPE_DICTIONARY:
 			continue
-		var design := ShipDesign.from_dict(raw_design)
+		var design := ShipDesign.from_dict(raw_design, Catalog.shipbuilding)
+		if design.hull_id.is_empty():
+			design.hull_id = hull_id
+			design.hull_class = hull_id
+		if design.design_id.is_empty():
+			design.design_id = hull_id
 		if Catalog.hulls.has(design.hull_id):
 			designs[design.hull_id] = design
 
 func _write_saved_designs() -> bool:
 	var payload := {
-		"version": 1,
+		"version": SAVE_VERSION,
 		"designs": {}
 	}
+	var hull_keys: Array[String] = []
 	for hull_id in designs.keys():
+		hull_keys.append(str(hull_id))
+	hull_keys.sort()
+	for hull_id in hull_keys:
 		var design: ShipDesign = designs[hull_id]
-		payload["designs"][str(hull_id)] = design.to_dict()
+		var storage := {
+			"design_id": design.design_id,
+			"name": design.name,
+			"blueprint": BlueprintSerializer.to_dict(design, Catalog.shipbuilding)
+		}
+		payload["designs"][hull_id] = storage
 	var file := FileAccess.open(save_path, FileAccess.WRITE)
 	if file == null:
 		save_error = "Could not write %s (error %d)." % [save_path, FileAccess.get_open_error()]

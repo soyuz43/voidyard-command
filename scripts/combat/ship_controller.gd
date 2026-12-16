@@ -9,6 +9,7 @@ const ROEComponentScript = preload("res://scripts/combat/components/roe_componen
 const SteeringComponentScript = preload("res://scripts/combat/components/steering_component.gd")
 const FormationComponentScript = preload("res://scripts/combat/components/formation_component.gd")
 const MountComponentScript = preload("res://scripts/combat/components/mount_component.gd")
+const LoadSolverScript = preload("res://scripts/shipbuilding/load_solver.gd")
 
 const TEAM_PLAYER := 0
 const TEAM_ENEMY := 1
@@ -59,6 +60,7 @@ var _engaged_this_tick: bool = false
 var _mount_pivots: Dictionary = {}
 var _mount_local_origins: Dictionary = {}
 var _mount_muzzle_offsets: Dictionary = {}
+var _mount_base_bases: Dictionary = {}
 var _selection_ring: MeshInstance3D
 var _shield_bubble: MeshInstance3D
 var _shield_flash_time: float = 0.0
@@ -250,6 +252,9 @@ func simulation_tick(delta: float) -> void:
 	_simulation_tick += 1
 	_engaged_this_tick = false
 	defense.tick(delta)
+	if design != null and bool(stats.get("graph_mode", false)) and velocity.length_squared() > 0.0001:
+		# Reserved fatigue telemetry for a later service-life milestone; no gameplay consequence yet.
+		LoadSolverScript.accumulate_fatigue(design, stats.get("load_result", {}), delta, Catalog.shipbuilding)
 	if hull_repair > 0.0 and hull_hp > 0.0 and hull_hp < hull_max:
 		hull_hp = minf(hull_max, hull_hp + hull_repair * delta)
 	_refresh_defense_mirror()
@@ -715,7 +720,8 @@ func _update_mount_visual(mount_index: int, mount: MountComponentScript) -> void
 	if not _mount_pivots.has(visual_index):
 		return
 	var pivot: Node3D = _mount_pivots[visual_index]
-	pivot.rotation = Vector3(mount.current_pitch, -mount.current_yaw, 0.0)
+	var base_basis: Basis = _mount_base_bases.get(visual_index, Basis.IDENTITY)
+	pivot.basis = base_basis * Basis.from_euler(Vector3(mount.current_pitch, -mount.current_yaw, 0.0))
 
 func _die() -> void:
 	if not alive:
@@ -804,11 +810,18 @@ func _build_visuals() -> void:
 	_add_box(self, Vector3(width * 0.03, height * 0.10, length * 0.26), Vector3(-width * 0.18, height * 0.53, -length * 0.05), glow_material)
 	_add_box(self, Vector3(width * 0.03, height * 0.10, length * 0.26), Vector3(width * 0.18, height * 0.53, -length * 0.05), glow_material)
 
-	var engine_count: int = int(stats.get("category_counts", {}).get("engine", 0))
+	var module_entries: Array = stats.get("assigned_modules", [])
+	var engine_entries: Array = []
+	for raw_module in module_entries:
+		if raw_module is Dictionary and str((raw_module as Dictionary).get("category", "")) == "engine":
+			engine_entries.append(raw_module)
+	var engine_count: int = engine_entries.size()
 	var nozzle_width := clampf(width * 0.13, 0.0, 0.95)
 	var nozzle_height := clampf(height * 0.58, 0.0, 0.9)
 	for index in range(engine_count):
 		var local := ShipCalculator.engine_hardpoint_local(hull, index, engine_count)
+		if bool(stats.get("graph_mode", false)):
+			local = engine_entries[index].get("mount_origin", local)
 		_add_box(self, Vector3(nozzle_width * 1.25, nozzle_height * 1.25, length * 0.075), local, armor_material)
 		_add_box(self, Vector3(nozzle_width, nozzle_height, length * 0.03), local + Vector3(0.0, 0.0, length * 0.04 + 0.07), glow_material)
 
@@ -817,6 +830,13 @@ func _build_visuals() -> void:
 	for weapon in weapons:
 		var visual_index := int(weapon.get("visual_index", 0))
 		var local := ShipCalculator.weapon_hardpoint_local(hull, visual_index, weapon_count)
+		if weapon.has("mount_origin"):
+			local = weapon.get("mount_origin", local)
+		var mount_forward: Vector3 = weapon.get("mount_normal", Vector3(0.0, 0.0, -1.0))
+		if mount_forward.length_squared() <= 0.000001:
+			mount_forward = Vector3(0.0, 0.0, -1.0)
+		mount_forward = mount_forward.normalized()
+		var mount_base_basis := ModuleMountSystem.basis_for_forward(mount_forward)
 		var heavy := float(weapon.get("damage", 0.0)) >= 70.0
 		var turret_size := clampf(width * (0.12 if heavy else 0.085), 0.0, 0.95)
 		var barrel_length := clampf(length * (0.115 if heavy else 0.07), 0.0, 2.2)
@@ -833,12 +853,14 @@ func _build_visuals() -> void:
 		var pivot := Node3D.new()
 		pivot.name = "MountPivot_%d" % visual_index
 		pivot.position = local
+		pivot.basis = mount_base_basis
 		add_child(pivot)
 		_add_box(pivot, Vector3(turret_size, turret_size * 0.55, turret_size), Vector3.ZERO, armor_material)
 		var barrel_center := Vector3(0.0, turret_size * 0.30, -barrel_length * 0.42)
 		_add_box(pivot, Vector3(barrel_thickness, barrel_thickness, barrel_length), barrel_center, weapon_material)
 		_mount_pivots[visual_index] = pivot
-		_mount_local_origins[visual_index] = local + Vector3(0.0, turret_size * 0.30, 0.0)
+		_mount_base_bases[visual_index] = mount_base_basis
+		_mount_local_origins[visual_index] = local + mount_base_basis * Vector3(0.0, turret_size * 0.30, 0.0)
 		_mount_muzzle_offsets[visual_index] = Vector3(0.0, turret_size * 0.30, -barrel_length * 0.92)
 
 	var ring_radius := maxf(width * 0.92, length * 0.62)

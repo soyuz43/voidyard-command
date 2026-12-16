@@ -1,0 +1,220 @@
+{
+  "schema_version": 2,
+  "grid_unit": 0.5,
+  "core_node_id": "core",
+  "serialization_precision": 4,
+  "hull_budgets": {
+    "kestrel_corvette": {
+      "legacy_slots": 8,
+      "max_nodes": 12,
+      "max_edges": 20,
+      "max_module_slots": 8,
+      "max_mass": 520.0,
+      "max_cost": 6500
+    },
+    "bastion_frigate": {
+      "legacy_slots": 14,
+      "max_nodes": 20,
+      "max_edges": 34,
+      "max_module_slots": 14,
+      "max_mass": 1600.0,
+      "max_cost": 17000
+    },
+    "leviathan_destroyer": {
+      "legacy_slots": 22,
+      "max_nodes": 32,
+      "max_edges": 60,
+      "max_module_slots": 22,
+      "max_mass": 3200.0,
+      "max_cost": 33000
+    }
+  },
+  "girder_types": {
+    "keel_beam": {
+      "label": "Keel Beam",
+      "mass_per_length": 4.0,
+      "strength_rating": 200000.0,
+      "section_area": 0.12,
+      "section_modulus": 0.08,
+      "stiffness": 1.0,
+      "cost_per_length": 18.0,
+      "color": "#9fc4dc",
+      "visual_thickness": 0.18
+    },
+    "i_beam": {
+      "label": "I-Beam",
+      "mass_per_length": 2.2,
+      "strength_rating": 180000.0,
+      "section_area": 0.08,
+      "section_modulus": 0.04,
+      "stiffness": 0.78,
+      "cost_per_length": 11.0,
+      "color": "#78a9c8",
+      "visual_thickness": 0.14
+    },
+    "truss_strut": {
+      "label": "Truss Strut",
+      "mass_per_length": 1.2,
+      "strength_rating": 140000.0,
+      "section_area": 0.04,
+      "section_modulus": 0.015,
+      "stiffness": 0.48,
+      "cost_per_length": 7.0,
+      "color": "#5f9b8d",
+      "visual_thickness": 0.12
+    },
+    "cross_brace": {
+      "label": "Cross Brace",
+      "mass_per_length": 0.9,
+      "strength_rating": 120000.0,
+      "section_area": 0.025,
+      "section_modulus": 0.008,
+      "stiffness": 0.35,
+      "cost_per_length": 5.0,
+      "color": "#8d7f66",
+      "visual_thickness": 0.10
+    }
+  },
+  "materials": {
+    "steel": {
+      "label": "Steel",
+      "mass_multiplier": 1.0,
+      "strength_multiplier": 1.0,
+      "stiffness_multiplier": 1.0,
+      "cost_multiplier": 1.0,
+      "has_endurance_limit": true,
+      "endurance_threshold": 0.4,
+      "panel_density": 60.0,
+      "panel_armor_density": 120.0,
+      "color": "#a8bfd1",
+      "available": true,
+      "reserved": false
+    },
+    "aluminum": {
+      "label": "Aluminum",
+      "mass_multiplier": 0.65,
+      "strength_multiplier": 0.6,
+      "stiffness_multiplier": 0.333333,
+      "cost_multiplier": 0.72,
+      "has_endurance_limit": false,
+      "endurance_threshold": 0.0,
+      "panel_density": 39.0,
+      "panel_armor_density": 60.0,
+      "color": "#d4e0e9",
+      "available": true,
+      "reserved": false
+    },
+    "titanium": {
+      "label": "Titanium",
+      "mass_multiplier": 0.72,
+      "strength_multiplier": 1.15,
+      "stiffness_multiplier": 0.68,
+      "cost_multiplier": 1.8,
+      "has_endurance_limit": true,
+      "endurance_threshold": 0.46,
+      "panel_density": 48.0,
+      "panel_armor_density": 145.0,
+      "color": "#7d92a8",
+      "available": false,
+      "reserved": true
+    },
+    "composite": {
+      "label": "Composite",
+      "mass_multiplier": 0.48,
+      "strength_multiplier": 1.35,
+      "stiffness_multiplier": 0.82,
+      "cost_multiplier": 2.6,
+      "has_endurance_limit": true,
+      "endurance_threshold": 0.52,
+      "panel_density": 32.0,
+      "panel_armor_density": 170.0,
+      "color": "#6b7b8f",
+      "available": false,
+      "reserved": true
+    }
+  },
+  "stress": {
+    "overstressed_ratio": 1.0,
+    "zero_load_epsilon": 0.0001,
+    "safe_color": "#53d18b",
+    "marginal_color": "#f3c94f",
+    "overstressed_color": "#f05a5a"
+  },
+  "panel": {
+    "span": 1.0,
+    "default_thickness": 0.1,
+    "thickness_step": 0.05,
+    "min_thickness": 0.05,
+    "max_thickness": 0.3,
+    "default_face": "+z",
+    "offset": 0.04,
+    "color_alpha": 0.62,
+    "vertical_armor_share": 0.25
+  },
+  "physics": {
+    "max_speed_thrust_factor": 9.0,
+    "twr_gravity": 9.81,
+    "torque_warning_threshold": 150.0,
+    "off_axis_angle_deg": 8.0,
+    "mass_balance_warning_distance": 2.5,
+    "max_fatigue_sample_delta": 0.1
+  },
+  "fatigue": {
+    "event_time_weight": 0.02,
+    "stress_exponent": 2.0,
+    "aluminum_floor_ratio": 0.1,
+    "display_decimals": 4
+  },
+  "construction": {
+    "girder_build_seconds_per_length": 0.03,
+    "panel_build_seconds_per_area": 0.15
+  },
+  "limits": {
+    "min_edge_length": 0.5,
+    "max_edge_length": 18.0
+  },
+  "mount_normal_options": ["+x", "-x", "+y", "-y", "+z", "-z"],
+  "default_module_normals": {
+    "reactor": "+y",
+    "engine": "+x",
+    "shield": "+y",
+    "weapon": "+x",
+    "armor": "+z",
+    "utility": "+y"
+  },
+  "default_frames": {
+    "kestrel_corvette": {
+      "stations": [-2.0, -1.0, 0.0, 1.0, 2.0],
+      "half_height": 0.5,
+      "vertical_every": 2,
+      "outer_girder": "i_beam",
+      "brace_girder": "cross_brace",
+      "outer_material": "steel",
+      "brace_material": "aluminum",
+      "panel_material": "steel",
+      "panel_thickness": 0.1
+    },
+    "bastion_frigate": {
+      "stations": [-4.0, -3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0],
+      "half_height": 1.0,
+      "vertical_every": 2,
+      "outer_girder": "keel_beam",
+      "brace_girder": "cross_brace",
+      "outer_material": "steel",
+      "brace_material": "aluminum",
+      "panel_material": "steel",
+      "panel_thickness": 0.1
+    },
+    "leviathan_destroyer": {
+      "stations": [-7.0, -6.0, -5.0, -4.0, -3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
+      "half_height": 1.5,
+      "vertical_every": 3,
+      "outer_girder": "keel_beam",
+      "brace_girder": "cross_brace",
+      "outer_material": "steel",
+      "brace_material": "aluminum",
+      "panel_material": "steel",
+      "panel_thickness": 0.1
+    }
+  }
+}

@@ -6,39 +6,36 @@ param(
 
 $ErrorActionPreference = "Stop"
 $projectRoot = $PSScriptRoot
+$defaultConsole = "E:\Video_Games\Godot_4.7.2\Godot_v4.7.2-stable_win64_console.exe"
+$defaultGui = "E:\Video_Games\Godot_4.7.2\Godot_v4.7.2-stable_win64.exe"
 
-if (-not $Godot) {
-	$defaultConsole = "E:\Video_Games\Godot_4.7.2\Godot_v4.7.2-stable_win64_console.exe"
-	if (Test-Path -LiteralPath $defaultConsole) {
-		$Godot = $defaultConsole
-	} else {
-		$Godot = "godot"
-	}
+if ($Godot) {
+	$executable = $Godot
+} elseif ($Mode -eq "test") {
+	$executable = if (Test-Path -LiteralPath $defaultConsole) { $defaultConsole } else { "godot" }
+} else {
+	$executable = if (Test-Path -LiteralPath $defaultGui) { $defaultGui } else { "godot" }
 }
 
-if (-not (Test-Path -LiteralPath $Godot) -and -not (Get-Command $Godot -ErrorAction SilentlyContinue)) {
-	throw "Godot executable not found: $Godot. Pass -Godot <path> or set GODOT_BIN."
+if (-not (Test-Path -LiteralPath $executable) -and -not (Get-Command $executable -ErrorAction SilentlyContinue)) {
+	throw "Godot executable not found: $executable. Pass -Godot <path> or set GODOT_BIN."
 }
 
 switch ($Mode) {
 	"game" {
-		& $Godot --path $projectRoot
+		& $executable --path $projectRoot
 		exit $LASTEXITCODE
 	}
 	"editor" {
-		$editor = $Godot -replace "_console\.exe$", ".exe"
-		if (-not (Test-Path -LiteralPath $editor)) {
-			$editor = $Godot
-		}
-		& $editor --path $projectRoot --editor
+		& $executable --path $projectRoot --editor
 		exit $LASTEXITCODE
 	}
 	"test" {
-		& $Godot --headless --path $projectRoot --script res://tests/smoke_test.gd
+		& $executable --headless --path $projectRoot --script res://tests/smoke_test.gd
 		if ($LASTEXITCODE -ne 0) {
 			exit $LASTEXITCODE
 		}
-		& $Godot --headless --path $projectRoot res://tests/runtime_smoke.tscn
+		& $executable --headless --path $projectRoot res://tests/runtime_smoke.tscn
 		exit $LASTEXITCODE
 	}
 }

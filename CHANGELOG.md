@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.3.0] - 2026-12-16
+
+### Added
+
+- Girder-graph shipbuilder replacing slot-based hull construction as the primary editor: grid-snapped 3D nodes, girder edges, edge-mounted hull panels, and node-mounted modules.
+- Blueprint v2 schema `{version, hull_class, grid_unit, nodes[], edges[], panels[], modules[], fatigue{}}` with deterministic ID ordering, fixed four-decimal float precision, and a versioned `user://shipyard_designs.json` storage wrapper. Legacy v1 slot blueprints migrate onto each hull's default graph skeleton and save back as v2.
+- 3D shipyard editor with XY build plane, Z depth stepping, orbit/pan/zoom camera, node/edge/panel/module tools, selection, delete, 100-step undo/redo, and live hover readout.
+- Data-driven `data/shipbuilding.json`: hull budgets mapped from 8/14/22 legacy slots, four girder types, steel/aluminum material tables, reserved titanium/composite rows hidden from the UI, stress thresholds, panel properties, physics warning thresholds, fatigue weights, and default stock frames.
+- Deterministic static truss load solver: total mass aggregation, body-frame thrust and acceleration, core-rooted spanning tree with downstream subtree mass/center of mass, axial/transverse decomposition, bending moment, section stress, safe/marginal/overstressed classification, multi-thrust superposition, torque and mass-imbalance warnings.
+- Core-rooted BFS connectivity validation with blocking disconnected-structure errors that identify orphaned nodes and edges.
+- Panel system with per-face normals, mass, armor, and single/double-hull construction. Graph panel faces map through the existing combat conversion onto fore/starboard/aft/port defense arcs; vertical panels split armor across facings.
+- Module node mounts with hardpoint orientation normals. Engine thrust and weapon mount orientation feed the existing combat mount/firing-arc and directional-defense systems.
+- Shipyard debug overlay toggled with F3: stress heatmap, thrust arrows, node/edge IDs, panel facing normals, and grid, documented in `README.md`.
+- Reserved per-edge fatigue accumulator hook: steel skips accumulation below its endurance threshold, aluminum always accumulates when loaded, and accumulation is weighted super-linearly by stress ratio. Fatigue is shown in the shipyard hover readout only and has no gameplay consequence.
+
+### Changed
+
+- `ShipCalculator` is graph-driven through `calculate_design()`/`calculate_graph()` while preserving the legacy slot calculation and validation API. Mass, thrust, speed, power, crew, shields, armor facings, DPS, range, accuracy, cost, build time, and validation remain centralized there.
+- Stock designs are generated as graph skeletons from `default_frames`; battle ships consume the same graph aggregate and mount orientations instead of a second slot-based stat path.
+- `GameState` persists v2 graph designs and transparently loads/migrates v1 assignments.
+- `run.ps1` uses the GUI Godot executable for game/editor modes and the console executable for headless test mode on this machine.
+- Strategic layer left unchanged.
+
+### Tests
+
+- Data/formula suite extended from 120 to **189** checks: girder/material derivation, axial and bending loads, multi-thrust superposition, torque and imbalance warnings, steel endurance threshold, aluminum no-endurance behavior, connectivity connected/disconnected BFS, grid-snap determinism, solver determinism, single-vs-double-hull mass/facing armor, panel-to-combat arc mapping, hardpoint orientation bases, blueprint v2 deterministic round trip, and v1-to-v2 migration.
+- Runtime suite extended from 109 to **138** checks: graph shipyard creation, hull switching, SubViewport/tool setup, core-only skeleton, grid placement, depth stepping, edge drawing, per-edge material/type edits, plating/facing armor, module mounting normals, live stat updates, hover readout, debug overlay counts, delete/undo/redo, disconnected blocking, fatigue display, v2 save/load round trip, v1 fixture migration, and graph-built 2v2 battle mass/thrust/speed handoff alongside all tactical scenarios.
+
+### Reserved Hook
+
+- Fatigue data accumulates and serializes but does not affect combat stats, structural failure, repair, or lifespan in this milestone.
+
 ## [0.2.0] - 2026-12-16
 
 ### Added

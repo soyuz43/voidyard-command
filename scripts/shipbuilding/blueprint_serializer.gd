@@ -1,0 +1,391 @@
+class_name BlueprintSerializer
+extends RefCounted
+
+const HULLS_PATH := "res://data/hulls.json"
+const COMPONENTS_PATH := "res://data/components.json"
+
+static func to_dict(source, config: Dictionary = {}) -> Dictionary:
+	var data := MaterialLibrary.load_config(config)
+	var precision := int(data.get("serialization_precision", 4))
+	var grid_unit := maxf(float(_read(source, "grid_unit", data.get("grid_unit", 0.5))), 0.0001)
+	var hull_class := str(_read(source, "hull_class", _read(source, "hull_id", "")))
+	var nodes: Array = _canonical_nodes(_read(source, "nodes", []), precision)
+	var edges: Array = _canonical_edges(_read(source, "edges", []), precision)
+	var panels: Array = _canonical_panels(_read(source, "panels", []), precision)
+	var modules: Array = _canonical_modules(_read(source, "modules", []), precision)
+	var fatigue := _canonical_fatigue(_read(source, "fatigue", {}), precision)
+	return {
+		"version": 2,
+		"hull_class": hull_class,
+		"grid_unit": SkeletonGraph.fixed_float(grid_unit, precision),
+		"nodes": nodes,
+		"edges": edges,
+		"panels": panels,
+		"modules": modules,
+		"fatigue": fatigue
+	}
+
+static func stringify(source, pretty: bool = true, config: Dictionary = {}) -> String:
+	var canonical := to_dict(source, config)
+	return JSON.stringify(canonical, "\t" if pretty else "")
+
+static func to_storage_dict(source, config: Dictionary = {}) -> Dictionary:
+	return {
+		"design_id": str(_read(source, "design_id", "")),
+		"name": str(_read(source, "name", "Unnamed Design")),
+		"blueprint": to_dict(source, config)
+	}
+
+static func from_storage_dict(storage: Dictionary, config: Dictionary = {}) -> Dictionary:
+	var raw = storage
+	var metadata: Dictionary = {}
+	if storage.has("blueprint") and storage["blueprint"] is Dictionary:
+		raw = storage["blueprint"]
+		metadata = storage
+	else:
+		metadata = storage
+	var blueprint := from_dict(raw, config)
+	blueprint["design_id"] = str(metadata.get("design_id", _read(raw, "design_id", "")))
+	blueprint["name"] = str(metadata.get("name", _read(raw, "name", "Unnamed Design")))
+	blueprint["hull_id"] = str(blueprint.get("hull_class", ""))
+	return blueprint
+
+static func from_dict(data: Dictionary, config: Dictionary = {}) -> Dictionary:
+	if is_v1_blueprint(data):
+		return migrate_v1(data, config)
+	var metadata := {
+		"design_id": str(data.get("design_id", "")),
+		"name": str(data.get("name", "Unnamed Design"))
+	}
+	var canonical := to_dict(data, config)
+	canonical["design_id"] = metadata["design_id"]
+	canonical["name"] = metadata["name"]
+	canonical["hull_id"] = str(canonical.get("hull_class", ""))
+	return canonical
+
+static func is_v1_blueprint(data: Dictionary) -> bool:
+	if data.has("assignments"):
+		return true
+	return int(data.get("version", 0)) == 1
+
+static func migrate_v1(payload: Dictionary, config: Dictionary = {}) -> Dictionary:
+	var data := MaterialLibrary.load_config(config)
+	var hull_id := str(payload.get("hull_id", payload.get("hull_class", "")))
+	var hull := _find_hull(hull_id)
+	var components := _load_components()
+	var assignments = payload.get("assignments", {})
+	if not (assignments is Dictionary):
+		assignments = {}
+	var blueprint := create_default_blueprint(hull_id, hull, components, data, assignments)
+	blueprint["design_id"] = str(payload.get("design_id", hull_id))
+	blueprint["name"] = str(payload.get("name", hull.get("default_name", hull.get("name", "Migrated Design"))))
+	blueprint["hull_id"] = hull_id
+	return blueprint
+
+static func create_default_blueprint(hull_id: String, hull: Dictionary, components: Dictionary, config: Dictionary = {}, loadout_override: Dictionary = {}) -> Dictionary:
+	var data := MaterialLibrary.load_config(config)
+	if hull.is_empty():
+		hull = _find_hull(hull_id)
+	if components.is_empty():
+		components = _load_components()
+	var frame: Dictionary = data.get("default_frames", {}).get(hull_id, {})
+	if frame.is_empty():
+		return create_empty_blueprint(hull_id, data)
+	var grid_unit := MaterialLibrary.get_grid_unit(data)
+	var core_id := MaterialLibrary.get_core_node_id(data)
+	var graph := SkeletonGraph.new(data)
+	graph.hull_class = hull_id
+	graph.grid_unit = grid_unit
+	graph.add_node(Vector3.ZERO, core_id)
+
+	var stations: Array = frame.get("stations", [])
+	var half_height := float(frame.get("half_height", 0.0))
+	var top_nodes: Array[String] = []
+	var bottom_nodes: Array[String] = []
+	var station_top: Dictionary = {}
+	var station_bottom: Dictionary = {}
+	for raw_station in stations:
+		var x := SkeletonGraph.fixed_float(float(raw_station), int(data.get("serialization_precision", 4)))
+		var top := graph.add_node(Vector3(x, half_height, 0.0))
+		var bottom := graph.add_node(Vector3(x, -half_height, 0.0))
+		var top_id := str(top.get("id", ""))
+		var bottom_id := str(bottom.get("id", ""))
+		top_nodes.append(top_id)
+		bottom_nodes.append(bottom_id)
+		station_top[x] = top_id
+		station_bottom[x] = bottom_id
+	if stations.is_empty():
+		var top := graph.add_node(Vector3(0.0, half_height, 0.0))
+		var bottom := graph.add_node(Vector3(0.0, -half_height, 0.0))
+		top_nodes.append(str(top.get("id", "")))
+		bottom_nodes.append(str(bottom.get("id", "")))
+
+	var min_station := float(stations[0]) if not stations.is_empty() else 0.0
+	var max_station := float(stations[stations.size() - 1]) if not stations.is_empty() else 0.0
+	var aft_center_base := graph.add_node(Vector3(min_station, 0.0, 0.0))
+	var aft_center := str(aft_center_base.get("id", ""))
+	var outer_girder := str(frame.get("outer_girder", "i_beam"))
+	var brace_girder := str(frame.get("brace_girder", "cross_brace"))
+	var outer_material := str(frame.get("outer_material", "steel"))
+	var brace_material := str(frame.get("brace_material", "aluminum"))
+
+	var ring_edges: Array[String] = []
+	for index in range(top_nodes.size() - 1):
+		var top_edge := graph.add_edge(top_nodes[index], top_nodes[index + 1], outer_material, outer_girder)
+		var bottom_edge := graph.add_edge(bottom_nodes[index], bottom_nodes[index + 1], outer_material, outer_girder)
+		ring_edges.append(str(top_edge.get("id", "")))
+		ring_edges.append(str(bottom_edge.get("id", "")))
+	var vertical_indices: Array[int] = _vertical_indices(stations.size(), int(frame.get("vertical_every", 2)))
+	for station_index in vertical_indices:
+		graph.add_edge(top_nodes[station_index], bottom_nodes[station_index], outer_material, outer_girder)
+
+	var aft_top_id := top_nodes[0] if not top_nodes.is_empty() else ""
+	var aft_bottom_id := bottom_nodes[0] if not bottom_nodes.is_empty() else ""
+	if not aft_top_id.is_empty():
+		graph.add_edge(aft_center, aft_top_id, brace_material, brace_girder)
+	if not aft_bottom_id.is_empty():
+		graph.add_edge(aft_center, aft_bottom_id, brace_material, brace_girder)
+	var center_index := _nearest_station_index(stations, 0.0)
+	if center_index >= 0:
+		graph.add_edge(core_id, top_nodes[center_index], brace_material, brace_girder)
+		graph.add_edge(core_id, bottom_nodes[center_index], brace_material, brace_girder)
+
+	var panel_material := str(frame.get("panel_material", "steel"))
+	var panel_thickness := float(frame.get("panel_thickness", data.get("panel", {}).get("default_thickness", 0.1)))
+	var plate_edges: Array[String] = ring_edges.duplicate()
+	if not top_nodes.is_empty():
+		var aft_vertical := _find_edge_id(graph.edges, top_nodes[0], bottom_nodes[0])
+		var fore_vertical := _find_edge_id(graph.edges, top_nodes[top_nodes.size() - 1], bottom_nodes[bottom_nodes.size() - 1])
+		for raw_station_edge in graph.edges:
+			var candidate: Dictionary = raw_station_edge
+			var edge_id := str(candidate.get("id", ""))
+			if edge_id == aft_vertical or edge_id == fore_vertical:
+				plate_edges.append(edge_id)
+		plate_edges.sort()
+		for raw_edge in graph.edges:
+			var edge: Dictionary = raw_edge
+			var edge_id := str(edge.get("id", ""))
+			if not plate_edges.has(edge_id):
+				continue
+			var is_vertical := _is_vertical_edge(edge, graph)
+			if is_vertical:
+				var a_node := graph.get_node(str(edge.get("a", "")))
+				var x := SkeletonGraph.array_to_vector(a_node.get("pos", [])).x
+				var face := "+x" if absf(x - max_station) <= absf(x - min_station) else "-x"
+				graph.add_panel(edge_id, face, panel_material, panel_thickness)
+			else:
+				graph.add_panel(edge_id, "+z", panel_material, panel_thickness)
+				graph.add_panel(edge_id, "-z", panel_material, panel_thickness)
+
+	var loadout: Dictionary = loadout_override if not loadout_override.is_empty() else hull.get("default_loadout", {})
+	var slot_keys: Array[String] = []
+	for raw_key in loadout.keys():
+		slot_keys.append(str(raw_key))
+	slot_keys.sort()
+	var category_ordinals: Dictionary = {}
+	var top_forward: Array[String] = top_nodes.duplicate()
+	top_forward.reverse()
+	var top_back: Array[String] = top_nodes.duplicate()
+	var bottom_back: Array[String] = bottom_nodes.duplicate()
+	for slot_key in slot_keys:
+		var component_id := str(loadout.get(slot_key, ""))
+		var component: Dictionary = components.get(component_id, {})
+		if component.is_empty():
+			continue
+		var category := str(component.get("category", slot_key.get_slice("_", 0)))
+		var ordinal := int(category_ordinals.get(category, 0))
+		category_ordinals[category] = ordinal + 1
+		var node_id := _mount_node_for_category(category, ordinal, core_id, aft_center, top_forward, top_back, bottom_back)
+		var face := str(data.get("default_module_normals", {}).get(category, "+x"))
+		graph.add_module(node_id, component_id, SkeletonGraph.face_normal(face))
+
+	return to_dict(graph, data)
+
+static func create_empty_blueprint(hull_id: String, config: Dictionary = {}) -> Dictionary:
+	var data := MaterialLibrary.load_config(config)
+	var graph := SkeletonGraph.new(data)
+	graph.hull_class = hull_id
+	graph.grid_unit = MaterialLibrary.get_grid_unit(data)
+	graph.add_node(Vector3.ZERO, MaterialLibrary.get_core_node_id(data))
+	return to_dict(graph, data)
+
+static func _canonical_nodes(raw_nodes, precision: int) -> Array:
+	var result: Array = []
+	if not (raw_nodes is Array):
+		return result
+	var sorted: Array = (raw_nodes as Array).duplicate()
+	sorted.sort_custom(func(first, second): return str((first as Dictionary).get("id", "")) < str((second as Dictionary).get("id", "")))
+	for raw in sorted:
+		if not (raw is Dictionary):
+			continue
+		var node: Dictionary = raw
+		var pos := SkeletonGraph.array_to_vector(node.get("pos", []))
+		result.append({
+			"id": str(node.get("id", "")),
+			"pos": SkeletonGraph.vector_to_array(pos, precision)
+		})
+	return result
+
+static func _canonical_edges(raw_edges, precision: int) -> Array:
+	var result: Array = []
+	if not (raw_edges is Array):
+		return result
+	var sorted: Array = (raw_edges as Array).duplicate()
+	sorted.sort_custom(func(first, second): return str((first as Dictionary).get("id", "")) < str((second as Dictionary).get("id", "")))
+	for raw in sorted:
+		if not (raw is Dictionary):
+			continue
+		var edge: Dictionary = raw
+		result.append({
+			"id": str(edge.get("id", "")),
+			"a": str(edge.get("a", "")),
+			"b": str(edge.get("b", "")),
+			"material": str(edge.get("material", "")),
+			"girder_type": str(edge.get("girder_type", "")),
+			"section_rating": SkeletonGraph.fixed_float(float(edge.get("section_rating", 0.0)), precision)
+		})
+	return result
+
+static func _canonical_panels(raw_panels, precision: int) -> Array:
+	var result: Array = []
+	if not (raw_panels is Array):
+		return result
+	var sorted: Array = (raw_panels as Array).duplicate()
+	sorted.sort_custom(func(first, second): return str((first as Dictionary).get("id", "")) < str((second as Dictionary).get("id", "")))
+	for raw in sorted:
+		if not (raw is Dictionary):
+			continue
+		var panel: Dictionary = raw
+		result.append({
+			"id": str(panel.get("id", "")),
+			"edge": str(panel.get("edge", "")),
+			"face": SkeletonGraph.canonical_face_name(str(panel.get("face", ""))),
+			"material": str(panel.get("material", "")),
+			"thickness": SkeletonGraph.fixed_float(float(panel.get("thickness", 0.0)), precision)
+		})
+	return result
+
+static func _canonical_modules(raw_modules, precision: int) -> Array:
+	var result: Array = []
+	if not (raw_modules is Array):
+		return result
+	var sorted: Array = (raw_modules as Array).duplicate()
+	sorted.sort_custom(func(first, second): return str((first as Dictionary).get("id", "")) < str((second as Dictionary).get("id", "")))
+	for raw in sorted:
+		if not (raw is Dictionary):
+			continue
+		var module: Dictionary = raw
+		var normal := ModuleMountSystem.parse_normal(module.get("normal", "+x"))
+		result.append({
+			"id": str(module.get("id", "")),
+			"node": str(module.get("node", "")),
+			"type": str(module.get("type", "")),
+			"normal": SkeletonGraph.vector_to_array(normal, precision)
+		})
+	return result
+
+static func _canonical_fatigue(raw_fatigue, precision: int) -> Dictionary:
+	var result: Dictionary = {}
+	if not (raw_fatigue is Dictionary):
+		return result
+	var keys: Array[String] = []
+	for key in (raw_fatigue as Dictionary).keys():
+		keys.append(str(key))
+	keys.sort()
+	for key in keys:
+		result[key] = SkeletonGraph.fixed_float(float(raw_fatigue.get(key, 0.0)), precision)
+	return result
+
+static func _read(source, key: String, fallback):
+	if source == null:
+		return fallback
+	if source is Dictionary:
+		return (source as Dictionary).get(key, fallback)
+	var value = source.get(key)
+	return fallback if value == null else value
+
+static func _vertical_indices(station_count: int, vertical_every: int) -> Array[int]:
+	var result: Array[int] = []
+	if station_count <= 0:
+		return result
+	var step := maxi(vertical_every, 1)
+	for index in range(station_count):
+		if index == 0 or index == station_count - 1 or index % step == 0:
+			result.append(index)
+	return result
+
+static func _nearest_station_index(stations: Array, target: float) -> int:
+	if stations.is_empty():
+		return -1
+	var best_index := 0
+	var best_distance := INF
+	for index in range(stations.size()):
+		var distance := absf(float(stations[index]) - target)
+		if distance < best_distance:
+			best_distance = distance
+			best_index = index
+	return best_index
+
+static func _find_edge_id(edges: Array, first_node: String, second_node: String) -> String:
+	for raw_edge in edges:
+		var edge: Dictionary = raw_edge
+		var node_a := str(edge.get("a", ""))
+		var node_b := str(edge.get("b", ""))
+		if (node_a == first_node and node_b == second_node) or (node_a == second_node and node_b == first_node):
+			return str(edge.get("id", ""))
+	return ""
+
+static func _is_vertical_edge(edge: Dictionary, graph: SkeletonGraph) -> bool:
+	var first := graph.get_node(str(edge.get("a", "")))
+	var second := graph.get_node(str(edge.get("b", "")))
+	if first.is_empty() or second.is_empty():
+		return false
+	return absf(SkeletonGraph.array_to_vector(first.get("pos", [])).x - SkeletonGraph.array_to_vector(second.get("pos", [])).x) < 0.0001
+
+static func _mount_node_for_category(category: String, ordinal: int, core_id: String, aft_center: String, top_forward: Array[String], top_back: Array[String], bottom_back: Array[String]) -> String:
+	match category:
+		"engine":
+			return aft_center
+		"reactor":
+			return core_id
+		"weapon":
+			if not top_forward.is_empty():
+				return top_forward[ordinal % top_forward.size()]
+			return core_id
+		"shield":
+			if not top_back.is_empty():
+				return top_back[ordinal % top_back.size()]
+			return core_id
+		"armor":
+			if not bottom_back.is_empty():
+				return bottom_back[ordinal % bottom_back.size()]
+			return core_id
+		"utility":
+			if not top_back.is_empty():
+				return top_back[(ordinal + top_back.size() / 2) % top_back.size()]
+			return core_id
+		_:
+			return core_id
+
+static func _find_hull(hull_id: String) -> Dictionary:
+	if not FileAccess.file_exists(HULLS_PATH):
+		return {}
+	var parsed = JSON.parse_string(FileAccess.get_file_as_string(HULLS_PATH))
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return {}
+	for raw in parsed.get("hulls", []):
+		if raw is Dictionary and str((raw as Dictionary).get("id", "")) == hull_id:
+			return raw
+	return {}
+
+static func _load_components() -> Dictionary:
+	var result: Dictionary = {}
+	if not FileAccess.file_exists(COMPONENTS_PATH):
+		return result
+	var parsed = JSON.parse_string(FileAccess.get_file_as_string(COMPONENTS_PATH))
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return result
+	for raw in parsed.get("components", []):
+		if raw is Dictionary:
+			result[str((raw as Dictionary).get("id", ""))] = raw
+	return result

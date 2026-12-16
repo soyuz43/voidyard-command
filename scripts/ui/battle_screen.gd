@@ -78,13 +78,13 @@ func _ready() -> void:
 	_formation_template_id = str(formations_config.get("default_template", ""))
 	_player_design = GameState.get_battle_design()
 	_hull = Catalog.get_hull(_player_design.hull_id)
-	_player_stats = ShipCalculator.calculate(_hull, _player_design.assignments, Catalog.components, _combat_config)
-	var validation := ShipCalculator.validate(_hull, _player_stats)
+	_player_stats = ShipCalculator.calculate_design(_hull, _player_design, Catalog.components, _combat_config, Catalog.shipbuilding)
+	var validation := ShipCalculator.validate_graph(_hull, _player_stats, _player_design, Catalog.shipbuilding)
 	if not bool(validation.get("valid", false)):
 		_player_design = Catalog.make_default_design(_player_design.hull_id)
-		_player_stats = ShipCalculator.calculate(_hull, _player_design.assignments, Catalog.components, _combat_config)
+		_player_stats = ShipCalculator.calculate_design(_hull, _player_design, Catalog.components, _combat_config, Catalog.shipbuilding)
 	_enemy_design = Catalog.make_default_design(_player_design.hull_id)
-	_enemy_stats = ShipCalculator.calculate(_hull, _enemy_design.assignments, Catalog.components, _combat_config)
+	_enemy_stats = ShipCalculator.calculate_design(_hull, _enemy_design, Catalog.components, _combat_config, Catalog.shipbuilding)
 	_build_world()
 	_spawn_fleets()
 	_build_hud()
@@ -240,7 +240,7 @@ func _setup_starfield() -> void:
 
 func _spawn_fleets() -> void:
 	var stock_design := Catalog.make_default_design(_player_design.hull_id)
-	_enemy_stats = ShipCalculator.calculate(_hull, stock_design.assignments, Catalog.components, _combat_config)
+	_enemy_stats = ShipCalculator.calculate_design(_hull, stock_design, Catalog.components, _combat_config, Catalog.shipbuilding)
 	var scenario: Dictionary = _simulation_config.get("scenario", {})
 	var player_positions := _parse_spawn_points(scenario.get("player_spawns", []))
 	var enemy_positions := _parse_spawn_points(scenario.get("enemy_spawns", []))

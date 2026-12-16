@@ -4,7 +4,10 @@ An early Godot 4.7 prototype for a 3D space RTS inspired by the tactical layer o
 
 ## Try It
 
-The included launcher uses the Godot 4.7.2 console executable on this machine, with a `godot` on PATH fallback:
+The included launcher uses the exact Godot 4.7.2 executables on this machine, with a `godot` on PATH fallback:
+
+- `.\run.ps1` and `.\run.ps1 -Mode editor` use the GUI executable `E:\Video_Games\Godot_4.7.2\Godot_v4.7.2-stable_win64.exe`.
+- `.\run.ps1 -Mode test` uses the console executable `E:\Video_Games\Godot_4.7.2\Godot_v4.7.2-stable_win64_console.exe` headlessly.
 
 ```powershell
 .\run.ps1
@@ -15,19 +18,19 @@ The included launcher uses the Godot 4.7.2 console executable on this machine, w
 You can also launch Godot directly:
 
 ```powershell
-& "E:\Video_Games\Godot_4.7.2\Godot_v4.7.2-stable_win64_console.exe" --path "C:\Users\thisi\workspace\personal\Godot_Projects\emp-at-war-ripoff"
+& "E:\Video_Games\Godot_4.7.2\Godot_v4.7.2-stable_win64.exe" --path "C:\Users\thisi\workspace\personal\Godot_Projects\emp-at-war-ripoff"
 ```
 
 Or open `project.godot` in the Godot editor and press F5.
 
 ## Current Vertical Slice
 
-- **Shipyard:** Three hulls (Kestrel corvette, Bastion frigate, Leviathan destroyer) with 8, 14, and 22 module slots respectively.
-- **Modules:** Twenty modules across reactors, engines, shields, weapons, armor, and utility systems. Every slot is configured independently. Weapons declare a mount class (`fixed_forward` or `turret`), traversal rate, tracking tolerance, damage type, and penetration bonuses in data.
-- **Derived stats:** Mass, thrust, speed, turn rate, power generation and draw, crew, armor mitigation, shields, regeneration, repair, DPS, effective DPS, mount counts/traversal, directional defense facings, range, hit chance, cost, and build time all come from one calculation path (`ShipCalculator`).
-- **Validation:** Missing engines, power deficits, and crew overflow block launch. Empty slots, lack of weapons, low thrust-to-mass ratio, and a power margin under 5 percent produce warnings.
-- **Persistence:** Saved blueprints and names are stored in `user://shipyard_designs.json`; each hull keeps one saved custom blueprint that can be saved or reset independently.
-- **Battle test:** A 2v2 custom-versus-stock trial on a 3D tactical plane with a fixed 60 Hz simulation, deterministic hit rolls, and victory/defeat detection.
+- **Skeleton shipyard:** A freeform girder-graph builder with three hull classes (Kestrel corvette, Bastion frigate, Leviathan destroyer). Hulls map their legacy 8/14/22-slot budgets to graph node, edge, module, mass, and cost limits. Nodes and girders snap to a 3D grid on an XY build plane with Z depth stepping; visuals are placeholder cylinders, panels, and primitives with no mesh lofting.
+- **Girders, materials, and plating:** Four girder types (`keel_beam`, `i_beam`, `truss_strut`, `cross_brace`) and available steel/aluminum materials are data-driven. Titanium and composite rows are reserved in data but hidden from the UI. Panels attach to edge faces, add hull mass and armor, and derive facing normals that feed the combat defense arcs. Outer and inner rings plate independently, making single-hull and double-hull layouts constructible with different mass and facing armor.
+- **Modules and graph stats:** Twenty modules across reactors, engines, shields, weapons, armor, and utility systems mount to graph nodes with a hardpoint orientation. `ShipCalculator.calculate_design()` remains the single source of truth for mass, thrust, speed, turn rate, power, crew, shields, armor, DPS, range, accuracy, cost, and build time.
+- **Structural solver and validation:** A deterministic core-rooted truss solver computes per-edge axial load, bending moment, stress ratio, and safe/marginal/overstressed classification. Overstressed girders, net torque from off-axis thrust, and mass imbalance are actionable warnings; disconnected structure, power deficit, missing engines, crew overflow, and hull budget excesses block launch.
+- **Persistence:** Blueprint v2 graph designs and names are stored in `user://shipyard_designs.json` with deterministic ordering and fixed float precision. Legacy v1 slot blueprints load by migrating their assignments onto the hull's default graph skeleton.
+- **Battle test:** A 2v2 custom-versus-stock trial on a 3D tactical plane with a fixed 60 Hz simulation, deterministic hit rolls, and victory/defeat detection. The battle scene loads graph-built ships through the same `ShipCalculator.calculate_design()` pipeline and uses graph-derived mass, thrust, speed, and mount orientations.
 - **Fire control:** Every hardpoint mount has a data-driven firing arc (yaw and pitch gimbal limits), traversal rate, range and line-of-sight gates, and a per-mount FSM: `Idle -> Acquiring -> Tracking -> Firing -> Cooldown`. Fixed-forward mounts require ship facing; turreted mounts visibly traverse to track targets instead of snapping.
 - **Directional defense:** Shields are split into fore/starboard/aft/port arcs with independent capacity, regeneration delay, and recharge. Armor is applied per facing, with shield/armor penetration and deflection hooks in the damage pipeline.
 - **Formations:** Line, wedge, and diamond templates with anchor movement, heading-rotated slot offsets, hull-footprint-sized spacing, template cohesion, alignment, arrival behavior, and attack-move holding while members are engaged.
@@ -41,10 +44,25 @@ Or open `project.godot` in the Godot editor and press F5.
 
 ### Shipyard
 
-- Select a hull on the left.
-- Pick one module per slot in the center loadout list.
-- Press `Save` to write the current blueprint, or `Reset` to restore the stock loadout.
-- Press `BATTLE TEST` when the blueprint has no blocking errors.
+- Select a hull on the left, or press `New Skeleton` to start from a core-only graph.
+- Choose a tool, material, girder type, panel face/thickness, module type, mount normal, and build-plane depth before clicking in the 3D viewport.
+- Press `Save` to write the current blueprint, `Reset` to restore the stock graph skeleton, or `BATTLE TEST` when the blueprint has no blocking errors.
+
+| Input / control | Action |
+| --- | --- |
+| `Select` | Select a node, edge, panel, or module |
+| `Place Node` | Click the active build plane to place a grid-snapped node |
+| `Draw Edge` | Click two nodes to create a girder with the selected material and girder type |
+| `Plate Edge` | Click an edge to add a panel on the selected face, material, and thickness |
+| `Mount Module` | Click a node to mount the selected module at the selected normal |
+| `Delete` | Remove the selected object; the core node is protected |
+| Delete / Backspace | Delete the selected object from the keyboard |
+| Right-mouse drag | Orbit camera |
+| Middle-mouse drag or Alt + left drag | Pan camera |
+| Mouse wheel | Zoom |
+| Ctrl + Z / Ctrl + Shift + Z / Ctrl + Y | Undo / redo (also toolbar buttons) |
+| F3 | Toggle the shipyard debug overlay |
+| Build Plane Depth (Z) | Step the active XY build plane along Z using the grid unit |
 
 ### Battle
 
@@ -73,6 +91,188 @@ Or open `project.godot` in the Godot editor and press F5.
 | Escape | Clear selection |
 
 `S` is reserved for camera panning; use `X`, the command-card `STOP` button, or the Stop order API to halt ships. Hold `Ctrl` to suppress keyboard camera panning while issuing Ctrl+A / Ctrl+right-click orders.
+
+## Skeleton Shipbuilder
+
+The ship is represented by a freeform girder graph rather than a list of slots. Nodes are structural joints, girders are edges, hull plates attach to edge faces, and modules mount to nodes. The graph is the authoritative source for structure, mass, armor facings, module layout, and combat hardpoints. Visuals remain placeholder primitives; there is no procedural hull mesh lofting in this milestone.
+
+### Grid Placement and Build Plane
+
+- `grid_unit` defaults to `0.5` from `data/shipbuilding.json`. Every node position is snapped on all three axes before it is stored or serialized.
+- The primary build plane is the XY plane, with the ship running along +X. The `Build Plane Depth (Z)` control steps the active plane in Z; diagonal girders between grid nodes are allowed, but sub-grid and off-axis node placement are not.
+- The editor supports node placement, node-to-node girder drawing, edge plating, module mounting, selection, deletion, camera orbit/pan/zoom, and a 100-step undo/redo command stack.
+- `New Skeleton` creates a core-only graph. `Save` writes the v2 blueprint. `Reset` restores the hull's stock graph skeleton.
+
+### Blueprint v2 Schema
+
+```json
+{
+  "version": 2,
+  "hull_class": "bastion_frigate",
+  "grid_unit": 0.5,
+  "nodes": [
+    { "id": "core", "pos": [0.0, 0.0, 0.0] },
+    { "id": "n001", "pos": [2.5, 0.0, 0.0] }
+  ],
+  "edges": [
+    {
+      "id": "e001",
+      "a": "core",
+      "b": "n001",
+      "material": "steel",
+      "girder_type": "keel_beam",
+      "section_rating": 200000.0
+    }
+  ],
+  "panels": [
+    { "id": "p001", "edge": "e001", "face": "+z", "material": "steel", "thickness": 0.1 }
+  ],
+  "modules": [
+    { "id": "m001", "node": "core", "type": "fusion_core", "normal": [0.0, 1.0, 0.0] }
+  ],
+  "fatigue": { "e001": 0.0 }
+}
+```
+
+- `nodes` store grid-snapped `[x, y, z]` positions.
+- `edges` store endpoint IDs, per-edge material and girder type, and the material-adjusted `section_rating`.
+- `panels` attach to one edge face; thickness is clamped to the panel limits in data.
+- `modules` mount to a node. `normal` is the required hardpoint orientation extension that feeds combat firing arcs and mount traversal.
+- `fatigue` maps edge IDs to the reserved lifetime-load accumulator.
+
+Saved designs are wrapped in `user://shipyard_designs.json` as:
+
+```json
+{
+  "version": 2,
+  "designs": {
+    "bastion_frigate": {
+      "design_id": "bastion_frigate",
+      "name": "Bastion Line Cruiser",
+      "blueprint": { "version": 2, "hull_class": "bastion_frigate", "grid_unit": 0.5, "nodes": [], "edges": [], "panels": [], "modules": [], "fatigue": {} }
+    }
+  }
+}
+```
+
+`BlueprintSerializer` sorts nodes, edges, panels, modules, and fatigue keys by stable ID before output and rounds floats to `serialization_precision` (4 decimals), making v2 output deterministic across save/load round trips.
+
+#### Legacy v1 Migration
+
+`BlueprintSerializer.is_v1_blueprint()` recognizes legacy payloads that contain `assignments` or declare `version: 1`. `migrate_v1()` then:
+
+1. Reads the hull's `default_frames` entry from `data/shipbuilding.json`.
+2. Builds the default graph skeleton (nodes, girders, and outer panels).
+3. Converts every `category_index` slot assignment into a mounted graph module using the category's default mount normal.
+4. Preserves `design_id`, `name`, and hull identity.
+5. Returns a v2 blueprint; the next save writes the migrated graph to storage. The legacy `assignments` map is retained only as migration input, not as a runtime combat path.
+
+### Hull Budgets
+
+The original slot distinction survives as graph budgets in `data/shipbuilding.json`:
+
+| Hull class | Legacy slots | Max nodes | Max edges | Max module slots | Max mass (t) | Max cost (cr) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `kestrel_corvette` | 8 | 12 | 20 | 8 | 520 | 6500 |
+| `bastion_frigate` | 14 | 20 | 34 | 14 | 1600 | 17000 |
+| `leviathan_destroyer` | 22 | 32 | 60 | 22 | 3200 | 33000 |
+
+### Girder and Material Data
+
+Girder types in `data/shipbuilding.json`:
+
+| Girder | Mass / length | Strength rating | Section area `A` | Section modulus `I/c` | Stiffness | Cost / length |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `keel_beam` | 4.0 | 200000 | 0.12 | 0.08 | 1.00 | 18.0 |
+| `i_beam` | 2.2 | 180000 | 0.08 | 0.04 | 0.78 | 11.0 |
+| `truss_strut` | 1.2 | 140000 | 0.04 | 0.015 | 0.48 | 7.0 |
+| `cross_brace` | 0.9 | 120000 | 0.025 | 0.008 | 0.35 | 5.0 |
+
+Materials in `data/shipbuilding.json`:
+
+| Material | Mass x | Strength x | Stiffness x | Cost x | Endurance threshold | Panel density | Panel armor density | UI status |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `steel` | 1.00 | 1.00 | 1.00 | 1.00 | 0.40 | 60.0 | 120.0 | Available |
+| `aluminum` | 0.65 | 0.60 | 0.333333 | 0.72 | None (no endurance limit) | 39.0 | 60.0 | Available |
+| `titanium` | 0.72 | 1.15 | 0.68 | 1.80 | 0.46 | 48.0 | 145.0 | Reserved, hidden |
+| `composite` | 0.48 | 1.35 | 0.82 | 2.60 | 0.52 | 32.0 | 170.0 | Reserved, hidden |
+
+`MaterialLibrary.effective_girder()` derives per-edge values from girder type x material x length:
+
+- `mass = length * mass_per_length * mass_multiplier`
+- `strength = strength_rating * strength_multiplier`
+- `stiffness = stiffness * stiffness_multiplier`
+- `cost = length * cost_per_length * cost_multiplier`
+
+Titanium and composite rows are present in data with `available: false` and `reserved: true`, but `MaterialLibrary.get_materials(config, false)` hides them from the editor.
+
+### Static Truss Load Solver
+
+`LoadSolver.solve()` is a deterministic pure function over the graph. Node, edge, panel, module, and fatigue keys are sorted before accumulation, and the spanning tree uses a core-rooted breadth-first traversal with sorted adjacency lists.
+
+1. **Aggregate mass:** `M_total = sum(edge girder mass) + sum(panel mass) + sum(module mass)`.
+2. **Thrust and acceleration:** each engine contributes `normal * thrust` in body coordinates; `F = sum(thrust vectors)` and `a = F / M_total`.
+3. **Core-rooted load paths:** a spanning tree is rooted at the core node. Each subtree stores its total mass and mass moment, so every edge receives a downstream subtree mass and center of mass. Panel mass is carried by its host edge.
+4. **Member loads:** the inertial load on the downstream subtree is `F_inertial = -a * M_subtree`. For edge unit direction `d`:
+   - `F_axial = |F_inertial dot d|`
+   - `F_transverse = |F_inertial - d * (F_inertial dot d)|`
+   - `lever_arm = |(downstream_com - parent_pos) dot d|`
+   - `M_bend = F_transverse * lever_arm`
+5. **Stress:** `stress = F_axial / A + M_bend / (I/c)` and `stress_ratio = stress / strength`.
+6. **Classification:** `ratio >= 1.0` is **overstressed**. Steel below its `0.40` endurance threshold is **safe**, and steel from `0.40` to `< 1.0` is **marginal**. Aluminum has no endurance limit, so any non-zero load below `1.0` is **marginal**.
+7. **Superposition and torque:** multiple engine vectors are summed for net thrust. Net torque is `sum((engine_origin - ship_com) cross thrust_vector)`; mounting or placing engines off the +X thrust axis emits an actionable off-axis/torque warning. A center of mass too far from the core emits a mass-imbalance warning.
+
+Overstressed girders are warnings, not blocking errors. Connectivity, missing engines, power balance, crew capacity, orphan references, and hull budgets are the blocking checks.
+
+### Connectivity, Plating, and Double Hulls
+
+`ConnectivityChecker.analyze()` runs a BFS from the core node. Every node must be reachable; disconnected components are blocking errors that report the orphaned node and edge IDs. Panels and modules that reference missing or disconnected edges/nodes are also blocking orphans.
+
+Panels add area-based mass and armor:
+
+- `area = edge_length * panel_span`
+- `mass = area * thickness * panel_density`
+- `armor = area * thickness * panel_armor_density`
+- `cost = mass * cost_multiplier`
+
+Panel normals use the existing combat convention through `PanelSystem.graph_to_combat_vector(v) = (v.z, v.y, -v.x)`:
+
+| Graph panel face | Combat direction | Defense arc |
+| --- | --- | --- |
+| `+x` | `-Z` | fore |
+| `-x` | `+Z` | aft |
+| `+z` | `+X` | starboard |
+| `-z` | `-X` | port |
+| `+y` / `-y` | Vertical | Split by `panel.vertical_armor_share` across arcs |
+
+No second facing convention exists: panel armor feeds the same `fore` / `starboard` / `aft` / `port` defense arcs consumed by `DefenseComponent`.
+
+To construct a **double hull**, build and plate an outer girder ring with outward-facing panels, then build a smaller inner girder ring separated by a void gap and plate its outward-facing panels. Each shell is just edges and panels, so both contribute independently to panel mass, cost, and facing armor; the double-hull layout therefore shows measurably higher mass and armor by facing than a single-ring ship.
+
+### Module Mounts and Combat Integration
+
+- Modules mount to nodes and store a `normal` vector selected from `mount_normal_options`.
+- `ModuleMountSystem` converts the graph orientation into the combat hardpoint normal and origin. Engine thrust uses `normal * thrust`; weapon mounts pass the same orientation into `MountComponent` firing arcs and turret traversal.
+- `ShipCalculator.calculate_design()` delegates to `calculate_graph()`. It keeps the same derived-stat output consumed by the shipyard, `BattleScreen`, and `ShipController`: mass, thrust, TWR, speed, power, crew, shields/regeneration, armor by facing, DPS/effective DPS, mount traversal, range, accuracy, cost, and build time.
+- `BattleScreen._ready()` loads the pending design through `GameState.get_battle_design()`, recalculates it with `ShipCalculator.calculate_design()`, and spawns graph-built ships with that exact aggregate. No second mass/thrust path exists.
+
+### Shipyard Debug Overlay and Hover Readout
+
+Press `F3` or the `DEBUG` button to toggle the shipyard debug overlay:
+
+- **Stress heatmap:** girders are colored green (safe), yellow (marginal), or red (overstressed) from `stress` colors in `data/shipbuilding.json`.
+- **Thrust arrows:** cyan arrows originate at engine mount nodes and point along each engine's thrust vector.
+- **Node and edge IDs:** text labels identify every joint and girder.
+- **Panel normals:** gold rays show each panel's facing normal.
+- **Grid:** the active build grid and depth reference lines are highlighted.
+
+Hovering a girder shows a live readout with its ID, material, girder type, length, mass, axial load, bending moment, stress ratio, classification, and reserved fatigue value.
+
+### Fatigue Hook (Reserved)
+
+Each edge has a `fatigue` float in the blueprint. `LoadSolver.accumulate_fatigue()` accumulates load events using `event_time_weight * clamped_delta * weighted_ratio^stress_exponent` (`stress_exponent = 2.0`). Steel edges below their endurance threshold do not accumulate; aluminum has no endurance limit and accumulates whenever loaded, using `aluminum_floor_ratio = 0.1` to avoid zero increments at very low stress.
+
+This is a **reserved hook for a later service-life milestone only**. Fatigue is stored and displayed in the shipyard hover readout, and the battle simulation may update the accumulator, but it has no combat effect, no structural failure, and no lifespan or repair consequence in this milestone.
 
 ## Fixed Timestep and Order Latency
 
@@ -109,11 +309,11 @@ Weapon entries in `data/components.json` add:
 - `shield_penetration_bonus`, `armor_penetration_bonus`
 - Optional per-module overrides: `yaw_limit_deg`, `pitch_limit_deg`, `acquire_time`, `acquiring_timeout`, `rest_yaw_deg`
 
-`ShipCalculator.calculate(...)` combines these with hull and module data to emit per-weapon mount specs plus aggregate `weapon_effective_dps`, `average_traversal_deg_per_sec`, `fixed_mount_count`, `turret_mount_count`, and `defense_facings`. The shipyard displays effective DPS and the turret/fixed traversal breakdown, and the battle receives the identical stat dictionary.
+`ShipCalculator.calculate_design()` (which delegates to `calculate_graph()`) combines these with hull, module, girder, material, and panel data to emit per-weapon mount specs plus aggregate `weapon_effective_dps`, `average_traversal_deg_per_sec`, `fixed_mount_count`, `turret_mount_count`, `defense_facings`, stress results, and budget usage. The shipyard displays effective DPS, turret/fixed traversal, directional armor, and max stress; the battle receives the identical stat dictionary.
 
-## Debug Overlay
+## Tactical Debug Overlay
 
-Press `F3` (or the top-bar `DEBUG [F3]` button) to toggle the tactical debug overlay. The overlay redraws every frame from live simulation state and pauses with the world:
+Press `F3` in battle (or the top-bar `DEBUG [F3]` button) to toggle the tactical debug overlay. The overlay redraws every frame from live simulation state and pauses with the world. The shipyard's separate F3 overlay is documented under `Skeleton Shipbuilder > Shipyard Debug Overlay and Hover Readout`.
 
 - **Firing arcs and mounts:** yaw gimbal arcs (`arc_preview_radius`, `arc_segments`), a vertical pitch gimbal span, the mount's current aim direction, and a target line to its tracked target. Mount colors follow the fire-control FSM: grey Idle, amber Acquiring, cyan Tracking, orange Firing, blue Cooldown.
 - **Directional defenses:** shield arc rings colored from red (empty) to cyan (full), plus gold armor ticks scaled by each facing's mitigation.
@@ -126,15 +326,24 @@ The overlay uses `debug` values from `data/combat.json` for all radii and vector
 
 ```text
 data/
-  hulls.json                  Hull bases, dimensions, slot counts, stock loadouts
+  hulls.json                  Hull bases, dimensions, legacy slot counts, stock identities
   components.json             All modules, raw stats, mount class, damage type, traversal
   combat.json                 Tick model, engagement, mounts, defenses, steering, formations, ROE, debug
+  shipbuilding.json           Grid, hull budgets, girders, materials, stress, panels, physics, fatigue, frames
 scripts/core/
   ship_catalog.gd             Autoload: parses JSON and exposes catalog queries
-  game_state.gd               Autoload: saved designs and pending battle design
+  game_state.gd               Autoload: v2 saved designs, v1 migration load, pending battle design
 scripts/shipbuilding/
-  ship_design.gd              Serializable blueprint model
-  ship_calculator.gd          Derived stats, validation, mount metadata, directional facings
+  ship_design.gd              Serializable blueprint v2 model
+  skeleton_graph.gd           Grid snapping, node/edge/panel/module graph operations, stable IDs
+  material_library.gd         Girder x material derivation, stress classification, panel properties
+  connectivity_checker.gd     Core-rooted BFS connectivity and orphan detection
+  load_solver.gd              Deterministic truss load solver, torque checks, fatigue hook
+  panel_system.gd             Panel mass/armor/facing aggregation and combat-facing mapping
+  module_mount_system.gd      Node-mounted hardpoint orientation and thrust vectors
+  blueprint_serializer.gd     Deterministic v2 serialization and v1-to-v2 migration
+  ship_calculator.gd          Graph-driven derived stats, validation, mount metadata, facings
+  shipyard_editor.gd          3D grid editor, camera, tools, undo/redo, debug overlay, hover readout
 scripts/combat/
   ship_controller.gd          Component orchestrator: orders, ROE, motion, weapons, visuals
   weapon_bolt.gd              Fixed-tick projectile travel and directional impact
@@ -150,19 +359,18 @@ scripts/combat/
     formation_group.gd        Anchor movement, footprint-sized slots, arrival, attack-move hold
 scripts/ui/
   main.gd                     Screen switching between shipyard and battle
-  shipyard_screen.gd          Blueprint editor UI
-  blueprint_preview.gd        Custom-drawn top-down blueprint preview
+  shipyard_screen.gd          Graph shipyard UI: tools, live stats, validation, persistence
   battle_screen.gd            Fixed-tick loop, input, orders, HUD, command card, effects
   selection_box.gd            Drag selection rectangle
   ui_theme.gd                 Shared color palette and Theme builder
 scenes/main.tscn              Root scene
 tests/
-  smoke_test.gd               Data, formula, validation, and component checks (120)
-  runtime_smoke.gd / .tscn    Shipyard, save/load, and tactical scenarios (109)
+  smoke_test.gd               Data, formula, validation, and component checks (189)
+  runtime_smoke.gd / .tscn    Graph shipyard, persistence, and tactical scenarios (138)
 CHANGELOG.md                  Milestone changelog
 ```
 
-The important architectural rule is that **the shipyard and the battlefield consume the exact same calculated stats**. There is no hidden second copy of ship stats in the combat scene. `ShipController` receives the result of `ShipCalculator.calculate(...)` and uses it at runtime. Combat behavior is split into small components (`MountComponent`, `DefenseComponent`, `OrderQueueComponent`, `ROEComponent`, `SteeringComponent`, `FormationComponent`) so `ship_controller.gd` coordinates rather than implements every rule, and `battle_screen.gd` owns the fixed-tick loop, input, HUD, and effects.
+The important architectural rule is that **the shipyard and the battlefield consume the exact same graph-derived stats**. There is no hidden second copy of ship stats in the combat scene. `ShipController` receives the result of `ShipCalculator.calculate_design(...)` and uses it at runtime. The load solver, connectivity checker, panel aggregator, and mount resolver are separate pure functions over the graph so they can be unit-tested and later reused for structural damage or service-life systems. Combat behavior is split into small components (`MountComponent`, `DefenseComponent`, `OrderQueueComponent`, `ROEComponent`, `SteeringComponent`, `FormationComponent`) so `ship_controller.gd` coordinates rather than implements every rule, and `battle_screen.gd` owns the fixed-tick loop, input, HUD, and effects.
 
 ## Extending the Prototype
 
@@ -188,7 +396,7 @@ Valid categories are `reactor`, `engine`, `shield`, `weapon`, `armor`, and `util
 
 ### Add a hull
 
-Add an object to `data/hulls.json`. Its `slots` dictionary defines slot counts by category, and `default_loadout` uses slot keys in the form `category_index`, starting at zero:
+Add base stats to `data/hulls.json`, then add a graph budget and default frame to `data/shipbuilding.json`. `slots` and `default_loadout` in `hulls.json` remain the legacy v1 migration and stock-identity source; `default_frames` drives stock graph generation and v1-to-v2 migration:
 
 ```json
 {
@@ -225,15 +433,44 @@ Add an object to `data/hulls.json`. Its `slots` dictionary defines slot counts b
 }
 ```
 
-Hardpoint positions and ship visuals are generated from `dimensions`, assigned engines, and assigned weapons, so a new hull works without creating scene assets.
+Companion entry in `data/shipbuilding.json`:
+
+```json
+"hull_budgets": {
+  "example_frigate": {
+    "legacy_slots": 12,
+    "max_nodes": 18,
+    "max_edges": 30,
+    "max_module_slots": 12,
+    "max_mass": 1200.0,
+    "max_cost": 14000
+  }
+},
+"default_frames": {
+  "example_frigate": {
+    "stations": [-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0],
+    "half_height": 1.0,
+    "vertical_every": 2,
+    "outer_girder": "i_beam",
+    "brace_girder": "cross_brace",
+    "outer_material": "steel",
+    "brace_material": "aluminum",
+    "panel_material": "steel",
+    "panel_thickness": 0.1
+  }
+}
+```
+
+The default frame generates the stock graph skeleton and panel layout. Battle silhouettes and module mount visuals remain procedural from hull `dimensions` and calculated `stats.weapons`, so a new hull needs no mesh scene assets. The graph stays authoritative for structure, mass, thrust, armor, and mounted modules.
 
 ### Tune the simulation
 
-- Formulas and validation live in `scripts/shipbuilding/ship_calculator.gd`.
+- Derived formulas and validation live in `scripts/shipbuilding/ship_calculator.gd`; pure graph systems live in `skeleton_graph.gd`, `material_library.gd`, `connectivity_checker.gd`, `load_solver.gd`, `panel_system.gd`, `module_mount_system.gd`, and `blueprint_serializer.gd`.
+- All shipbuilding balance lives in `data/shipbuilding.json`: grid unit, hull budgets, girder types, material multipliers, stress thresholds/colors, panel geometry, physics warning thresholds, fatigue weights, construction rates, edge limits, mount normals, and default frames.
 - All combat balance lives in `data/combat.json` and the weapon/hull entries in `data/components.json` and `data/hulls.json`: tick rate, engagement ranges/speeds, mount classes, damage types, defense arcs, steering weights, formation templates, ROE tables, obstacles, spawns, and debug geometry scales.
 - Scripts contain orchestration and visual/UI constants only; new balance values should go into data definitions.
 - Camera defaults live in `scripts/combat/rts_camera.gd`.
-- Ship geometry is built procedurally in `ShipController._build_visuals()`. This is intentionally replaceable by real model scenes later.
+- Shipyard placeholders are built in `ShipyardEditor._build_*`; battle ship silhouettes are built procedurally in `ShipController._build_visuals()`. Both are intentionally replaceable by real model scenes later.
 
 Run `.\run.ps1 -Mode test` after changing data or formulas.
 
@@ -242,7 +479,7 @@ Run `.\run.ps1 -Mode test` after changing data or formulas.
 The prototype is a foundation, not the full game. The highest-leverage next steps are:
 
 1. **Combat follow-through:** subsystem targeting, damage states/critical hits, missile lock and interception, fighter squadrons, richer formation shapes, and an enemy AI that uses ROE, attack-move, and formations.
-2. **Shipbuilding depth:** size-limited slots, hull-specific hardpoints, per-hardpoint firing arcs authored in the blueprint editor, heat/cooling, internal layout, power distribution, crew roles, supplies, refit/upgrade paths, multiple saved blueprints per hull, and a fleet roster.
+2. **Shipbuilding depth:** hull mesh lofting, richer section/buckling/torsion physics, hardpoint-authored firing arcs, heat/cooling, internal layout, power distribution, crew roles, supplies, refit/upgrade paths, service-life/fatigue consequences, multiple saved blueprints per hull, and a fleet roster.
 3. **Strategic layer:** planets, economy, shipyard queues, logistics, tech progression, campaign persistence, and strategic AI.
 4. **Content and polish:** original 3D models, VFX, audio, animations, tutorial, maps, mission objectives, and balance passes driven by automated match simulations.
 
@@ -253,6 +490,10 @@ The prototype is a foundation, not the full game. The highest-leverage next step
 - Simulation runs fixed 60 Hz steps without render interpolation; catch-up is capped at `max_ticks_per_frame`.
 - Damage is directional by facing, but the impact bubble visual is still a single sphere; per-facing shield state is shown through the F3 debug arcs and status totals.
 - Weapons resolve hits through accuracy rolls with homing visual bolts; there is no physical projectile collision or lead prediction, and no subsystem damage yet.
+- There is no procedural hull mesh lofting; the shipyard uses girder/panel/module primitives and the battle uses procedural silhouettes.
+- Structural combat damage, girder severing, section detachment, and interior compartment propagation are not implemented; the graph model is prepared for them later.
+- Overstressed girders, net torque, and mass imbalance are actionable warnings only. Fatigue is a reserved accumulator with no failure, lifespan, or combat effect.
+- Stock skeletons are filled to their node budget; use `New Skeleton` or delete stock nodes before expanding a stock frame.
 - Ships use primitive procedural meshes and no audio.
 - Balance and pacing are initial values intended for iteration, not final tuning.
 - Only one saved custom design per hull is stored.
@@ -265,9 +506,9 @@ The headless test suite runs two scripts:
 .\run.ps1 -Mode test
 ```
 
-- `tests/smoke_test.gd` — **120** data, formula, validation, and component checks: catalog integrity, stock loadouts, power/crew/validation rules, serialization, calculator DPS/traversal/facing derivation, mount arc/range/LOS gates, traversal lag and FSM states, directional hit resolution, penetration/deflection, ROE transition tables, queue preemption/append/cancel, formation slots/cohesion/footprint clearance, steering behaviors, and combat schema presence.
-- `tests/runtime_smoke.gd` — **109** end-to-end checks: shipyard slot edits, invalid-blueprint gating, save/load, 2v2 spawning, selection, pause/resume, victory flow, plus tactical scenarios for fixed-tick stepping, debug overlay/command card creation, turret traversal kill across all fire-control states, fore-vs-flank damage differential, formation movement/slot spacing/arrival, shift-queued attack-move scan/engage/resume, queued move completion near a hostile, Hold Fire suppression and Aggressive restore, non-interruptive queued-order cancellation, LOS-blocked attack-move completion, obstacle-projected move destinations, and live waypoint/debug rendering.
+- `tests/smoke_test.gd` — **189** data, formula, validation, and component checks: catalog integrity, stock graph skeletons, hull budgets, girder/material derivation, axial load and bending moment, multi-thrust superposition and torque warnings, steel/aluminum stress classification, connectivity BFS with orphan IDs, grid snapping, deterministic solver ordering, fatigue accumulation rules, single-vs-double-hull mass/facing armor, panel-to-combat facing mapping, hardpoint orientation basis, deterministic v2 round trip, v1-to-v2 migration, and all prior combat formulas and schema checks.
+- `tests/runtime_smoke.gd` — **138** end-to-end checks: graph shipyard opening, hull switching, SubViewport/tool creation, core-only skeleton startup, grid placement, Z depth stepping, edge drawing, per-edge material/type edits, plating and directional armor, module mounting normals, live stat and label updates, hover readout contents, debug overlay geometry counts, delete/undo/redo, disconnected-structure blocking, fatigue display without stat changes, v2 save/load round trip, legacy v1 migration, graph-built 2v2 mass/thrust/speed handoff, plus all tactical combat scenarios for turret traversal, flanking damage, formations, command queues, attack-move, ROE, obstacle avoidance, and debug rendering.
 
 ## Changelog
 
-See `CHANGELOG.md`. Latest entry: tactical combat depth vertical slice (firing arcs and turret traverse, directional defenses, formations and ROE, command queues and attack-move, steering, fixed 60 Hz tick, and the F3 debug overlay).
+See `CHANGELOG.md`. Latest entry: skeleton shipbuilder milestone (girder-graph blueprint v2 and v1 migration, grid editor with undo/redo, girder/material system, deterministic truss load solver, connectivity validation, plating and double hulls, module hardpoints, shipyard debug overlay, reserved fatigue hook, and graph-driven combat integration).
