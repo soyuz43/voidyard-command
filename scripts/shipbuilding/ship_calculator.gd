@@ -1,0 +1,341 @@
+class_name ShipCalculator
+extends RefCounted
+
+const CATEGORY_ORDER := ["reactor", "engine", "shield", "weapon", "armor", "utility"]
+const CATEGORY_LABELS := {
+	"reactor": "Reactor",
+	"engine": "Engine",
+	"shield": "Shield",
+	"weapon": "Weapon",
+	"armor": "Armor",
+	"utility": "Utility"
+}
+const COMBAT_DATA_PATH := "res://data/combat.json"
+
+static var _combat_cache: Dictionary = {}
+
+static func get_combat_data(combat_config: Dictionary = {}) -> Dictionary:
+	if not combat_config.is_empty():
+		return combat_config
+	if _combat_cache.is_empty() and FileAccess.file_exists(COMBAT_DATA_PATH):
+		var parsed = JSON.parse_string(FileAccess.get_file_as_string(COMBAT_DATA_PATH))
+		if typeof(parsed) == TYPE_DICTIONARY:
+			_combat_cache = parsed
+	return _combat_cache
+
+static func armor_mitigation_for(armor_value: float, combat_config: Dictionary = {}) -> float:
+	var combat := get_combat_data(combat_config)
+	var defense: Dictionary = combat.get("defense", {})
+	var half_value: float = float(defense.get("armor_half_value", 0.0))
+	var cap: float = float(defense.get("armor_mitigation_cap", 0.0))
+	if armor_value <= 0.0 or half_value <= 0.0:
+		return 0.0
+	return minf(cap, armor_value / (armor_value + half_value))
+
+static func slot_keys_for_hull(hull: Dictionary) -> Array[String]:
+	var result: Array[String] = []
+	var slots: Dictionary = hull.get("slots", {})
+	for category in CATEGORY_ORDER:
+		var count: int = int(slots.get(category, 0))
+		for index in range(count):
+			result.append("%s_%d" % [category, index])
+	return result
+
+static func slot_label(slot_key: String) -> String:
+	var parts: PackedStringArray = slot_key.split("_")
+	if parts.size() < 2:
+		return slot_key.capitalize()
+	var category: String = parts[0]
+	var index: int = int(parts[1]) + 1
+	return "%s %d" % [str(CATEGORY_LABELS.get(category, category.capitalize())), index]
+
+static func weapon_hardpoint_local(hull: Dictionary, ordinal: int, count: int) -> Vector3:
+	var dims: Dictionary = hull.get("dimensions", {})
+	var width: float = float(dims.get("width", 4.0))
+	var height: float = float(dims.get("height", 1.2))
+	var length: float = float(dims.get("length", 8.0))
+	if count <= 1:
+		return Vector3(0.0, height * 0.35, -length * 0.22)
+	if count == 2:
+		var side: float = -1.0 if ordinal % 2 == 0 else 1.0
+		return Vector3(side * width * 0.26, height * 0.35, -length * 0.12)
+	var rows: int = ceili(float(count) / 2.0)
+	var row: int = int(floori(float(ordinal) / 2.0))
+	var t: float = 0.0 if rows <= 1 else float(row) / float(rows - 1)
+	var z: float = lerpf(-length * 0.25, length * 0.20, t)
+	var x: float
+	if count % 2 == 1 and ordinal == count - 1:
+		x = 0.0
+	else:
+		x = (-1.0 if ordinal % 2 == 0 else 1.0) * width * 0.28
+	return Vector3(x, height * 0.35, z)
+
+static func engine_hardpoint_local(hull: Dictionary, ordinal: int, count: int) -> Vector3:
+	var dims: Dictionary = hull.get("dimensions", {})
+	var width: float = float(dims.get("width", 4.0))
+	var length: float = float(dims.get("length", 8.0))
+	var x: float = 0.0
+	if count > 1:
+		x = lerpf(-width * 0.30, width * 0.30, float(ordinal) / float(count - 1))
+	return Vector3(x, 0.0, length * 0.47)
+
+static func calculate(hull: Dictionary, assignments: Dictionary, components: Dictionary, combat_config: Dictionary = {}) -> Dictionary:
+	var combat := get_combat_data(combat_config)
+	var mount_classes: Dictionary = combat.get("mount_classes", {})
+	var damage_types: Dictionary = combat.get("damage_types", {})
+	var defense_config: Dictionary = combat.get("defense", {})
+	var slot_keys := slot_keys_for_hull(hull)
+	var valid_assignments: Dictionary = {}
+	var assigned_modules: Array[Dictionary] = []
+	var unfilled_slots: Array[String] = []
+	var weapons: Array[Dictionary] = []
+	var counts: Dictionary = {}
+	var category_counts: Dictionary = {}
+	for category in CATEGORY_ORDER:
+		category_counts[category] = 0
+
+	var component_mass: float = 0.0
+	var component_cost: int = 0
+	var component_build_time: float = 0.0
+	var component_crew: int = 0
+	var power_used: float = 0.0
+	var power_generated: float = 0.0
+	var armor_added: float = 0.0
+	var shield_capacity: float = 0.0
+	var shield_regen_base: float = 0.0
+	var shield_regen_bonus: float = 0.0
+	var hull_repair: float = 0.0
+	var thrust: float = 0.0
+	var range_bonus: float = 0.0
+	var accuracy_bonus: float = 0.0
+	var turn_rate_bonus: float = 0.0
+
+	for slot_key in slot_keys:
+		var parts: PackedStringArray = slot_key.split("_")
+		var category: String = parts[0]
+		var component_id: String = str(assignments.get(slot_key, "")).strip_edges()
+		if component_id.is_empty() or not components.has(component_id):
+			unfilled_slots.append(slot_key)
+			continue
+		var component: Dictionary = components[component_id]
+		if str(component.get("category", "")) != category:
+			unfilled_slots.append(slot_key)
+			continue
+
+		valid_assignments[slot_key] = component_id
+		counts[component_id] = int(counts.get(component_id, 0)) + 1
+		category_counts[category] = int(category_counts.get(category, 0)) + 1
+		var component_name: String = str(component.get("name", component_id))
+		assigned_modules.append({
+			"slot": slot_key,
+			"category": category,
+			"component_id": component_id,
+			"name": component_name
+		})
+
+		component_mass += float(component.get("mass", 0.0))
+		component_cost += int(component.get("cost", 0))
+		component_build_time += float(component.get("build_time", 0.0))
+		component_crew += int(component.get("crew", 0))
+		power_used += float(component.get("power_draw", 0.0))
+		power_generated += float(component.get("power_generated", 0.0))
+		armor_added += float(component.get("armor", 0.0))
+		shield_capacity += float(component.get("shield_capacity", 0.0))
+		shield_regen_base += float(component.get("shield_regen", 0.0))
+		shield_regen_bonus += float(component.get("shield_regen_bonus", 0.0))
+		hull_repair += float(component.get("hull_repair", 0.0))
+		thrust += float(component.get("thrust", 0.0))
+		range_bonus += float(component.get("range_bonus", 0.0))
+		accuracy_bonus += float(component.get("accuracy_bonus", 0.0))
+		turn_rate_bonus += float(component.get("turn_rate_bonus", 0.0))
+
+		if category == "weapon":
+			var mount_class := str(component.get("mount_class", "fixed_forward"))
+			var mount_definition: Dictionary = mount_classes.get(mount_class, {})
+			var damage_type := str(component.get("damage_type", "energy"))
+			var damage_definition: Dictionary = damage_types.get(damage_type, {})
+			var shield_penetration := clampf(
+				float(damage_definition.get("shield_penetration", 0.0)) + float(component.get("shield_penetration_bonus", 0.0)),
+				0.0,
+				0.95
+			)
+			var armor_penetration := maxf(
+				0.0,
+				float(damage_definition.get("armor_penetration", 0.0)) + float(component.get("armor_penetration_bonus", 0.0))
+			)
+			weapons.append({
+				"slot": slot_key,
+				"visual_index": weapons.size(),
+				"component_id": component_id,
+				"name": component_name,
+				"mount_class": mount_class,
+				"mount_label": str(mount_definition.get("label", mount_class.capitalize())),
+				"yaw_limit_deg": float(component.get("yaw_limit_deg", mount_definition.get("yaw_limit_deg", 0.0))),
+				"pitch_limit_deg": float(component.get("pitch_limit_deg", mount_definition.get("pitch_limit_deg", 0.0))),
+				"traversal_deg_per_sec": float(component.get("traversal_deg_per_sec", mount_definition.get("traversal_deg_per_sec", 0.0))),
+				"tracking_tolerance_deg": float(component.get("tracking_tolerance_deg", mount_definition.get("tracking_tolerance_deg", 0.0))),
+				"acquire_time": float(component.get("acquire_time", mount_definition.get("acquire_time", 0.0))),
+				"acquiring_timeout": float(component.get("acquiring_timeout", mount_definition.get("acquiring_timeout", 0.0))),
+				"rest_yaw_deg": float(component.get("rest_yaw_deg", mount_definition.get("rest_yaw_deg", 0.0))),
+				"damage_type": damage_type,
+				"shield_penetration": shield_penetration,
+				"armor_penetration": armor_penetration,
+				"shield_damage_multiplier": float(damage_definition.get("shield_damage_multiplier", 1.0)),
+				"armor_damage_multiplier": float(damage_definition.get("armor_damage_multiplier", 1.0)),
+				"damage": float(component.get("damage", 0.0)),
+				"fire_rate": float(component.get("fire_rate", 0.0)),
+				"base_range": float(component.get("range", 0.0)),
+				"range": float(component.get("range", 0.0)),
+				"projectile_speed": float(component.get("projectile_speed", 140.0)),
+				"base_accuracy": float(component.get("accuracy", 0.85)),
+				"accuracy": 0.0,
+				"color": str(component.get("color", "#67e8ff"))
+			})
+
+	var base_mass: float = float(hull.get("base_mass", 0.0))
+	var total_mass: float = base_mass + component_mass
+	var power_balance: float = power_generated - power_used
+	var crew_base: int = int(hull.get("crew_base", 0))
+	var crew_capacity: int = int(hull.get("crew_capacity", 0))
+	var crew_used: int = crew_base + component_crew
+	var max_speed: float = 0.0
+	if total_mass > 0.0:
+		max_speed = clampf((thrust / total_mass) * 9.0, 0.0, float(hull.get("max_speed_cap", 30.0)))
+	var turn_rate: float = float(hull.get("base_turn_rate", 30.0)) * (1.0 + turn_rate_bonus)
+
+	var max_weapon_range: float = 0.0
+	var weapon_dps: float = 0.0
+	var weapon_effective_dps: float = 0.0
+	var accuracy_sum: float = 0.0
+	var traversal_sum: float = 0.0
+	var fixed_mount_count: int = 0
+	var turret_mount_count: int = 0
+	for index in range(weapons.size()):
+		var weapon: Dictionary = weapons[index]
+		var effective_range: float = float(weapon["base_range"]) * (1.0 + range_bonus)
+		weapon["range"] = effective_range
+		weapon["accuracy"] = clampf(float(weapon["base_accuracy"]) + accuracy_bonus, 0.50, 0.99)
+		var base_weapon_dps := float(weapon["damage"]) * float(weapon["fire_rate"])
+		weapon["dps"] = base_weapon_dps
+		weapon["effective_dps"] = base_weapon_dps * float(weapon["accuracy"])
+		weapons[index] = weapon
+		max_weapon_range = maxf(max_weapon_range, effective_range)
+		weapon_dps += base_weapon_dps
+		weapon_effective_dps += float(weapon["effective_dps"])
+		accuracy_sum += float(weapon["accuracy"])
+		traversal_sum += float(weapon.get("traversal_deg_per_sec", 0.0))
+		if str(weapon.get("mount_class", "")) == "turret":
+			turret_mount_count += 1
+		else:
+			fixed_mount_count += 1
+
+	var average_accuracy: float = 0.0
+	if weapons.size() > 0:
+		average_accuracy = accuracy_sum / float(weapons.size())
+	var armor_total: float = float(hull.get("base_armor", 0.0)) + armor_added
+	var average_traversal: float = 0.0
+	if weapons.size() > 0:
+		average_traversal = traversal_sum / float(weapons.size())
+	var armor_half_value: float = float(defense_config.get("armor_half_value", 0.0))
+	var armor_mitigation_cap: float = float(defense_config.get("armor_mitigation_cap", 0.0))
+	var armor_mitigation: float = armor_mitigation_for(armor_total, combat)
+	var defense_facings: Array[Dictionary] = []
+	for raw_arc in defense_config.get("arcs", []):
+		var arc: Dictionary = raw_arc
+		var shield_share: float = float(arc.get("shield_share", 0.0))
+		var facing_armor: float = armor_total * float(arc.get("armor_multiplier", 0.0))
+		var facing_mitigation: float = 0.0
+		if facing_armor > 0.0 and armor_half_value > 0.0:
+			facing_mitigation = minf(armor_mitigation_cap, facing_armor / (facing_armor + armor_half_value))
+		defense_facings.append({
+			"id": str(arc.get("id", "")),
+			"label": str(arc.get("label", "")),
+			"center_deg": float(arc.get("center_deg", 0.0)),
+			"width_deg": float(arc.get("width_deg", 90.0)),
+			"shield_max": shield_capacity * shield_share,
+			"shield_regen": shield_regen_base * (1.0 + shield_regen_bonus) * shield_share,
+			"armor": facing_armor,
+			"armor_mitigation": facing_mitigation
+		})
+	var effective_shield_regen: float = shield_regen_base * (1.0 + shield_regen_bonus)
+	var total_cost: int = int(hull.get("base_cost", 0)) + component_cost
+	var total_build_time: float = float(hull.get("build_time", 0.0)) + component_build_time
+	var slots_total: int = slot_keys.size()
+
+	return {
+		"hull_id": str(hull.get("id", "")),
+		"hull_name": str(hull.get("name", "Unknown Hull")),
+		"role": str(hull.get("role", "")),
+		"assignments": valid_assignments,
+		"assigned_modules": assigned_modules,
+		"unfilled_slots": unfilled_slots,
+		"counts": counts,
+		"category_counts": category_counts,
+		"engine_count": int(category_counts.get("engine", 0)),
+		"shield_count": int(category_counts.get("shield", 0)),
+		"slots_total": slots_total,
+		"slots_filled": slots_total - unfilled_slots.size(),
+		"slots_empty": unfilled_slots.size(),
+		"weapons": weapons,
+		"weapon_count": weapons.size(),
+		"weapon_dps": weapon_dps,
+		"weapon_effective_dps": weapon_effective_dps,
+		"max_weapon_range": max_weapon_range,
+		"average_traversal_deg_per_sec": average_traversal,
+		"fixed_mount_count": fixed_mount_count,
+		"turret_mount_count": turret_mount_count,
+		"sensor_range": maxf(110.0, max_weapon_range + 30.0),
+		"average_accuracy": average_accuracy,
+		"mass": total_mass,
+		"base_mass": base_mass,
+		"thrust": thrust,
+		"max_speed": max_speed,
+		"turn_rate": turn_rate,
+		"power_generated": power_generated,
+		"power_used": power_used,
+		"power_balance": power_balance,
+		"crew_base": crew_base,
+		"crew_used": crew_used,
+		"crew_capacity": crew_capacity,
+		"hull_hp": float(hull.get("base_hull", 0.0)),
+		"armor": armor_total,
+		"armor_mitigation": armor_mitigation,
+		"defense_facings": defense_facings,
+		"shield_capacity": shield_capacity,
+		"shield_regen": effective_shield_regen,
+		"hull_repair": hull_repair,
+		"cost": total_cost,
+		"build_time": total_build_time
+	}
+
+static func validate(hull: Dictionary, stats: Dictionary) -> Dictionary:
+	var errors: Array[String] = []
+	var warnings: Array[String] = []
+	var engine_count: int = int(stats.get("engine_count", 0))
+	var weapon_count: int = int(stats.get("weapon_count", 0))
+	var power_generated: float = float(stats.get("power_generated", 0.0))
+	var power_used: float = float(stats.get("power_used", 0.0))
+	var power_balance: float = float(stats.get("power_balance", 0.0))
+	var crew_used: int = int(stats.get("crew_used", 0))
+	var crew_capacity: int = int(stats.get("crew_capacity", 0))
+
+	if engine_count == 0:
+		errors.append("No engines installed. The ship cannot maneuver.")
+	if power_balance < -0.001:
+		errors.append("Power deficit: %.0f more power is needed." % absf(power_balance))
+	elif power_generated > 0.0 and power_used / power_generated > 0.95:
+		warnings.append("Power margin is under 5 percent.")
+	if crew_used > crew_capacity:
+		errors.append("Crew overflow: %d crew required, %d bunks available." % [crew_used, crew_capacity])
+	if weapon_count == 0:
+		warnings.append("No weapons installed. This hull cannot fight.")
+	if engine_count > 0 and float(stats.get("max_speed", 0.0)) < 5.0:
+		warnings.append("Low thrust-to-mass ratio. The ship will be very slow.")
+	if int(stats.get("slots_empty", 0)) > 0:
+		warnings.append("%d empty slot(s) remain." % int(stats.get("slots_empty", 0)))
+
+	return {
+		"errors": errors,
+		"warnings": warnings,
+		"valid": errors.is_empty()
+	}

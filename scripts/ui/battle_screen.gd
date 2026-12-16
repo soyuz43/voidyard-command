@@ -1,0 +1,1240 @@
+extends Control
+
+signal shipyard_requested
+signal restart_requested(design: ShipDesign)
+
+const TacticalDebugOverlayScript = preload("res://scripts/combat/tactical_debug_overlay.gd")
+const FormationGroupScript = preload("res://scripts/combat/components/formation_group.gd")
+const OrderQueueComponentScript = preload("res://scripts/combat/components/order_queue_component.gd")
+
+const TEAM_PLAYER := 0
+const TEAM_ENEMY := 1
+
+var _world: Node3D
+var _camera: RtsCamera
+var _hud_root: Control
+var _selection_box: SelectionBox
+var _debug_overlay: TacticalDebugOverlayScript
+var _combat_config: Dictionary = {}
+var _simulation_config: Dictionary = {}
+var _arena_half_x: float = 0.0
+var _arena_half_z: float = 0.0
+var _grid_step: float = 0.0
+var _tick_rate: int = 0
+var _tick_delta: float = 0.0
+var _max_ticks_per_frame: int = 0
+var _accumulator: float = 0.0
+var _simulation_tick: int = 0
+var _obstacles: Array[Dictionary] = []
+var _rng := RandomNumberGenerator.new()
+var _bolts: Array = []
+var _formation_groups: Dictionary = {}
+var _next_formation_id: int = 1
+var _formation_template_id: String = ""
+var _attack_move_mode: bool = false
+var _debug_enabled: bool = false
+var _player_design: ShipDesign
+var _enemy_design: ShipDesign
+var _player_stats: Dictionary = {}
+var _enemy_stats: Dictionary = {}
+var _hull: Dictionary = {}
+var _player_ships: Array[ShipController] = []
+var _enemy_ships: Array[ShipController] = []
+var _selected_ships: Array[ShipController] = []
+var _finished: bool = false
+var _drag_active: bool = false
+var _drag_start := Vector2.ZERO
+var _drag_current := Vector2.ZERO
+var _hud_refresh_timer: float = 0.0
+var _allies_label: Label
+var _hostiles_label: Label
+var _selection_label: Label
+var _pause_button: Button
+var _pause_overlay: PanelContainer
+var _result_overlay: ColorRect
+var _result_title: Label
+var _result_summary: Label
+var _command_status_label: Label
+var _roe_option: OptionButton
+var _formation_option: OptionButton
+var _attack_move_button: Button
+var _debug_button: Button
+
+func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_combat_config = Catalog.get_combat_config().duplicate(true)
+	_simulation_config = _combat_config.get("simulation", {})
+	_tick_rate = maxi(int(_simulation_config.get("tick_rate", 0)), 1)
+	_tick_delta = 1.0 / float(_tick_rate)
+	_max_ticks_per_frame = maxi(int(_simulation_config.get("max_ticks_per_frame", 0)), 1)
+	_arena_half_x = float(_simulation_config.get("arena_half_x", 0.0))
+	_arena_half_z = float(_simulation_config.get("arena_half_z", 0.0))
+	_grid_step = maxf(float(_simulation_config.get("arena_grid_step", 0.0)), 1.0)
+	_rng.seed = int(_simulation_config.get("rng_seed", 0))
+	_parse_obstacles()
+	var formations_config: Dictionary = _combat_config.get("formations", {})
+	_formation_template_id = str(formations_config.get("default_template", ""))
+	_player_design = GameState.get_battle_design()
+	_hull = Catalog.get_hull(_player_design.hull_id)
+	_player_stats = ShipCalculator.calculate(_hull, _player_design.assignments, Catalog.components, _combat_config)
+	var validation := ShipCalculator.validate(_hull, _player_stats)
+	if not bool(validation.get("valid", false)):
+		_player_design = Catalog.make_default_design(_player_design.hull_id)
+		_player_stats = ShipCalculator.calculate(_hull, _player_design.assignments, Catalog.components, _combat_config)
+	_enemy_design = Catalog.make_default_design(_player_design.hull_id)
+	_enemy_stats = ShipCalculator.calculate(_hull, _enemy_design.assignments, Catalog.components, _combat_config)
+	_build_world()
+	_spawn_fleets()
+	_build_hud()
+	_refresh_hud()
+
+func _exit_tree() -> void:
+	get_tree().paused = false
+
+func _process(delta: float) -> void:
+	if not get_tree().paused and not _finished:
+		_accumulator += minf(delta, _tick_delta * float(_max_ticks_per_frame))
+		var ticks := 0
+		while _accumulator >= _tick_delta and ticks < _max_ticks_per_frame:
+			_simulation_step(_tick_delta)
+			_accumulator -= _tick_delta
+			ticks += 1
+		if ticks >= _max_ticks_per_frame:
+			_accumulator = 0.0
+	else:
+		_accumulator = 0.0
+	_hud_refresh_timer -= delta
+	if _hud_refresh_timer <= 0.0:
+		_hud_refresh_timer = 0.12
+		_refresh_hud()
+
+func _build_world() -> void:
+	_world = Node3D.new()
+	_world.process_mode = Node.PROCESS_MODE_PAUSABLE
+	add_child(_world)
+	_setup_environment()
+	_setup_arena()
+	_setup_starfield()
+	_camera = RtsCamera.new()
+	_camera.target = Vector3.ZERO
+	_world.add_child(_camera)
+	_debug_overlay = TacticalDebugOverlayScript.new()
+	_world.add_child(_debug_overlay)
+	_debug_overlay.setup(self)
+
+func _setup_environment() -> void:
+	var world_environment := WorldEnvironment.new()
+	var environment := Environment.new()
+	environment.background_mode = Environment.BG_COLOR
+	environment.background_color = Color("#02060d")
+	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	environment.ambient_light_color = Color("#6d8fb5")
+	environment.ambient_light_energy = 0.55
+	environment.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	world_environment.environment = environment
+	_world.add_child(world_environment)
+	var light := DirectionalLight3D.new()
+	light.rotation_degrees = Vector3(-52.0, -35.0, 0.0)
+	light.light_color = Color("#d5e8ff")
+	light.light_energy = 1.25
+	light.shadow_enabled = false
+	_world.add_child(light)
+
+func _setup_arena() -> void:
+	var plane_mesh := PlaneMesh.new()
+	plane_mesh.size = Vector2(_arena_half_x * 2.0, _arena_half_z * 2.0)
+	var plane_material := StandardMaterial3D.new()
+	plane_material.albedo_color = Color("#081a2c")
+	plane_material.metallic = 0.15
+	plane_material.roughness = 0.82
+	var plane_instance := MeshInstance3D.new()
+	plane_instance.mesh = plane_mesh
+	plane_instance.material_override = plane_material
+	plane_instance.position = Vector3(0.0, -1.25, 0.0)
+	_world.add_child(plane_instance)
+
+	var grid := ImmediateMesh.new()
+	var grid_material := StandardMaterial3D.new()
+	grid_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	grid_material.albedo_color = Color(0.26, 0.56, 0.78, 0.38)
+	grid_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	grid_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	grid.surface_begin(Mesh.PRIMITIVE_LINES, grid_material)
+	var x_steps := int(floor(_arena_half_x / _grid_step))
+	var z_steps := int(floor(_arena_half_z / _grid_step))
+	for x_index in range(-x_steps, x_steps + 1):
+		var x := float(x_index) * _grid_step
+		grid.surface_add_vertex(Vector3(x, -1.18, -_arena_half_z))
+		grid.surface_add_vertex(Vector3(x, -1.18, _arena_half_z))
+	for z_index in range(-z_steps, z_steps + 1):
+		var z := float(z_index) * _grid_step
+		grid.surface_add_vertex(Vector3(-_arena_half_x, -1.18, z))
+		grid.surface_add_vertex(Vector3(_arena_half_x, -1.18, z))
+	grid.surface_end()
+	var grid_instance := MeshInstance3D.new()
+	grid_instance.mesh = grid
+	grid_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_world.add_child(grid_instance)
+
+	var border_material := StandardMaterial3D.new()
+	border_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	border_material.albedo_color = Color("#2c8ab8")
+	border_material.emission_enabled = true
+	border_material.emission = Color("#2c8ab8")
+	border_material.emission_energy_multiplier = 0.55
+	_add_world_box(Vector3(_arena_half_x * 2.0 + 0.5, 0.12, 0.32), Vector3(0.0, -1.16, -_arena_half_z), border_material)
+	_add_world_box(Vector3(_arena_half_x * 2.0 + 0.5, 0.12, 0.32), Vector3(0.0, -1.16, _arena_half_z), border_material)
+	_add_world_box(Vector3(0.32, 0.12, _arena_half_z * 2.0 + 0.5), Vector3(-_arena_half_x, -1.16, 0.0), border_material)
+	_add_world_box(Vector3(0.32, 0.12, _arena_half_z * 2.0 + 0.5), Vector3(_arena_half_x, -1.16, 0.0), border_material)
+	_build_obstacle_visuals()
+
+func _setup_starfield() -> void:
+	var star_mesh := SphereMesh.new()
+	star_mesh.radius = 0.35
+	star_mesh.height = 0.7
+	star_mesh.radial_segments = 4
+	star_mesh.rings = 2
+	var star_material := StandardMaterial3D.new()
+	star_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	star_material.albedo_color = Color("#d7ecff")
+	star_material.emission_enabled = true
+	star_material.emission = Color("#9fd8ff")
+	star_material.emission_energy_multiplier = 1.8
+	var multimesh := MultiMesh.new()
+	multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	multimesh.mesh = star_mesh
+	multimesh.instance_count = 170
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 90210
+	for index in range(multimesh.instance_count):
+		var direction := Vector3(rng.randf_range(-1.0, 1.0), rng.randf_range(-0.25, 0.85), rng.randf_range(-1.0, 1.0))
+		if direction.length_squared() < 0.01:
+			direction = Vector3.UP
+		direction = direction.normalized()
+		var position := direction * rng.randf_range(220.0, 360.0)
+		var star_scale := rng.randf_range(0.5, 1.9)
+		multimesh.set_instance_transform(index, Transform3D(Basis().scaled(Vector3.ONE * star_scale), position))
+	var star_instance := MultiMeshInstance3D.new()
+	star_instance.multimesh = multimesh
+	star_instance.material_override = star_material
+	star_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_world.add_child(star_instance)
+
+	var planet_mesh := SphereMesh.new()
+	planet_mesh.radius = 48.0
+	planet_mesh.height = 96.0
+	planet_mesh.radial_segments = 48
+	planet_mesh.rings = 24
+	var planet_material := StandardMaterial3D.new()
+	planet_material.albedo_color = Color("#123b55")
+	planet_material.metallic = 0.05
+	planet_material.roughness = 0.92
+	var planet := MeshInstance3D.new()
+	planet.mesh = planet_mesh
+	planet.material_override = planet_material
+	planet.position = Vector3(-170.0, 35.0, -250.0)
+	planet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_world.add_child(planet)
+
+func _spawn_fleets() -> void:
+	var stock_design := Catalog.make_default_design(_player_design.hull_id)
+	_enemy_stats = ShipCalculator.calculate(_hull, stock_design.assignments, Catalog.components, _combat_config)
+	var scenario: Dictionary = _simulation_config.get("scenario", {})
+	var player_positions := _parse_spawn_points(scenario.get("player_spawns", []))
+	var enemy_positions := _parse_spawn_points(scenario.get("enemy_spawns", []))
+	var player_yaw := deg_to_rad(float(scenario.get("player_yaw_deg", 0.0)))
+	var enemy_yaw := deg_to_rad(float(scenario.get("enemy_yaw_deg", 0.0)))
+	for index in range(2):
+		var player_position: Vector3 = player_positions[index] if index < player_positions.size() else Vector3.ZERO
+		var enemy_position: Vector3 = enemy_positions[index] if index < enemy_positions.size() else Vector3.ZERO
+		_spawn_ship(TEAM_PLAYER, _player_design, _player_stats, player_position, player_yaw, "%s %d" % [_player_design.name, index + 1])
+		_spawn_ship(TEAM_ENEMY, stock_design, _enemy_stats, enemy_position, enemy_yaw, "Stock %s %d" % [stock_design.name, index + 1])
+
+func _spawn_ship(team: int, design: ShipDesign, stats: Dictionary, spawn_position: Vector3, yaw: float, label: String) -> void:
+	var ship := ShipController.new()
+	ship.position = spawn_position
+	ship.rotation.y = yaw
+	_world.add_child(ship)
+	ship.setup(team, design, stats, _hull, self, label, _combat_config)
+	ship.add_to_group("combat_ships")
+	if team == TEAM_PLAYER:
+		ship.add_to_group("player_ships")
+		_player_ships.append(ship)
+	else:
+		ship.add_to_group("enemy_ships")
+		_enemy_ships.append(ship)
+	ship.destroyed.connect(_on_ship_destroyed)
+
+func _build_hud() -> void:
+	var layer := CanvasLayer.new()
+	add_child(layer)
+	_hud_root = Control.new()
+	_hud_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud_root.theme = theme
+	layer.add_child(_hud_root)
+	_hud_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_selection_box = SelectionBox.new()
+	_hud_root.add_child(_selection_box)
+	_selection_box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_build_top_bar()
+	_build_bottom_bar()
+	_build_command_card()
+	_build_pause_overlay()
+	_build_result_overlay()
+
+func _build_top_bar() -> void:
+	var margin := MarginContainer.new()
+	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud_root.add_child(margin)
+	margin.anchor_left = 0.0
+	margin.anchor_top = 0.0
+	margin.anchor_right = 1.0
+	margin.anchor_bottom = 0.0
+	margin.offset_left = 16.0
+	margin.offset_top = 14.0
+	margin.offset_right = -16.0
+	margin.offset_bottom = 74.0
+	var panel := PanelContainer.new()
+	panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	margin.add_child(panel)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	panel.add_child(row)
+
+	var back_button := Button.new()
+	back_button.text = "< SHIPYARD"
+	back_button.custom_minimum_size.x = 114
+	back_button.pressed.connect(_on_back_pressed)
+	row.add_child(back_button)
+
+	var match_box := VBoxContainer.new()
+	match_box.add_theme_constant_override("separation", 0)
+	row.add_child(match_box)
+	match_box.add_child(_make_label("BLUEPRINT TRIAL", 12, UiKit.COL_ACCENT))
+	var matchup := "%s  vs  Stock %s" % [_player_design.name, str(_hull.get("name", "Hull"))]
+	match_box.add_child(_make_label(matchup, 15, UiKit.COL_TEXT))
+
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(spacer)
+
+	_allies_label = _make_label("ALLIES 2", 14, Color("#4fd3ff"))
+	_allies_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	row.add_child(_allies_label)
+	_hostiles_label = _make_label("HOSTILES 2", 14, Color("#ff6f73"))
+	_hostiles_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	row.add_child(_hostiles_label)
+
+	_debug_button = Button.new()
+	_debug_button.text = "DEBUG [F3]"
+	_debug_button.custom_minimum_size.x = 110
+	_debug_button.pressed.connect(_toggle_debug_overlay)
+	row.add_child(_debug_button)
+
+	_pause_button = Button.new()
+	_pause_button.text = "PAUSE [P]"
+	_pause_button.custom_minimum_size.x = 112
+	_pause_button.pressed.connect(_toggle_pause)
+	row.add_child(_pause_button)
+	var reset_button := Button.new()
+	reset_button.text = "RESET"
+	reset_button.pressed.connect(_on_restart_pressed)
+	row.add_child(reset_button)
+
+func _build_bottom_bar() -> void:
+	var margin := MarginContainer.new()
+	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud_root.add_child(margin)
+	margin.anchor_left = 0.0
+	margin.anchor_top = 1.0
+	margin.anchor_right = 1.0
+	margin.anchor_bottom = 1.0
+	margin.offset_left = 16.0
+	margin.offset_top = -70.0
+	margin.offset_right = -16.0
+	margin.offset_bottom = -14.0
+	var panel := PanelContainer.new()
+	panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	margin.add_child(panel)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 18)
+	panel.add_child(row)
+	_selection_label = _make_label("NO SHIPS SELECTED", 14, UiKit.COL_MUTED)
+	_selection_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_selection_label.clip_text = true
+	_selection_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	row.add_child(_selection_label)
+	var help_label := _make_label("RMB Move  |  Ctrl+RMB Attack-Move  |  Shift Queue  |  1-5 ROE  |  G Guard  |  H Hold  |  X Stop  |  F3 Debug", 11, UiKit.COL_MUTED)
+	help_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	row.add_child(help_label)
+
+func _build_command_card() -> void:
+	var margin := MarginContainer.new()
+	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud_root.add_child(margin)
+	margin.anchor_left = 1.0
+	margin.anchor_top = 1.0
+	margin.anchor_right = 1.0
+	margin.anchor_bottom = 1.0
+	margin.offset_left = -352.0
+	margin.offset_top = -300.0
+	margin.offset_right = -16.0
+	margin.offset_bottom = -82.0
+
+	var panel := PanelContainer.new()
+	panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	margin.add_child(panel)
+	var content := VBoxContainer.new()
+	content.add_theme_constant_override("separation", 7)
+	panel.add_child(content)
+
+	var header := HBoxContainer.new()
+	header.add_theme_constant_override("separation", 8)
+	content.add_child(header)
+	var title := _make_label("COMMAND CARD", 12, UiKit.COL_ACCENT)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header.add_child(title)
+	_formation_option = OptionButton.new()
+	_formation_option.tooltip_text = "Formation template used for group ground orders."
+	_formation_option.item_selected.connect(_on_formation_template_selected)
+	header.add_child(_formation_option)
+
+	var roe_row := HBoxContainer.new()
+	roe_row.add_theme_constant_override("separation", 8)
+	content.add_child(roe_row)
+	var roe_label := _make_label("ROE", 12, UiKit.COL_MUTED)
+	roe_row.add_child(roe_label)
+	_roe_option = OptionButton.new()
+	_roe_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_roe_option.tooltip_text = "Rules of engagement for selected ships (hotkeys 1-5)."
+	_roe_option.item_selected.connect(_on_roe_selected)
+	roe_row.add_child(_roe_option)
+
+	var button_row := HBoxContainer.new()
+	button_row.add_theme_constant_override("separation", 5)
+	content.add_child(button_row)
+	_attack_move_button = Button.new()
+	_attack_move_button.text = "ATK-MOVE"
+	_attack_move_button.tooltip_text = "Arm attack-move for the next ground order. Ctrl+RMB also issues attack-move directly."
+	_attack_move_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_attack_move_button.pressed.connect(_toggle_attack_move_mode)
+	button_row.add_child(_attack_move_button)
+	for entry in [["GUARD", "guard"], ["HOLD", "hold"], ["STOP", "stop"]]:
+		var button := Button.new()
+		button.text = str(entry[0])
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.pressed.connect(_on_command_pressed.bind(str(entry[1])))
+		button_row.add_child(button)
+	var cancel_button := Button.new()
+	cancel_button.text = "CANCEL"
+	cancel_button.tooltip_text = "Remove the last queued order (Backspace)."
+	cancel_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cancel_button.pressed.connect(_cancel_last_queued_order)
+	button_row.add_child(cancel_button)
+
+	_command_status_label = _make_wrapped_label("", 12, UiKit.COL_TEXT)
+	_command_status_label.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	content.add_child(_command_status_label)
+
+	var formations: Dictionary = _combat_config.get("formations", {})
+	var templates: Dictionary = formations.get("templates", {})
+	for template_id in templates.keys():
+		var template: Dictionary = templates[template_id]
+		var index := _formation_option.item_count
+		_formation_option.add_item(str(template.get("label", str(template_id))), index)
+		_formation_option.set_item_metadata(index, str(template_id))
+		if str(template_id) == _formation_template_id:
+			_formation_option.select(index)
+
+	var roe_config: Dictionary = _combat_config.get("roe", {})
+	var roe_states: Dictionary = roe_config.get("states", {})
+	for stance in roe_config.get("order", roe_states.keys()):
+		var state: Dictionary = roe_states.get(stance, {})
+		var index := _roe_option.item_count
+		_roe_option.add_item(str(state.get("label", str(stance).capitalize())), index)
+		_roe_option.set_item_metadata(index, str(stance))
+
+func _build_pause_overlay() -> void:
+	var center := CenterContainer.new()
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud_root.add_child(center)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_pause_overlay = PanelContainer.new()
+	_pause_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_pause_overlay.visible = false
+	center.add_child(_pause_overlay)
+	var label := _make_label("SIMULATION PAUSED", 26, UiKit.COL_ACCENT)
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_pause_overlay.add_child(label)
+
+func _build_result_overlay() -> void:
+	_result_overlay = ColorRect.new()
+	_result_overlay.color = Color(0.01, 0.03, 0.06, 0.82)
+	_result_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	_result_overlay.visible = false
+	_hud_root.add_child(_result_overlay)
+	_result_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var center := CenterContainer.new()
+	_result_overlay.add_child(center)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size = Vector2(520, 0)
+	center.add_child(panel)
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 14)
+	panel.add_child(vbox)
+	_result_title = _make_label("VICTORY", 34, UiKit.COL_GOOD)
+	_result_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vbox.add_child(_result_title)
+	_result_summary = _make_wrapped_label("", 15, UiKit.COL_TEXT)
+	_result_summary.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vbox.add_child(_result_summary)
+	var button_row := HBoxContainer.new()
+	button_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	button_row.add_theme_constant_override("separation", 10)
+	vbox.add_child(button_row)
+	var again_button := Button.new()
+	again_button.text = "RUN AGAIN"
+	again_button.custom_minimum_size = Vector2(150, 42)
+	again_button.pressed.connect(_on_restart_pressed)
+	button_row.add_child(again_button)
+	var yard_button := Button.new()
+	yard_button.text = "BACK TO SHIPYARD"
+	yard_button.custom_minimum_size = Vector2(180, 42)
+	yard_button.pressed.connect(_on_back_pressed)
+	button_row.add_child(yard_button)
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey:
+		var key := event as InputEventKey
+		if key.pressed and not key.echo:
+			if key.keycode == KEY_P:
+				_toggle_pause()
+				get_viewport().set_input_as_handled()
+			elif key.keycode == KEY_F3:
+				_toggle_debug_overlay()
+				get_viewport().set_input_as_handled()
+			elif key.keycode == KEY_ESCAPE and not _finished:
+				_clear_selection()
+				get_viewport().set_input_as_handled()
+			elif key.keycode == KEY_A and key.ctrl_pressed and not _finished:
+				_select_all_player_ships()
+				get_viewport().set_input_as_handled()
+			elif not _finished and not get_tree().paused:
+				var roe_order: Array = _combat_config.get("roe", {}).get("order", [])
+				var roe_index := -1
+				match key.keycode:
+					KEY_1:
+						roe_index = 0
+					KEY_2:
+						roe_index = 1
+					KEY_3:
+						roe_index = 2
+					KEY_4:
+						roe_index = 3
+					KEY_5:
+						roe_index = 4
+				if roe_index >= 0 and roe_index < roe_order.size():
+					_apply_roe_stance(str(roe_order[roe_index]))
+					get_viewport().set_input_as_handled()
+				elif key.keycode == KEY_G:
+					_on_command_pressed("guard")
+					get_viewport().set_input_as_handled()
+				elif key.keycode == KEY_H:
+					_on_command_pressed("hold")
+					get_viewport().set_input_as_handled()
+				elif key.keycode == KEY_X:
+					_on_command_pressed("stop")
+					get_viewport().set_input_as_handled()
+				elif key.keycode == KEY_BACKSPACE:
+					_cancel_last_queued_order()
+					get_viewport().set_input_as_handled()
+		return
+	if _finished or get_tree().paused:
+		return
+	if event is InputEventMouseButton:
+		var button := event as InputEventMouseButton
+		if button.button_index == MOUSE_BUTTON_LEFT:
+			if button.pressed:
+				_drag_active = true
+				_drag_start = button.position
+				_drag_current = button.position
+				_selection_box.set_drag_rect(Rect2(_drag_start, Vector2.ZERO), false)
+				get_viewport().set_input_as_handled()
+			elif _drag_active:
+				_drag_active = false
+				_drag_current = button.position
+				_selection_box.set_drag_rect(Rect2(), false)
+				if _drag_start.distance_to(_drag_current) >= 8.0:
+					_select_in_rect(_make_drag_rect(), button.shift_pressed)
+				else:
+					_select_at_position(button.position, button.shift_pressed)
+				get_viewport().set_input_as_handled()
+		elif button.button_index == MOUSE_BUTTON_RIGHT and button.pressed:
+			var use_attack_move := button.ctrl_pressed or _attack_move_mode
+			_issue_order_at(button.position, button.shift_pressed, use_attack_move)
+			if _attack_move_mode:
+				_set_attack_move_mode(false)
+			get_viewport().set_input_as_handled()
+	elif event is InputEventMouseMotion and _drag_active:
+		var motion := event as InputEventMouseMotion
+		_drag_current = motion.position
+		var rect := _make_drag_rect()
+		_selection_box.set_drag_rect(rect, rect.size.x >= 4.0 or rect.size.y >= 4.0)
+		get_viewport().set_input_as_handled()
+
+func _make_drag_rect() -> Rect2:
+	var top_left := Vector2(minf(_drag_start.x, _drag_current.x), minf(_drag_start.y, _drag_current.y))
+	var bottom_right := Vector2(maxf(_drag_start.x, _drag_current.x), maxf(_drag_start.y, _drag_current.y))
+	return Rect2(top_left, bottom_right - top_left)
+
+func _select_at_position(screen_position: Vector2, additive: bool) -> void:
+	var candidate := _ship_at_screen_position(screen_position)
+	if candidate == null or candidate.team != TEAM_PLAYER:
+		if not additive:
+			_clear_selection()
+		return
+	if additive:
+		if _selected_ships.has(candidate):
+			_selected_ships.erase(candidate)
+			candidate.set_selected(false)
+			_refresh_hud()
+		else:
+			_selected_ships.append(candidate)
+			candidate.set_selected(true)
+			_refresh_hud()
+	else:
+		var selection: Array[ShipController] = [candidate]
+		_set_selection(selection)
+
+func _select_in_rect(rect: Rect2, additive: bool) -> void:
+	var new_selection: Array[ShipController] = []
+	if additive:
+		for ship in _selected_ships:
+			if is_instance_valid(ship) and ship.alive:
+				new_selection.append(ship)
+	for ship in _player_ships:
+		if not is_instance_valid(ship) or not ship.alive:
+			continue
+		var world_position: Vector3 = ship.global_position + Vector3.UP
+		if _camera.is_position_behind(world_position):
+			continue
+		var screen_position := _camera.unproject_position(world_position)
+		if rect.has_point(screen_position) and not new_selection.has(ship):
+			new_selection.append(ship)
+	_set_selection(new_selection)
+
+func _set_selection(ships: Array[ShipController]) -> void:
+	for ship in _selected_ships:
+		if is_instance_valid(ship):
+			ship.set_selected(false)
+	_selected_ships.clear()
+	for ship in ships:
+		if is_instance_valid(ship) and ship.alive and ship.team == TEAM_PLAYER and not _selected_ships.has(ship):
+			_selected_ships.append(ship)
+			ship.set_selected(true)
+	_refresh_hud()
+
+func _clear_selection() -> void:
+	var empty: Array[ShipController] = []
+	_set_selection(empty)
+
+func _select_all_player_ships() -> void:
+	var selection: Array[ShipController] = []
+	for ship in _player_ships:
+		if is_instance_valid(ship) and ship.alive:
+			selection.append(ship)
+	_set_selection(selection)
+
+func _ship_at_screen_position(screen_position: Vector2) -> ShipController:
+	var origin: Vector3 = _camera.project_ray_origin(screen_position)
+	var direction: Vector3 = _camera.project_ray_normal(screen_position)
+	var best: ShipController = null
+	var best_distance := INF
+	var candidates: Array[ShipController] = []
+	candidates.append_array(_player_ships)
+	candidates.append_array(_enemy_ships)
+	for ship in candidates:
+		if not is_instance_valid(ship) or not ship.alive:
+			continue
+		var to_ship: Vector3 = ship.global_position - origin
+		var along := to_ship.dot(direction)
+		if along < 0.0:
+			continue
+		var closest := origin + direction * along
+		var distance := closest.distance_to(ship.global_position)
+		var pick_radius := maxf(3.3, ship.visual_radius * 0.72)
+		if distance <= pick_radius and distance < best_distance:
+			best_distance = distance
+			best = ship
+	return best
+
+func _issue_order_at(screen_position: Vector2, append: bool = false, attack_move: bool = false) -> void:
+	var selected := _valid_selected_ships()
+	if selected.is_empty():
+		return
+	var clicked := _ship_at_screen_position(screen_position)
+	if clicked != null and clicked.team == TEAM_ENEMY:
+		for ship in selected:
+			ship.issue_attack(clicked, append)
+		_spawn_move_marker(clicked.global_position, Color("#ff7a6b"))
+		return
+	var ground = _ground_point(screen_position)
+	if ground == null:
+		return
+	var destination: Vector3 = _issue_group_ground_order(selected, ground, append, attack_move)
+	_spawn_move_marker(destination, Color("#ffc857") if attack_move else Color("#55e1ff"))
+
+func _issue_group_ground_order(members: Array[ShipController], point: Vector3, append: bool, attack_move: bool) -> Vector3:
+	if members.is_empty():
+		return point
+	var max_radius := 0.0
+	for member in members:
+		if member != null and is_instance_valid(member) and member.alive:
+			max_radius = maxf(max_radius, member.visual_radius)
+	if members[0].steering != null:
+		point = members[0].steering.resolve_destination_overlap(point, max_radius, _obstacles)
+		point.x = clampf(point.x, -_arena_half_x, _arena_half_x)
+		point.z = clampf(point.z, -_arena_half_z, _arena_half_z)
+		point.y = 0.0
+	var centroid := _fleet_centroid(members)
+	var start_anchor := _fleet_tail_point(members) if append else centroid
+	var heading := Vector3(point.x - start_anchor.x, 0.0, point.z - start_anchor.z)
+	if heading.length_squared() <= 0.0001:
+		heading = Vector3.FORWARD
+	heading = heading.normalized()
+	var formations: Dictionary = _combat_config.get("formations", {})
+	var templates: Dictionary = formations.get("templates", {})
+	var template: Dictionary = templates.get(_formation_template_id, {})
+	if template.is_empty():
+		_formation_template_id = str(formations.get("default_template", ""))
+		template = templates.get(_formation_template_id, {})
+	var group := FormationGroupScript.new()
+	var steering_config: Dictionary = _combat_config.get("steering", {})
+	var order_mode := FormationGroupScript.MODE_ATTACK_MOVE if attack_move else FormationGroupScript.MODE_MOVE
+	group.setup(
+		_next_formation_id,
+		members,
+		start_anchor,
+		point,
+		heading,
+		_formation_template_id,
+		template,
+		order_mode,
+		_simulation_config,
+		steering_config,
+		formations
+	)
+	_next_formation_id += 1
+	_formation_groups[group.group_id] = group
+	var order_type := OrderQueueComponentScript.TYPE_ATTACK_MOVE if attack_move else OrderQueueComponentScript.TYPE_MOVE
+	var offsets := group.get_slot_offsets()
+	for index in range(members.size()):
+		var slot_target := group.destination + offsets[index] if index < offsets.size() else group.destination
+		members[index].issue_formation_order(order_type, slot_target, group, index, append)
+	return point
+
+func _fleet_centroid(members: Array[ShipController]) -> Vector3:
+	var total := Vector3.ZERO
+	var count := 0
+	for ship in members:
+		if ship != null and is_instance_valid(ship) and ship.alive:
+			total += ship.global_position
+			count += 1
+	if count == 0:
+		return Vector3.ZERO
+	return Vector3(total.x / float(count), 0.0, total.z / float(count))
+
+func _fleet_tail_point(members: Array[ShipController]) -> Vector3:
+	var latest := Vector3.ZERO
+	var found := false
+	for ship in members:
+		if ship == null or not is_instance_valid(ship) or not ship.alive:
+			continue
+		var waypoints := ship.get_waypoints()
+		if not waypoints.is_empty():
+			latest = waypoints[waypoints.size() - 1].get("position", ship.global_position)
+			found = true
+			break
+	if found:
+		return Vector3(latest.x, 0.0, latest.z)
+	return _fleet_centroid(members)
+
+func _valid_selected_ships() -> Array[ShipController]:
+	var result: Array[ShipController] = []
+	for ship in _selected_ships:
+		if ship != null and is_instance_valid(ship) and ship.alive and ship.team == TEAM_PLAYER:
+			result.append(ship)
+	return result
+
+func _on_command_pressed(command: String) -> void:
+	if _finished:
+		return
+	var selected := _valid_selected_ships()
+	if selected.is_empty():
+		return
+	match command:
+		"guard":
+			for ship in selected:
+				ship.issue_guard(ship.global_position)
+		"hold":
+			for ship in selected:
+				ship.issue_hold_position()
+		"stop":
+			for ship in selected:
+				ship.issue_stop()
+	_refresh_hud()
+
+func _cancel_last_queued_order() -> void:
+	for ship in _valid_selected_ships():
+		ship.cancel_last_order()
+	_refresh_hud()
+
+func _apply_roe_stance(stance: String) -> void:
+	for ship in _valid_selected_ships():
+		ship.set_roe_stance(stance)
+	_sync_roe_option()
+	_refresh_hud()
+
+func _on_roe_selected(index: int) -> void:
+	if _roe_option == null or index < 0:
+		return
+	_apply_roe_stance(str(_roe_option.get_item_metadata(index)))
+
+func _sync_roe_option() -> void:
+	if _roe_option == null:
+		return
+	var selected := _valid_selected_ships()
+	var stance := str(_combat_config.get("roe", {}).get("default_stance", "aggressive"))
+	if not selected.is_empty():
+		stance = selected[0].get_roe_stance()
+	for index in range(_roe_option.item_count):
+		if str(_roe_option.get_item_metadata(index)) == stance:
+			_roe_option.select(index)
+			return
+
+func _on_formation_template_selected(index: int) -> void:
+	if _formation_option == null or index < 0:
+		return
+	_formation_template_id = str(_formation_option.get_item_metadata(index))
+
+func _toggle_attack_move_mode() -> void:
+	_set_attack_move_mode(not _attack_move_mode)
+
+func _set_attack_move_mode(enabled: bool) -> void:
+	_attack_move_mode = enabled
+	if _attack_move_button != null:
+		_attack_move_button.text = "ATK-MOVE [ARMED]" if enabled else "ATK-MOVE"
+
+func _toggle_debug_overlay() -> void:
+	_debug_enabled = not _debug_enabled
+	if _debug_overlay != null:
+		_debug_overlay.set_debug_enabled(_debug_enabled)
+	if _debug_button != null:
+		_debug_button.text = "DEBUG: ON [F3]" if _debug_enabled else "DEBUG [F3]"
+	_refresh_hud()
+
+func _ground_point(screen_position: Vector2):
+	var origin: Vector3 = _camera.project_ray_origin(screen_position)
+	var direction: Vector3 = _camera.project_ray_normal(screen_position)
+	if absf(direction.y) < 0.001:
+		return null
+	var distance := -origin.y / direction.y
+	if distance < 0.0:
+		return null
+	var point := origin + direction * distance
+	point.y = 0.0
+	point.x = clampf(point.x, -_arena_half_x, _arena_half_x)
+	point.z = clampf(point.z, -_arena_half_z, _arena_half_z)
+	return point
+
+func _toggle_pause() -> void:
+	if _finished:
+		return
+	get_tree().paused = not get_tree().paused
+	_pause_button.text = "RESUME [P]" if get_tree().paused else "PAUSE [P]"
+	_pause_overlay.visible = get_tree().paused
+	if get_tree().paused and _drag_active:
+		_drag_active = false
+		_selection_box.set_drag_rect(Rect2(), false)
+
+func _on_back_pressed() -> void:
+	get_tree().paused = false
+	shipyard_requested.emit()
+
+func _on_restart_pressed() -> void:
+	get_tree().paused = false
+	restart_requested.emit(_player_design.duplicate_design())
+
+func _on_ship_destroyed(ship: ShipController) -> void:
+	if ship != null and ship.formation != null:
+		if ship.formation.group != null:
+			ship.formation.group.remove_member(ship)
+		ship.formation.clear()
+	_selected_ships.erase(ship)
+	_player_ships.erase(ship)
+	_enemy_ships.erase(ship)
+	_refresh_hud()
+	if _finished:
+		return
+	if _enemy_ships.is_empty() and _player_ships.is_empty():
+		_finish_battle(false, true)
+	elif _enemy_ships.is_empty():
+		_finish_battle(true)
+	elif _player_ships.is_empty():
+		_finish_battle(false)
+
+func _finish_battle(victory: bool, draw: bool = false) -> void:
+	if _finished:
+		return
+	_finished = true
+	_drag_active = false
+	_selection_box.set_drag_rect(Rect2(), false)
+	if get_tree().paused:
+		get_tree().paused = false
+		_pause_overlay.visible = false
+		_pause_button.text = "PAUSE [P]"
+	if draw:
+		_result_title.text = "DRAW"
+		_result_title.add_theme_color_override("font_color", UiKit.COL_WARN)
+		_result_summary.text = "Both squadrons were destroyed. Adjust the blueprint and run another trial."
+	elif victory:
+		_result_title.text = "VICTORY"
+		_result_title.add_theme_color_override("font_color", UiKit.COL_GOOD)
+		_result_summary.text = "Your %s squadron defeated the stock design. Refine the blueprint and test another tradeoff." % _player_design.name
+	else:
+		_result_title.text = "DEFEAT"
+		_result_title.add_theme_color_override("font_color", UiKit.COL_DANGER)
+		_result_summary.text = "The stock %s won this exchange. Revisit power, shields, armor, and weapons, then try again." % str(_hull.get("name", "hull"))
+	_result_overlay.visible = true
+
+func _refresh_hud() -> void:
+	if _allies_label == null or _hostiles_label == null:
+		return
+	var player_alive := 0
+	for ship in _player_ships:
+		if is_instance_valid(ship) and ship.alive:
+			player_alive += 1
+	var enemy_alive := 0
+	for ship in _enemy_ships:
+		if is_instance_valid(ship) and ship.alive:
+			enemy_alive += 1
+	_allies_label.text = "ALLIES %d" % player_alive
+	_hostiles_label.text = "HOSTILES %d" % enemy_alive
+
+	var valid_selected: Array[ShipController] = []
+	for ship in _selected_ships:
+		if is_instance_valid(ship) and ship.alive and ship.team == TEAM_PLAYER:
+			valid_selected.append(ship)
+	_selected_ships = valid_selected
+	if _selected_ships.is_empty():
+		_selection_label.text = "NO SHIPS SELECTED  |  DRAG TO BOX-SELECT OR CTRL+A TO SELECT ALL"
+		_selection_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
+		_update_command_card()
+		return
+	var total_shield := 0.0
+	var total_shield_max := 0.0
+	var total_hull := 0.0
+	var total_hull_max := 0.0
+	for ship in _selected_ships:
+		total_shield += ship.shield_hp
+		total_shield_max += ship.shield_max
+		total_hull += ship.hull_hp
+		total_hull_max += ship.hull_max
+	var count := _selected_ships.size()
+	var label := _player_design.name
+	if count == 1:
+		label = _selected_ships[0].display_name
+	else:
+		label = "%d x %s" % [count, label]
+	_selection_label.text = "SELECTED: %s  |  SHIELD %d/%d  |  HULL %d/%d" % [
+		label,
+		roundi(total_shield), roundi(total_shield_max),
+		roundi(total_hull), roundi(total_hull_max)
+	]
+	_selection_label.add_theme_color_override("font_color", UiKit.COL_TEXT)
+	_update_command_card()
+
+func _update_command_card() -> void:
+	if _command_status_label == null:
+		return
+	var selected := _valid_selected_ships()
+	if selected.is_empty():
+		_command_status_label.text = "NO SELECTION\nRMB: Move  |  Ctrl+RMB: Attack-Move\nShift: Queue  |  Backspace: Cancel Last"
+		return
+	_sync_roe_option()
+	var stance := selected[0].get_roe_stance()
+	var stance_label := selected[0].roe.stance_label()
+	for ship in selected:
+		if ship.get_roe_stance() != stance:
+			stance_label = "Mixed"
+			break
+	var preview := selected[0].get_order_preview()
+	var lines: Array[String] = []
+	lines.append("ROE: %s  |  QUEUED: %d" % [stance_label, preview.size()])
+	if preview.is_empty():
+		lines.append("ORDER: Idle / Auto")
+	else:
+		for index in range(mini(preview.size(), 4)):
+			var entry: Dictionary = preview[index]
+			var marker := ">" if index == 0 else " "
+			var target_text := ""
+			if entry.has("position"):
+				var position: Vector3 = entry["position"]
+				target_text = " (%.0f, %.0f)" % [position.x, position.z]
+			elif entry.has("target_id"):
+				target_text = " [ship]"
+			lines.append("%s %s%s" % [marker, str(entry.get("label", "Order")), target_text])
+		if preview.size() > 4:
+			lines.append("... +%d more" % (preview.size() - 4))
+	var formation = selected[0].formation
+	if formation != null and formation.is_active():
+		lines.append("FORMATION: %s  |  SLOT %d" % [str(formation.group.template_id).capitalize(), formation.slot_index + 1])
+	_command_status_label.text = "\n".join(lines)
+
+func _simulation_step(delta: float) -> void:
+	_simulation_tick += 1
+	_tick_formations(delta)
+	var ships: Array[ShipController] = []
+	for ship in _player_ships:
+		if ship != null and is_instance_valid(ship) and ship.alive:
+			ships.append(ship)
+	for ship in _enemy_ships:
+		if ship != null and is_instance_valid(ship) and ship.alive:
+			ships.append(ship)
+	for ship in ships:
+		if is_instance_valid(ship) and ship.alive:
+			ship.simulation_tick(delta)
+	var live_bolts: Array = []
+	for bolt in _bolts:
+		if bolt != null and is_instance_valid(bolt) and not bolt.is_queued_for_deletion():
+			bolt.simulation_tick(delta)
+			if not bolt.is_queued_for_deletion():
+				live_bolts.append(bolt)
+	_bolts = live_bolts
+
+func advance_simulation(seconds: float) -> void:
+	if _tick_delta <= 0.0:
+		return
+	var tick_count := maxi(roundi(seconds / _tick_delta), 0)
+	for index in range(tick_count):
+		if _finished:
+			break
+		_simulation_step(_tick_delta)
+	_hud_refresh_timer = 0.0
+
+func _tick_formations(delta: float) -> void:
+	var stale: Array = []
+	for group_id in _formation_groups.keys():
+		var group = _formation_groups[group_id]
+		if group == null or not _formation_group_is_active(group):
+			stale.append(group_id)
+			continue
+		group.tick(delta, group.should_hold_for_engagement())
+	for group_id in stale:
+		_formation_groups.erase(group_id)
+
+func _formation_group_is_active(group) -> bool:
+	for member in group.get_members():
+		if member == null or not is_instance_valid(member) or not member.alive:
+			continue
+		if member.formation != null and member.formation.group == group:
+			return true
+		if member.order_queue != null:
+			for order in member.order_queue.orders:
+				if order.get("formation", null) == group:
+					return true
+	return false
+
+func _parse_obstacles() -> void:
+	_obstacles.clear()
+	for raw in _simulation_config.get("obstacles", []):
+		if not (raw is Dictionary):
+			continue
+		var obstacle: Dictionary = raw
+		var coordinates = obstacle.get("position", [])
+		if not (coordinates is Array) or coordinates.size() < 2:
+			continue
+		_obstacles.append({
+			"id": str(obstacle.get("id", "")),
+			"position": Vector3(float(coordinates[0]), 0.0, float(coordinates[1])),
+			"radius": float(obstacle.get("radius", 0.0))
+		})
+
+func _parse_spawn_points(raw) -> Array[Vector3]:
+	var result: Array[Vector3] = []
+	if raw is Array:
+		for item in raw:
+			if item is Array and item.size() >= 2:
+				result.append(Vector3(float(item[0]), 0.0, float(item[1])))
+	return result
+
+func _build_obstacle_visuals() -> void:
+	var rock_material := StandardMaterial3D.new()
+	rock_material.albedo_color = Color("#253a48")
+	rock_material.metallic = 0.25
+	rock_material.roughness = 0.88
+	var rim_material := StandardMaterial3D.new()
+	rim_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	rim_material.albedo_color = Color(1.0, 0.48, 0.24, 0.55)
+	rim_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	for obstacle in _obstacles:
+		var radius := float(obstacle.get("radius", 0.0))
+		var spawn_position: Vector3 = obstacle.get("position", Vector3.ZERO)
+		var sphere := SphereMesh.new()
+		sphere.radius = radius
+		sphere.height = radius * 1.2
+		sphere.radial_segments = 16
+		sphere.rings = 8
+		var rock := MeshInstance3D.new()
+		rock.mesh = sphere
+		rock.material_override = rock_material
+		rock.position = Vector3(spawn_position.x, -0.2, spawn_position.z)
+		rock.scale = Vector3(1.0, 0.45, 1.0)
+		rock.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_world.add_child(rock)
+		var ring_mesh := TorusMesh.new()
+		ring_mesh.inner_radius = radius
+		ring_mesh.outer_radius = radius * 1.06
+		ring_mesh.rings = 24
+		ring_mesh.ring_segments = 6
+		var rim := MeshInstance3D.new()
+		rim.mesh = ring_mesh
+		rim.material_override = rim_material
+		rim.position = Vector3(spawn_position.x, -1.1, spawn_position.z)
+		rim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_world.add_child(rim)
+
+func get_obstacles() -> Array[Dictionary]:
+	return _obstacles
+
+func has_line_of_sight(from_position: Vector3, to_position: Vector3, _ignore_ship = null) -> bool:
+	var start := Vector2(from_position.x, from_position.z)
+	var finish := Vector2(to_position.x, to_position.z)
+	var segment := finish - start
+	var segment_length_sq := segment.length_squared()
+	if segment_length_sq <= 0.000001:
+		return true
+	for obstacle in _obstacles:
+		var obstacle_position: Vector3 = obstacle.get("position", Vector3.ZERO)
+		var center := Vector2(obstacle_position.x, obstacle_position.z)
+		var radius := float(obstacle.get("radius", 0.0))
+		var t := clampf((center - start).dot(segment) / segment_length_sq, 0.0, 1.0)
+		var closest := start + segment * t
+		if closest.distance_to(center) < radius:
+			return false
+	return true
+
+func roll_hit(accuracy: float) -> bool:
+	return _rng.randf() <= accuracy
+
+func roll_unit() -> float:
+	return _rng.randf()
+
+func get_combat_config() -> Dictionary:
+	return _combat_config
+
+func get_selected_ships() -> Array[ShipController]:
+	return _selected_ships
+
+func get_formation_groups() -> Array:
+	return _formation_groups.values()
+
+func spawn_weapon_bolt(
+		start: Vector3,
+		target,
+		damage: float,
+		speed: float,
+		color: Color,
+		hit: bool,
+		damage_type: String = "energy",
+		damage_profile: Dictionary = {},
+		source_ship = null
+	) -> void:
+	var bolt := WeaponBolt.new()
+	_world.add_child(bolt)
+	bolt.setup(start, target, damage, speed, color, hit, damage_type, damage_profile, source_ship)
+	_bolts.append(bolt)
+
+func spawn_impact(spawn_position: Vector3, color: Color, scale_multiplier: float = 1.0) -> void:
+	var sphere := SphereMesh.new()
+	sphere.radius = 0.42 * scale_multiplier
+	sphere.height = 0.84 * scale_multiplier
+	sphere.radial_segments = 8
+	sphere.rings = 4
+	var material := StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.albedo_color = color
+	material.emission_enabled = true
+	material.emission = color
+	material.emission_energy_multiplier = 2.0
+	var flash := MeshInstance3D.new()
+	flash.mesh = sphere
+	flash.material_override = material
+	flash.position = spawn_position
+	flash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_world.add_child(flash)
+	var tween := create_tween().set_parallel(true)
+	tween.tween_property(flash, "scale", Vector3.ONE * 2.1, 0.18)
+	tween.tween_property(material, "albedo_color", Color(color.r, color.g, color.b, 0.0), 0.18)
+	tween.finished.connect(flash.queue_free)
+
+func spawn_explosion(spawn_position: Vector3, color: Color, radius: float) -> void:
+	for index in range(6):
+		var direction := Vector3(randf_range(-1.0, 1.0), randf_range(-0.4, 1.0), randf_range(-1.0, 1.0))
+		if direction.length_squared() < 0.01:
+			direction = Vector3.UP
+		var offset := direction.normalized() * randf_range(0.0, radius * 0.42)
+		var flash_color := color.lerp(Color("#ffd27a"), randf_range(0.15, 0.55))
+		spawn_impact(spawn_position + offset, flash_color, maxf(1.0, radius * randf_range(0.30, 0.48)))
+
+func _spawn_move_marker(point: Vector3, color: Color) -> void:
+	var torus := TorusMesh.new()
+	torus.inner_radius = 1.15
+	torus.outer_radius = 1.50
+	torus.rings = 28
+	torus.ring_segments = 8
+	var material := StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.albedo_color = color
+	material.no_depth_test = true
+	material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var marker := MeshInstance3D.new()
+	marker.mesh = torus
+	marker.material_override = material
+	marker.position = Vector3(point.x, 0.25, point.z)
+	marker.scale = Vector3.ONE * 0.45
+	marker.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_world.add_child(marker)
+	var tween := create_tween().set_parallel(true)
+	tween.tween_property(marker, "scale", Vector3.ONE * 1.5, 0.45)
+	tween.tween_property(material, "albedo_color", Color(color.r, color.g, color.b, 0.0), 0.45)
+	tween.finished.connect(marker.queue_free)
+
+func _add_world_box(box_size: Vector3, spawn_position: Vector3, material: Material) -> MeshInstance3D:
+	var mesh := BoxMesh.new()
+	mesh.size = box_size
+	var instance := MeshInstance3D.new()
+	instance.mesh = mesh
+	instance.material_override = material
+	instance.position = spawn_position
+	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_world.add_child(instance)
+	return instance
+
+func _make_wrapped_label(text: String, font_size: int, color: Color) -> Label:
+	var label := _make_label(text, font_size, color)
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	return label
+
+func _make_label(text: String, font_size: int, color: Color) -> Label:
+	var label := Label.new()
+	label.text = text
+	label.add_theme_font_size_override("font_size", font_size)
+	label.add_theme_color_override("font_color", color)
+	return label

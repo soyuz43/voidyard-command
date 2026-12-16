@@ -1,0 +1,268 @@
+{
+  "simulation": {
+    "tick_rate": 60,
+    "max_ticks_per_frame": 4,
+    "rng_seed": 1337,
+    "arena_half_x": 70.0,
+    "arena_half_z": 55.0,
+    "arena_grid_step": 10.0,
+    "arrival_radius": 1.4,
+    "obstacles": [
+      { "id": "derelict_alpha", "position": [-33.0, -8.0], "radius": 4.5 },
+      { "id": "derelict_beta", "position": [31.0, 12.0], "radius": 4.0 }
+    ],
+    "scenario": {
+      "player_spawns": [[-14.0, 28.0], [14.0, 28.0]],
+      "enemy_spawns": [[-14.0, -28.0], [14.0, -28.0]],
+      "player_yaw_deg": 0.0,
+      "enemy_yaw_deg": 180.0
+    }
+  },
+  "engagement": {
+    "standoff_fraction": 0.82,
+    "minimum_range_fraction": 0.42,
+    "orbit_speed_fraction": 0.42,
+    "approach_speed_fraction": 1.0,
+    "retreat_speed_fraction": 0.75,
+    "chase_speed_fraction": 0.85,
+    "guard_return_speed_fraction": 0.8,
+    "target_scan_los_penalty": 120.0,
+    "min_retreat_distance": 3.0
+  },
+  "mount_classes": {
+    "fixed_forward": {
+      "label": "Fixed Forward",
+      "yaw_limit_deg": 6.0,
+      "pitch_limit_deg": 3.0,
+      "traversal_deg_per_sec": 48.0,
+      "tracking_tolerance_deg": 2.0,
+      "acquire_time": 0.12,
+      "acquiring_timeout": 1.0,
+      "rest_yaw_deg": 0.0
+    },
+    "turret": {
+      "label": "Turreted",
+      "yaw_limit_deg": 170.0,
+      "pitch_limit_deg": 35.0,
+      "traversal_deg_per_sec": 105.0,
+      "tracking_tolerance_deg": 3.0,
+      "acquire_time": 0.18,
+      "acquiring_timeout": 1.2,
+      "rest_yaw_deg": 0.0
+    }
+  },
+  "fire_control": {
+    "cooldown_state_time": 0.16
+  },
+  "damage_types": {
+    "energy": {
+      "shield_penetration": 0.05,
+      "armor_penetration": 6.0,
+      "shield_damage_multiplier": 1.0,
+      "armor_damage_multiplier": 1.0
+    },
+    "kinetic": {
+      "shield_penetration": 0.18,
+      "armor_penetration": 18.0,
+      "shield_damage_multiplier": 1.0,
+      "armor_damage_multiplier": 1.0
+    },
+    "explosive": {
+      "shield_penetration": 0.1,
+      "armor_penetration": 10.0,
+      "shield_damage_multiplier": 0.9,
+      "armor_damage_multiplier": 1.0
+    }
+  },
+  "defense": {
+    "arcs": [
+      {
+        "id": "fore",
+        "label": "Fore",
+        "center_deg": 0.0,
+        "width_deg": 90.0,
+        "shield_share": 0.32,
+        "armor_multiplier": 1.0
+      },
+      {
+        "id": "starboard",
+        "label": "Starboard",
+        "center_deg": 90.0,
+        "width_deg": 90.0,
+        "shield_share": 0.24,
+        "armor_multiplier": 0.85
+      },
+      {
+        "id": "aft",
+        "label": "Aft",
+        "center_deg": 180.0,
+        "width_deg": 90.0,
+        "shield_share": 0.2,
+        "armor_multiplier": 0.65
+      },
+      {
+        "id": "port",
+        "label": "Port",
+        "center_deg": -90.0,
+        "width_deg": 90.0,
+        "shield_share": 0.24,
+        "armor_multiplier": 0.85
+      }
+    ],
+    "armor_half_value": 60.0,
+    "armor_mitigation_cap": 0.75,
+    "shield_regen_delay": 4.5,
+    "shield_flash_duration": 0.12,
+    "deflection": {
+      "min_armor_to_damage_ratio": 0.45,
+      "damage_multiplier": 0.85
+    }
+  },
+  "steering": {
+    "max_acceleration": 180.0,
+    "stop_deceleration": 260.0,
+    "arrival_radius": 1.4,
+    "slowdown_radius": 8.0,
+    "arrival_speed_floor": 0.12,
+    "neighbor_radius": 18.0,
+    "separation_padding": 4.8,
+    "radius_weight": 0.12,
+    "separation_weight": 1.25,
+    "cohesion_weight": 0.22,
+    "alignment_weight": 0.35,
+    "avoidance_weight": 1.6,
+    "obstacle_lookahead": 12.0,
+    "obstacle_margin": 2.2,
+    "ship_collision_radius_factor": 0.35
+  },
+  "formations": {
+    "default_template": "line",
+    "footprint_clearance": 2.0,
+    "templates": {
+      "line": {
+        "label": "Line",
+        "columns": 2,
+        "spacing": 8.5,
+        "row_spacing": 8.5,
+        "cohesion": 0.75,
+        "speed_factor": 0.92
+      },
+      "wedge": {
+        "label": "Wedge",
+        "columns": 2,
+        "spacing": 9.0,
+        "row_spacing": 7.0,
+        "cohesion": 0.65,
+        "speed_factor": 0.86
+      },
+      "diamond": {
+        "label": "Diamond",
+        "columns": 3,
+        "spacing": 9.0,
+        "row_spacing": 8.0,
+        "cohesion": 0.7,
+        "speed_factor": 0.88
+      }
+    }
+  },
+  "roe": {
+    "default_stance": "aggressive",
+    "order": ["aggressive", "defensive", "stand_ground", "hold_fire", "return_fire"],
+    "states": {
+      "aggressive": {
+        "label": "Aggressive",
+        "acquire_range_multiplier": 1.25,
+        "can_fire": true,
+        "retaliate_only": false,
+        "scan_idle": true,
+        "scan_guard": true,
+        "scan_attack_move": true,
+        "scan_move": true,
+        "pursue_idle": true,
+        "pursue_guard": true,
+        "pursue_attack_move": true,
+        "pursue_move": false,
+        "guard_pursuit_radius": 38.0,
+        "idle_leash_radius": 0.0,
+        "attack_move_pursuit_radius": 0.0
+      },
+      "defensive": {
+        "label": "Defensive",
+        "acquire_range_multiplier": 1.0,
+        "can_fire": true,
+        "retaliate_only": false,
+        "scan_idle": true,
+        "scan_guard": true,
+        "scan_attack_move": true,
+        "scan_move": true,
+        "pursue_idle": true,
+        "pursue_guard": true,
+        "pursue_attack_move": false,
+        "pursue_move": false,
+        "guard_pursuit_radius": 18.0,
+        "idle_leash_radius": 18.0,
+        "attack_move_pursuit_radius": 0.0
+      },
+      "stand_ground": {
+        "label": "Stand Ground",
+        "acquire_range_multiplier": 1.0,
+        "can_fire": true,
+        "retaliate_only": false,
+        "scan_idle": true,
+        "scan_guard": true,
+        "scan_attack_move": true,
+        "scan_move": true,
+        "pursue_idle": false,
+        "pursue_guard": false,
+        "pursue_attack_move": false,
+        "pursue_move": false,
+        "guard_pursuit_radius": 0.0,
+        "idle_leash_radius": 0.0,
+        "attack_move_pursuit_radius": 0.0
+      },
+      "hold_fire": {
+        "label": "Hold Fire",
+        "acquire_range_multiplier": 0.0,
+        "can_fire": false,
+        "retaliate_only": false,
+        "scan_idle": false,
+        "scan_guard": false,
+        "scan_attack_move": false,
+        "scan_move": false,
+        "pursue_idle": false,
+        "pursue_guard": false,
+        "pursue_attack_move": false,
+        "pursue_move": false,
+        "guard_pursuit_radius": 0.0,
+        "idle_leash_radius": 0.0,
+        "attack_move_pursuit_radius": 0.0
+      },
+      "return_fire": {
+        "label": "Return Fire",
+        "acquire_range_multiplier": 1.0,
+        "can_fire": true,
+        "retaliate_only": true,
+        "scan_idle": true,
+        "scan_guard": true,
+        "scan_attack_move": true,
+        "scan_move": true,
+        "pursue_idle": true,
+        "pursue_guard": true,
+        "pursue_attack_move": false,
+        "pursue_move": false,
+        "guard_pursuit_radius": 14.0,
+        "idle_leash_radius": 14.0,
+        "attack_move_pursuit_radius": 0.0
+      }
+    }
+  },
+  "debug": {
+    "arc_preview_radius": 12.0,
+    "arc_segments": 10,
+    "shield_radius_factor": 1.28,
+    "armor_tick_scale": 0.24,
+    "order_marker_radius": 0.8,
+    "formation_slot_radius": 0.75,
+    "steering_vector_scale": 2.4
+  }
+}

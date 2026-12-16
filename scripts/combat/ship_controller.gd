@@ -1,0 +1,966 @@
+class_name ShipController
+extends Node3D
+
+signal destroyed(ship)
+
+const DefenseComponentScript = preload("res://scripts/combat/components/defense_component.gd")
+const OrderQueueComponentScript = preload("res://scripts/combat/components/order_queue_component.gd")
+const ROEComponentScript = preload("res://scripts/combat/components/roe_component.gd")
+const SteeringComponentScript = preload("res://scripts/combat/components/steering_component.gd")
+const FormationComponentScript = preload("res://scripts/combat/components/formation_component.gd")
+const MountComponentScript = preload("res://scripts/combat/components/mount_component.gd")
+
+const TEAM_PLAYER := 0
+const TEAM_ENEMY := 1
+const STATUS_BAR_WIDTH := 2.7
+const STATUS_BAR_HEIGHT := 0.13
+
+var team: int = TEAM_PLAYER
+var design: ShipDesign
+var stats: Dictionary = {}
+var hull: Dictionary = {}
+var combat_config: Dictionary = {}
+var battle = null
+var display_name: String = ""
+var alive: bool = true
+
+var hull_hp: float = 0.0
+var hull_max: float = 0.0
+var shield_hp: float = 0.0
+var shield_max: float = 0.0
+var shield_regen: float = 0.0
+var shield_regen_delay: float = 0.0
+var hull_repair: float = 0.0
+var armor: float = 0.0
+var armor_mitigation: float = 0.0
+var max_speed: float = 0.0
+var turn_rate: float = 0.0
+var sensor_range: float = 110.0
+var visual_radius: float = 3.0
+var selected: bool = false
+var velocity: Vector3 = Vector3.ZERO
+
+var defense: DefenseComponentScript
+var order_queue: OrderQueueComponentScript
+var roe: ROEComponentScript
+var steering: SteeringComponentScript
+var formation: FormationComponentScript
+var mount_components: Array[MountComponentScript] = []
+var last_damage_result: Dictionary = {}
+
+var _simulation_tick: int = 0
+var _orbiting_direction: float = 1.0
+var _guard_position: Vector3 = Vector3.ZERO
+var _arena_half_x: float = 0.0
+var _arena_half_z: float = 0.0
+var _arrival_radius: float = 0.0
+var _engagement: Dictionary = {}
+var _engaged_this_tick: bool = false
+var _mount_pivots: Dictionary = {}
+var _mount_local_origins: Dictionary = {}
+var _mount_muzzle_offsets: Dictionary = {}
+var _selection_ring: MeshInstance3D
+var _shield_bubble: MeshInstance3D
+var _shield_flash_time: float = 0.0
+var _status_anchor: Node3D
+var _shield_fill: MeshInstance3D
+var _hull_fill: MeshInstance3D
+var _shield_fill_material: StandardMaterial3D
+var _hull_fill_material: StandardMaterial3D
+var _bar_vertical_offset: float = 3.4
+
+func setup(p_team: int, p_design: ShipDesign, p_stats: Dictionary, p_hull: Dictionary, p_battle, p_display_name: String = "", p_combat_config: Dictionary = {}) -> void:
+	team = p_team
+	design = p_design
+	stats = p_stats
+	hull = p_hull
+	battle = p_battle
+	combat_config = ShipCalculator.get_combat_data(p_combat_config)
+	display_name = p_display_name
+	if display_name.is_empty():
+		display_name = design.name
+	hull_max = float(stats.get("hull_hp", 1.0))
+	hull_hp = hull_max
+	shield_max = float(stats.get("shield_capacity", 0.0))
+	shield_hp = shield_max
+	shield_regen = float(stats.get("shield_regen", 0.0))
+	hull_repair = float(stats.get("hull_repair", 0.0))
+	armor = float(stats.get("armor", 0.0))
+	armor_mitigation = float(stats.get("armor_mitigation", 0.0))
+	max_speed = float(stats.get("max_speed", 0.0))
+	turn_rate = float(stats.get("turn_rate", 0.0))
+	sensor_range = maxf(float(stats.get("sensor_range", 0.0)), 0.0)
+	if battle != null and battle.has_method("roll_unit"):
+		_orbiting_direction = 1.0 if float(battle.roll_unit()) > 0.5 else -1.0
+	else:
+		_orbiting_direction = 1.0 if randf() > 0.5 else -1.0
+
+	var simulation: Dictionary = combat_config.get("simulation", {})
+	_arena_half_x = float(simulation.get("arena_half_x", 0.0))
+	_arena_half_z = float(simulation.get("arena_half_z", 0.0))
+	_arrival_radius = maxf(
+		float(simulation.get("arrival_radius", 0.0)),
+		float(combat_config.get("steering", {}).get("arrival_radius", 0.0))
+	)
+	_engagement = combat_config.get("engagement", {})
+
+	defense = DefenseComponentScript.new()
+	defense.setup(stats, combat_config)
+	order_queue = OrderQueueComponentScript.new()
+	roe = ROEComponentScript.new()
+	roe.setup(combat_config.get("roe", {}))
+	steering = SteeringComponentScript.new()
+	steering.setup(combat_config.get("steering", {}))
+	formation = FormationComponentScript.new()
+	_guard_position = Vector3(global_position.x, 0.0, global_position.z)
+	roe.set_guard_anchor(_guard_position)
+	_refresh_defense_mirror()
+	for weapon in stats.get("weapons", []):
+		var mount := MountComponentScript.new()
+		mount.setup(weapon, combat_config.get("fire_control", {}))
+		mount_components.append(mount)
+	_build_visuals()
+	_build_status_bar()
+	_update_status_bar()
+
+func issue_move(point: Vector3, append: bool = false) -> Dictionary:
+	if not alive:
+		return {}
+	var order := order_queue.issue(OrderQueueComponentScript.TYPE_MOVE, {"position": _clamp_destination(point)}, append, _simulation_tick)
+	if not order.is_empty() and not append:
+		_on_order_preempted(false)
+	return order
+
+func issue_attack(target_ship, append: bool = false) -> Dictionary:
+	if not alive or not is_instance_valid(target_ship) or not target_ship.alive or target_ship.team == team:
+		return {}
+	var order := order_queue.issue(OrderQueueComponentScript.TYPE_ATTACK, {"target": target_ship}, append, _simulation_tick)
+	if not order.is_empty() and not append:
+		_on_order_preempted(false)
+	return order
+
+func issue_attack_move(point: Vector3, append: bool = false) -> Dictionary:
+	if not alive:
+		return {}
+	var order := order_queue.issue(OrderQueueComponentScript.TYPE_ATTACK_MOVE, {"position": _clamp_destination(point)}, append, _simulation_tick)
+	if not order.is_empty() and not append:
+		_on_order_preempted(false)
+	return order
+
+func issue_guard(point: Vector3 = global_position, append: bool = false) -> Dictionary:
+	if not alive:
+		return {}
+	var order := order_queue.issue(OrderQueueComponentScript.TYPE_GUARD, {"position": _clamp_point(point)}, append, _simulation_tick)
+	if not order.is_empty() and not append:
+		_on_order_preempted(false)
+	return order
+
+func issue_hold_position(append: bool = false) -> Dictionary:
+	if not alive:
+		return {}
+	var point := Vector3(global_position.x, 0.0, global_position.z)
+	var order := order_queue.issue(OrderQueueComponentScript.TYPE_HOLD_POSITION, {"position": point}, append, _simulation_tick)
+	if not order.is_empty() and not append:
+		_on_order_preempted(false)
+	return order
+
+func issue_stop() -> void:
+	if not alive:
+		return
+	order_queue.issue(OrderQueueComponentScript.TYPE_STOP, {}, false, _simulation_tick)
+	_on_order_preempted(true)
+
+func issue_formation_order(order_type: String, point: Vector3, group, slot_index: int, append: bool = false) -> Dictionary:
+	if not alive or group == null:
+		return {}
+	var params := {
+		"position": _clamp_point(point),
+		"formation": group,
+		"formation_id": int(group.group_id),
+		"slot_index": slot_index
+	}
+	var order := order_queue.issue(order_type, params, append, _simulation_tick)
+	if not order.is_empty() and not append:
+		_on_order_preempted(false)
+	return order
+
+func cancel_last_order() -> void:
+	if not alive:
+		return
+	if order_queue.is_empty():
+		return
+	var cancelled_active := order_queue.size() == 1
+	order_queue.cancel_last()
+	if cancelled_active:
+		_on_order_preempted(true)
+
+func set_roe_stance(stance: String) -> bool:
+	if not alive:
+		return false
+	return roe.set_stance(stance, "command")
+
+func get_roe_stance() -> String:
+	return roe.stance if roe != null else ""
+
+func get_current_order() -> Dictionary:
+	return order_queue.current() if order_queue != null else {}
+
+func get_order_preview() -> Array[Dictionary]:
+	return order_queue.preview() if order_queue != null else []
+
+func get_waypoints() -> Array[Dictionary]:
+	return order_queue.waypoints() if order_queue != null else []
+
+func set_selected(value: bool) -> void:
+	selected = value
+	if _selection_ring != null:
+		_selection_ring.visible = value and alive
+
+func apply_damage(amount: float, hit_position: Vector3 = Vector3.ZERO, impact_direction: Vector3 = Vector3.ZERO, damage_type: String = "energy", damage_profile: Dictionary = {}, attacker = null) -> Dictionary:
+	if not alive or amount <= 0.0:
+		return {}
+	var profile := damage_profile if not damage_profile.is_empty() else _damage_profile_for_type(damage_type)
+	var result := defense.resolve_hit(amount, impact_direction, global_transform.basis, profile)
+	var hull_damage := float(result.get("hull_damage", 0.0))
+	hull_hp = maxf(0.0, hull_hp - hull_damage)
+	last_damage_result = result
+	if attacker != null and is_instance_valid(attacker) and attacker != self and attacker.team != team:
+		roe.on_damaged(attacker)
+	_refresh_defense_mirror()
+
+	var effect_position := hit_position
+	if effect_position == Vector3.ZERO:
+		effect_position = global_position + Vector3.UP * 0.8
+	if float(result.get("shield_absorbed", 0.0)) > 0.0:
+		_shield_flash_time = defense.flash_timer
+		if _shield_bubble != null:
+			_shield_bubble.visible = true
+		if battle != null and battle.has_method("spawn_impact"):
+			battle.spawn_impact(effect_position, _team_color().lightened(0.28), 0.8)
+	if hull_damage > 0.0 and battle != null and battle.has_method("spawn_impact"):
+		battle.spawn_impact(effect_position, Color("#ffb45c"), 1.0)
+	_update_status_bar()
+	if hull_hp <= 0.0:
+		_die()
+	return result
+
+func simulation_tick(delta: float) -> void:
+	if not alive:
+		return
+	_simulation_tick += 1
+	_engaged_this_tick = false
+	defense.tick(delta)
+	if hull_repair > 0.0 and hull_hp > 0.0 and hull_hp < hull_max:
+		hull_hp = minf(hull_max, hull_hp + hull_repair * delta)
+	_refresh_defense_mirror()
+	_update_shield_flash(delta)
+	_update_status_anchor()
+	_update_status_bar()
+
+	var order := order_queue.current()
+	_sync_formation(order)
+	if order.is_empty():
+		_simulation_idle(delta)
+		return
+	var order_type := str(order.get("type", ""))
+	match order_type:
+		OrderQueueComponentScript.TYPE_MOVE:
+			_simulation_move(delta, order, false)
+		OrderQueueComponentScript.TYPE_ATTACK_MOVE:
+			_simulation_move(delta, order, true)
+		OrderQueueComponentScript.TYPE_ATTACK:
+			_simulation_attack(delta, order)
+		OrderQueueComponentScript.TYPE_GUARD:
+			_simulation_guard(delta, order, false)
+		OrderQueueComponentScript.TYPE_HOLD_POSITION:
+			_simulation_guard(delta, order, true)
+		_:
+			_simulation_idle(delta)
+
+func _simulation_idle(delta: float) -> void:
+	var target := _acquire_target("idle", _acquisition_range("idle"), _max_weapon_range())
+	var desired_velocity := Vector3.ZERO
+	var face_direction := Vector3.ZERO
+	if target != null:
+		var to_target := _flat(target.global_position - global_position)
+		var distance := to_target.length()
+		if distance > 0.001:
+			face_direction = to_target / distance
+		if _can_pursue_from_anchor("idle", roe.pursuit_radius("idle")):
+			desired_velocity = _engagement_velocity(target, distance, float(_engagement.get("chase_speed_fraction", 0.0)), face_direction)
+		_mark_engaged()
+	_apply_motion_and_facing(delta, desired_velocity, face_direction)
+	_update_weapons(delta, target)
+
+func _simulation_move(delta: float, order: Dictionary, attack_move: bool) -> void:
+	var context := "attack_move" if attack_move else "move"
+	var goal := _order_goal(order)
+	var target := _acquire_target(context, _acquisition_range(context), _max_weapon_range())
+	var desired_velocity := Vector3.ZERO
+	var face_direction := Vector3.ZERO
+	var max_weapon_range := _max_weapon_range()
+	var stop_for_engagement := false
+
+	if target != null:
+		var to_target := _flat(target.global_position - global_position)
+		var distance := to_target.length()
+		var target_visible := _has_line_of_sight(target.global_position)
+		if distance > 0.001:
+			face_direction = to_target / distance
+		if attack_move:
+			if distance <= max_weapon_range and target_visible:
+				stop_for_engagement = true
+				_mark_engaged()
+			elif roe.can_pursue(context) and _can_pursue_from_anchor(context, roe.pursuit_radius(context)) and (target_visible or distance > max_weapon_range):
+				desired_velocity = _seek_target_velocity(target, distance, float(_engagement.get("approach_speed_fraction", 0.0)))
+				_mark_engaged()
+		elif distance <= max_weapon_range and target_visible:
+			_mark_engaged()
+
+	if not stop_for_engagement:
+		if attack_move and target != null and roe.can_pursue(context) and desired_velocity.length_squared() > 0.0001:
+			face_direction = desired_velocity.normalized()
+		else:
+			desired_velocity = steering.arrive(global_position, goal, max_speed)
+			if desired_velocity.length_squared() > 0.0001:
+				face_direction = desired_velocity.normalized()
+
+	if _is_order_arrived(order, goal):
+		_complete_current_order()
+		_apply_motion_and_facing(delta, Vector3.ZERO, Vector3.ZERO)
+		_update_weapons(delta, null)
+		return
+	_apply_motion_and_facing(delta, desired_velocity, face_direction)
+	_update_weapons(delta, target)
+
+func _simulation_attack(delta: float, order: Dictionary) -> void:
+	var target := _valid_enemy(order.get("target", null))
+	if target == null:
+		_complete_current_order()
+		_apply_motion_and_facing(delta, Vector3.ZERO, Vector3.ZERO)
+		_update_weapons(delta, null)
+		return
+	var to_target := _flat(target.global_position - global_position)
+	var distance := to_target.length()
+	var direction := to_target / maxf(distance, 0.001) if distance > 0.0001 else Vector3.FORWARD
+	var desired_velocity := Vector3.ZERO
+	var max_weapon_range := _max_weapon_range()
+	if max_weapon_range <= 0.0:
+		var stop_distance := float(_engagement.get("min_retreat_distance", 0.0))
+		if distance > stop_distance:
+			desired_velocity = direction * max_speed * float(_engagement.get("approach_speed_fraction", 0.0))
+	else:
+		desired_velocity = _engagement_velocity(target, distance, float(_engagement.get("approach_speed_fraction", 0.0)), direction)
+	_mark_engaged()
+	_apply_motion_and_facing(delta, desired_velocity, direction)
+	_update_weapons(delta, target)
+
+func _simulation_guard(delta: float, order: Dictionary, hold_position: bool) -> void:
+	_guard_position = _clamp_point(order.get("position", global_position))
+	roe.set_guard_anchor(_guard_position)
+	var target := _acquire_target("guard", _acquisition_range("guard"), _max_weapon_range())
+	var desired_velocity := Vector3.ZERO
+	var face_direction := Vector3.ZERO
+	var max_weapon_range := _max_weapon_range()
+	if target != null:
+		var to_target := _flat(target.global_position - global_position)
+		var distance := to_target.length()
+		if distance > 0.001:
+			face_direction = to_target / distance
+		if not hold_position and roe.can_pursue("guard") and _can_pursue_from_anchor("guard", roe.pursuit_radius("guard")):
+			desired_velocity = _engagement_velocity(target, distance, float(_engagement.get("chase_speed_fraction", 0.0)), face_direction)
+		if distance <= max_weapon_range or desired_velocity.length_squared() > 0.0001:
+			_mark_engaged()
+	elif not hold_position:
+		var to_anchor := _flat(_guard_position - global_position)
+		if to_anchor.length() > _arrival_radius:
+			desired_velocity = steering.arrive(global_position, _guard_position, max_speed * float(_engagement.get("guard_return_speed_fraction", 0.0)))
+			if desired_velocity.length_squared() > 0.0001:
+				face_direction = desired_velocity.normalized()
+	_apply_motion_and_facing(delta, desired_velocity, face_direction)
+	_update_weapons(delta, target)
+
+func _engagement_velocity(target: ShipController, distance: float, approach_fraction: float, direction: Vector3) -> Vector3:
+	var max_weapon_range := _max_weapon_range()
+	if max_weapon_range <= 0.0:
+		return direction * max_speed * approach_fraction
+	var desired_max := max_weapon_range * float(_engagement.get("standoff_fraction", 0.0))
+	var desired_min := max_weapon_range * float(_engagement.get("minimum_range_fraction", 0.0))
+	var min_retreat := float(_engagement.get("min_retreat_distance", 0.0))
+	if distance > desired_max:
+		return direction * max_speed * approach_fraction
+	if distance < desired_min and distance > min_retreat:
+		return -direction * max_speed * float(_engagement.get("retreat_speed_fraction", 0.0))
+	var tangent := Vector3(-direction.z, 0.0, direction.x) * _orbiting_direction
+	return tangent * max_speed * float(_engagement.get("orbit_speed_fraction", 0.0))
+
+func _seek_target_velocity(target: ShipController, distance: float, speed_fraction: float) -> Vector3:
+	if distance <= 0.0001:
+		return Vector3.ZERO
+	var direction := _flat(target.global_position - global_position) / distance
+	return direction * max_speed * speed_fraction
+
+func _acquire_target(context: String, acquire_range: float, max_weapon_range: float) -> ShipController:
+	if roe == null or acquire_range <= 0.0 or not roe.can_auto_acquire(context):
+		return null
+	if roe.is_retaliate_only():
+		var retaliator := _valid_enemy(roe.get_retaliation_target())
+		if retaliator == null:
+			roe.clear_retaliation()
+		return retaliator
+	var candidate := _find_threat(acquire_range)
+	if context == "move" and candidate != null and max_weapon_range > 0.0 and _flat_distance_to(candidate.global_position) > max_weapon_range:
+		return null
+	return candidate
+
+func _acquisition_range(context: String) -> float:
+	if roe == null:
+		return 0.0
+	return sensor_range * roe.acquire_range_multiplier(context)
+
+func _find_threat(max_range: float) -> ShipController:
+	if max_range <= 0.0:
+		return null
+	var best: ShipController = null
+	var best_score := INF
+	var los_penalty := float(_engagement.get("target_scan_los_penalty", 0.0))
+	for node in get_tree().get_nodes_in_group("combat_ships"):
+		var other := node as ShipController
+		if other == null or other == self or not other.alive or other.team == team:
+			continue
+		var distance := _flat_distance_to(other.global_position)
+		if distance > max_range:
+			continue
+		var score := distance
+		if not _has_line_of_sight(other.global_position):
+			score += los_penalty
+		if score < best_score:
+			best_score = score
+			best = other
+	return best
+
+func _can_pursue_from_anchor(context: String, leash_radius: float) -> bool:
+	if not roe.can_pursue(context):
+		return false
+	if leash_radius <= 0.0:
+		return true
+	var anchor := _guard_position if context != "attack_move" else _order_goal(order_queue.current())
+	return _flat_distance_between(global_position, anchor) < leash_radius
+
+func _apply_motion_and_facing(delta: float, desired_velocity: Vector3, face_direction: Vector3) -> void:
+	if max_speed <= 0.0:
+		velocity = Vector3.ZERO
+		return
+	var neighbors := _collect_neighbors()
+	var obstacles := _get_obstacles()
+	var formation_active := formation.is_active()
+	var formation_anchor := Vector3.ZERO
+	var formation_velocity := Vector3.ZERO
+	var formation_cohesion := 1.0
+	if formation_active:
+		formation_anchor = formation.group.anchor
+		formation_velocity = formation.group.anchor_velocity
+		formation_cohesion = maxf(float(formation.group.template.get("cohesion", 1.0)), 0.0)
+	var result := steering.compute_velocity(
+		delta,
+		global_position,
+		velocity,
+		desired_velocity,
+		max_speed,
+		visual_radius,
+		neighbors,
+		obstacles,
+		formation_anchor,
+		formation_active,
+		formation_velocity,
+		formation_cohesion
+	)
+	velocity = result.get("velocity", Vector3.ZERO)
+	var next_position := global_position + velocity * delta
+	next_position.y = 0.0
+	next_position += result.get("overlap_push", Vector3.ZERO)
+	next_position = steering.resolve_obstacle_overlap(next_position, visual_radius, obstacles)
+	global_position = _clamp_point(next_position)
+	if face_direction.length_squared() > 0.0001:
+		_turn_towards(face_direction, delta)
+	elif velocity.length_squared() > 0.04:
+		_turn_towards(velocity.normalized(), delta)
+	if not _engaged_this_tick:
+		roe.mark_engaging(false)
+
+func _update_weapons(delta: float, target: ShipController) -> void:
+	var weapons: Array = stats.get("weapons", [])
+	var can_fire := roe != null and roe.can_fire()
+	var fire_target: ShipController = target if can_fire else null
+	var line_of_sight := fire_target != null and _has_line_of_sight(fire_target.global_position)
+	for index in range(mount_components.size()):
+		var mount := mount_components[index]
+		var spec: Dictionary = weapons[index] if index < weapons.size() else {}
+		var local_direction := Vector3.ZERO
+		var distance := 0.0
+		var los_clear := false
+		if fire_target != null:
+			var target_world := fire_target.global_position + Vector3.UP * 0.8
+			var visual_index := int(spec.get("visual_index", index))
+			var origin_local: Vector3 = _mount_local_origins.get(visual_index, Vector3.ZERO)
+			var target_local := to_local(target_world)
+			local_direction = target_local - origin_local
+			distance = _flat_distance_to(fire_target.global_position)
+			los_clear = line_of_sight
+		var mount_result := mount.tick(delta, fire_target, local_direction, distance, los_clear, can_fire)
+		_update_mount_visual(index, mount)
+		if bool(mount_result.get("fire", false)) and fire_target != null:
+			var accuracy := float(spec.get("accuracy", 0.0))
+			var did_hit := _roll_hit(accuracy)
+			var muzzle := _get_mount_muzzle_world(index)
+			var bolt_color := Color.from_string(str(spec.get("color", "")), _team_color())
+			var damage_type := str(spec.get("damage_type", "energy"))
+			var damage_profile := _damage_profile_from_spec(spec)
+			if battle != null and battle.has_method("spawn_weapon_bolt"):
+				battle.spawn_weapon_bolt(
+					muzzle,
+					fire_target,
+					float(spec.get("damage", 0.0)),
+					float(spec.get("projectile_speed", 0.0)),
+					bolt_color,
+					did_hit,
+					damage_type,
+					damage_profile,
+					self
+				)
+
+func _sync_formation(order: Dictionary) -> void:
+	var group = order.get("formation", null)
+	if group == null:
+		if formation.is_active():
+			formation.clear()
+		return
+	var slot_index := int(order.get("slot_index", -1))
+	if formation.group != group or formation.slot_index != slot_index:
+		formation.attach(group, slot_index)
+
+func _order_goal(order: Dictionary) -> Vector3:
+	if formation.is_active() and order.has("formation"):
+		return _clamp_destination(formation.get_slot_target())
+	return _clamp_destination(order.get("position", global_position))
+
+func _is_order_arrived(order: Dictionary, goal: Vector3) -> bool:
+	if formation.is_active() and order.has("formation") and not formation.group.arrived:
+		return false
+	return _flat_distance_between(global_position, goal) <= _arrival_radius
+
+func _complete_current_order() -> void:
+	var completed := order_queue.current()
+	var completed_type := str(completed.get("type", ""))
+	if completed_type == OrderQueueComponentScript.TYPE_MOVE or completed_type == OrderQueueComponentScript.TYPE_ATTACK_MOVE:
+		_guard_position = Vector3(global_position.x, 0.0, global_position.z)
+		roe.set_guard_anchor(_guard_position)
+	order_queue.complete_current(_simulation_tick)
+	_on_order_preempted(false)
+
+func _on_order_preempted(hard_stop: bool) -> void:
+	for mount in mount_components:
+		mount.reset_tracking("order_changed")
+	if hard_stop:
+		velocity = Vector3.ZERO
+		_guard_position = Vector3(global_position.x, 0.0, global_position.z)
+		roe.set_guard_anchor(_guard_position)
+		formation.clear()
+
+func _mark_engaged() -> void:
+	_engaged_this_tick = true
+	roe.mark_engaging(true)
+
+func is_engaged_this_tick() -> bool:
+	return _engaged_this_tick
+
+func _collect_neighbors() -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	var neighbor_radius := float(combat_config.get("steering", {}).get("neighbor_radius", 0.0))
+	for node in get_tree().get_nodes_in_group("combat_ships"):
+		var other := node as ShipController
+		if other == null or other == self or not other.alive:
+			continue
+		if _flat_distance_to(other.global_position) > neighbor_radius:
+			continue
+		result.append({
+			"position": other.global_position,
+			"radius": other.visual_radius,
+			"velocity": other.velocity,
+			"ally": other.team == team,
+			"tie_angle": float(other.get_instance_id() % 360) * PI / 180.0
+		})
+	return result
+
+func _get_obstacles() -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	if battle == null or not battle.has_method("get_obstacles"):
+		return result
+	var raw = battle.get_obstacles()
+	if raw is Array:
+		for item in raw:
+			if item is Dictionary:
+				result.append(item)
+	return result
+
+func _has_line_of_sight(target_position: Vector3) -> bool:
+	if battle != null and battle.has_method("has_line_of_sight"):
+		return bool(battle.has_line_of_sight(global_position, target_position, self))
+	return true
+
+func _roll_hit(accuracy: float) -> bool:
+	if battle != null and battle.has_method("roll_hit"):
+		return bool(battle.roll_hit(accuracy))
+	return randf() <= accuracy
+
+func _damage_profile_for_type(damage_type: String) -> Dictionary:
+	var damage_types: Dictionary = combat_config.get("damage_types", {})
+	var profile: Dictionary = damage_types.get(damage_type, {})
+	return profile.duplicate()
+
+func _damage_profile_from_spec(spec: Dictionary) -> Dictionary:
+	return {
+		"shield_penetration": float(spec.get("shield_penetration", 0.0)),
+		"armor_penetration": float(spec.get("armor_penetration", 0.0)),
+		"shield_damage_multiplier": float(spec.get("shield_damage_multiplier", 1.0)),
+		"armor_damage_multiplier": float(spec.get("armor_damage_multiplier", 1.0))
+	}
+
+func _refresh_defense_mirror() -> void:
+	if defense == null:
+		return
+	shield_hp = defense.get_total_shield()
+	shield_max = defense.get_total_capacity()
+	shield_regen = defense.get_total_regen()
+	shield_regen_delay = defense.get_max_regen_delay()
+	armor_mitigation = defense.armor_mitigation_scalar
+
+func _update_shield_flash(delta: float) -> void:
+	if _shield_flash_time > 0.0:
+		_shield_flash_time = maxf(0.0, _shield_flash_time - delta)
+	if _shield_bubble != null:
+		_shield_bubble.visible = defense != null and defense.flash_timer > 0.0
+
+func _turn_towards(direction: Vector3, delta: float) -> void:
+	if direction.length_squared() < 0.0001:
+		return
+	var desired_yaw := atan2(-direction.x, -direction.z)
+	var difference := wrapf(desired_yaw - rotation.y, -PI, PI)
+	var max_step := deg_to_rad(turn_rate) * delta
+	rotation.y = wrapf(rotation.y + clampf(difference, -max_step, max_step), -PI, PI)
+
+func _valid_enemy(target) -> ShipController:
+	if target == null or not is_instance_valid(target):
+		return null
+	var ship := target as ShipController
+	if ship == null or not ship.alive or ship.team == team:
+		return null
+	return ship
+
+func _flat_distance_to(point: Vector3) -> float:
+	return _flat_distance_between(global_position, point)
+
+func _flat_distance_between(first: Vector3, second: Vector3) -> float:
+	var offset := second - first
+	offset.y = 0.0
+	return offset.length()
+
+func _flat(value: Vector3) -> Vector3:
+	return Vector3(value.x, 0.0, value.z)
+
+func _max_weapon_range() -> float:
+	var result := 0.0
+	for spec in stats.get("weapons", []):
+		result = maxf(result, float(spec.get("range", 0.0)))
+	return result
+
+func _clamp_point(point: Vector3) -> Vector3:
+	var result := Vector3(clampf(point.x, -_arena_half_x, _arena_half_x), 0.0, clampf(point.z, -_arena_half_z, _arena_half_z))
+	if steering != null:
+		var obstacles := _get_obstacles()
+		if not obstacles.is_empty():
+			result = steering.resolve_obstacle_overlap(result, visual_radius, obstacles)
+			result.x = clampf(result.x, -_arena_half_x, _arena_half_x)
+			result.z = clampf(result.z, -_arena_half_z, _arena_half_z)
+			result.y = 0.0
+	return result
+
+func _clamp_destination(point: Vector3) -> Vector3:
+	var result := _clamp_point(point)
+	if steering == null:
+		return result
+	var obstacles := _get_obstacles()
+	if obstacles.is_empty():
+		return result
+	result = steering.resolve_destination_overlap(result, visual_radius, obstacles)
+	result.x = clampf(result.x, -_arena_half_x, _arena_half_x)
+	result.z = clampf(result.z, -_arena_half_z, _arena_half_z)
+	result.y = 0.0
+	return result
+
+func _get_mount_muzzle_world(mount_index: int) -> Vector3:
+	var weapons: Array = stats.get("weapons", [])
+	if mount_index < weapons.size():
+		var visual_index := int(weapons[mount_index].get("visual_index", mount_index))
+		if _mount_pivots.has(visual_index):
+			var pivot: Node3D = _mount_pivots[visual_index]
+			return pivot.to_global(_mount_muzzle_offsets.get(visual_index, Vector3.ZERO))
+	return global_position + Vector3.UP * 0.8
+
+func _update_mount_visual(mount_index: int, mount: MountComponentScript) -> void:
+	var weapons: Array = stats.get("weapons", [])
+	if mount_index >= weapons.size():
+		return
+	var visual_index := int(weapons[mount_index].get("visual_index", mount_index))
+	if not _mount_pivots.has(visual_index):
+		return
+	var pivot: Node3D = _mount_pivots[visual_index]
+	pivot.rotation = Vector3(mount.current_pitch, -mount.current_yaw, 0.0)
+
+func _die() -> void:
+	if not alive:
+		return
+	alive = false
+	velocity = Vector3.ZERO
+	order_queue.clear()
+	formation.clear()
+	for mount in mount_components:
+		mount.reset_tracking("destroyed")
+	if battle != null and battle.has_method("spawn_explosion"):
+		battle.spawn_explosion(global_position, _team_color(), visual_radius)
+	if _status_anchor != null:
+		_status_anchor.queue_free()
+		_status_anchor = null
+	visible = false
+	set_process(false)
+	destroyed.emit(self)
+	call_deferred("queue_free")
+
+func _team_color() -> Color:
+	if team == TEAM_PLAYER:
+		return Color("#38c7ff")
+	return Color("#ff6157")
+
+func get_debug_state() -> Dictionary:
+	var mount_states: Array[Dictionary] = []
+	for mount in mount_components:
+		mount_states.append(mount.get_debug_state())
+	return {
+		"name": display_name,
+		"team": team,
+		"position": global_position,
+		"velocity": velocity,
+		"engaged": _engaged_this_tick,
+		"mounts": mount_states,
+		"defense": defense.arcs if defense != null else [],
+		"roe": roe.get_debug_state() if roe != null else {},
+		"orders": order_queue.preview() if order_queue != null else [],
+		"steering": {
+			"desired": steering.last_desired_velocity if steering != null else Vector3.ZERO,
+			"velocity": steering.last_velocity if steering != null else Vector3.ZERO,
+			"separation": steering.last_separation if steering != null else Vector3.ZERO,
+			"cohesion": steering.last_cohesion if steering != null else Vector3.ZERO,
+			"alignment": steering.last_alignment if steering != null else Vector3.ZERO,
+			"avoidance": steering.last_avoidance if steering != null else Vector3.ZERO
+		}
+	}
+
+func _build_visuals() -> void:
+	var dims: Dictionary = hull.get("dimensions", {})
+	var width: float = float(dims.get("width", 0.0))
+	var height: float = float(dims.get("height", 0.0))
+	var length: float = float(dims.get("length", 0.0))
+	visual_radius = maxf(length * 0.52, width * 0.78)
+	_bar_vertical_offset = maxf(height * 1.25 + 2.2, 3.0)
+
+	var team_color := _team_color()
+	var hull_material := StandardMaterial3D.new()
+	hull_material.albedo_color = Color("#2c4a65").lerp(team_color, 0.34)
+	hull_material.metallic = 0.65
+	hull_material.roughness = 0.38
+	var armor_material := StandardMaterial3D.new()
+	armor_material.albedo_color = Color("#172a3d").lerp(team_color, 0.22)
+	armor_material.metallic = 0.55
+	armor_material.roughness = 0.45
+	var accent_material := StandardMaterial3D.new()
+	accent_material.albedo_color = team_color.darkened(0.28)
+	accent_material.metallic = 0.55
+	accent_material.roughness = 0.30
+	accent_material.emission_enabled = true
+	accent_material.emission = team_color
+	accent_material.emission_energy_multiplier = 0.65
+	var glow_material := StandardMaterial3D.new()
+	glow_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	glow_material.albedo_color = team_color.lightened(0.25)
+	glow_material.emission_enabled = true
+	glow_material.emission = team_color
+	glow_material.emission_energy_multiplier = 2.6
+
+	_add_box(self, Vector3(width * 0.34, height, length * 0.82), Vector3(0.0, 0.0, length * 0.04), hull_material)
+	_add_box(self, Vector3(width * 0.52, height * 0.32, length * 0.42), Vector3(-width * 0.34, -height * 0.10, length * 0.16), hull_material, deg_to_rad(-14.0))
+	_add_box(self, Vector3(width * 0.52, height * 0.32, length * 0.42), Vector3(width * 0.34, -height * 0.10, length * 0.16), hull_material, deg_to_rad(14.0))
+	_add_box(self, Vector3(width * 0.22, height * 0.72, length * 0.24), Vector3(0.0, -height * 0.05, -length * 0.42), hull_material)
+	_add_box(self, Vector3(width * 0.16, height * 0.55, length * 0.13), Vector3(0.0, height * 0.65, length * 0.02), accent_material)
+	_add_box(self, Vector3(width * 0.03, height * 0.10, length * 0.26), Vector3(-width * 0.18, height * 0.53, -length * 0.05), glow_material)
+	_add_box(self, Vector3(width * 0.03, height * 0.10, length * 0.26), Vector3(width * 0.18, height * 0.53, -length * 0.05), glow_material)
+
+	var engine_count: int = int(stats.get("category_counts", {}).get("engine", 0))
+	var nozzle_width := clampf(width * 0.13, 0.0, 0.95)
+	var nozzle_height := clampf(height * 0.58, 0.0, 0.9)
+	for index in range(engine_count):
+		var local := ShipCalculator.engine_hardpoint_local(hull, index, engine_count)
+		_add_box(self, Vector3(nozzle_width * 1.25, nozzle_height * 1.25, length * 0.075), local, armor_material)
+		_add_box(self, Vector3(nozzle_width, nozzle_height, length * 0.03), local + Vector3(0.0, 0.0, length * 0.04 + 0.07), glow_material)
+
+	var weapons: Array = stats.get("weapons", [])
+	var weapon_count := weapons.size()
+	for weapon in weapons:
+		var visual_index := int(weapon.get("visual_index", 0))
+		var local := ShipCalculator.weapon_hardpoint_local(hull, visual_index, weapon_count)
+		var heavy := float(weapon.get("damage", 0.0)) >= 70.0
+		var turret_size := clampf(width * (0.12 if heavy else 0.085), 0.0, 0.95)
+		var barrel_length := clampf(length * (0.115 if heavy else 0.07), 0.0, 2.2)
+		var barrel_thickness := turret_size * (0.34 if heavy else 0.30)
+		var weapon_color := Color.from_string(str(weapon.get("color", "")), team_color)
+		var weapon_material := StandardMaterial3D.new()
+		weapon_material.albedo_color = weapon_color.darkened(0.35)
+		weapon_material.metallic = 0.65
+		weapon_material.roughness = 0.28
+		weapon_material.emission_enabled = true
+		weapon_material.emission = weapon_color
+		weapon_material.emission_energy_multiplier = 0.55
+		_add_box(self, Vector3(turret_size * 1.15, turret_size * 0.28, turret_size * 1.15), local - Vector3(0.0, turret_size * 0.12, 0.0), armor_material)
+		var pivot := Node3D.new()
+		pivot.name = "MountPivot_%d" % visual_index
+		pivot.position = local
+		add_child(pivot)
+		_add_box(pivot, Vector3(turret_size, turret_size * 0.55, turret_size), Vector3.ZERO, armor_material)
+		var barrel_center := Vector3(0.0, turret_size * 0.30, -barrel_length * 0.42)
+		_add_box(pivot, Vector3(barrel_thickness, barrel_thickness, barrel_length), barrel_center, weapon_material)
+		_mount_pivots[visual_index] = pivot
+		_mount_local_origins[visual_index] = local + Vector3(0.0, turret_size * 0.30, 0.0)
+		_mount_muzzle_offsets[visual_index] = Vector3(0.0, turret_size * 0.30, -barrel_length * 0.92)
+
+	var ring_radius := maxf(width * 0.92, length * 0.62)
+	var torus := TorusMesh.new()
+	torus.inner_radius = ring_radius
+	torus.outer_radius = ring_radius * 1.08
+	torus.rings = 32
+	torus.ring_segments = 6
+	var ring_material := StandardMaterial3D.new()
+	ring_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	ring_material.albedo_color = Color("#66e7ff")
+	ring_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	ring_material.no_depth_test = true
+	ring_material.render_priority = 1
+	_selection_ring = MeshInstance3D.new()
+	_selection_ring.mesh = torus
+	_selection_ring.material_override = ring_material
+	_selection_ring.position = Vector3(0.0, -0.9, 0.0)
+	_selection_ring.visible = false
+	_selection_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_selection_ring)
+
+	var bubble_mesh := SphereMesh.new()
+	bubble_mesh.radius = 1.0
+	bubble_mesh.height = 2.0
+	bubble_mesh.radial_segments = 24
+	bubble_mesh.rings = 12
+	var bubble_material := StandardMaterial3D.new()
+	bubble_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	bubble_material.albedo_color = Color(team_color.r, team_color.g, team_color.b, 0.085)
+	bubble_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	bubble_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_shield_bubble = MeshInstance3D.new()
+	_shield_bubble.mesh = bubble_mesh
+	_shield_bubble.material_override = bubble_material
+	_shield_bubble.scale = Vector3(visual_radius * 0.94, maxf(height * 1.45, visual_radius * 0.44), visual_radius * 0.94)
+	_shield_bubble.position = Vector3(0.0, height * 0.15, 0.0)
+	_shield_bubble.visible = false
+	_shield_bubble.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_shield_bubble)
+
+func _build_status_bar() -> void:
+	_status_anchor = Node3D.new()
+	_status_anchor.top_level = true
+	add_child(_status_anchor)
+	_update_status_anchor()
+
+	var background_mesh := QuadMesh.new()
+	background_mesh.size = Vector2(STATUS_BAR_WIDTH + 0.18, 0.54)
+	var background := MeshInstance3D.new()
+	background.mesh = background_mesh
+	background.material_override = _make_billboard_material(Color(0.01, 0.04, 0.07, 0.82), 2)
+	background.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_status_anchor.add_child(background)
+
+	var shield_mesh := QuadMesh.new()
+	shield_mesh.size = Vector2(STATUS_BAR_WIDTH, STATUS_BAR_HEIGHT)
+	_shield_fill_material = _make_billboard_material(Color("#54d7ff"), 3)
+	_shield_fill = MeshInstance3D.new()
+	_shield_fill.mesh = shield_mesh
+	_shield_fill.material_override = _shield_fill_material
+	_shield_fill.position = Vector3(0.0, 0.115, 0.01)
+	_shield_fill.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_status_anchor.add_child(_shield_fill)
+
+	var hull_mesh := QuadMesh.new()
+	hull_mesh.size = Vector2(STATUS_BAR_WIDTH, STATUS_BAR_HEIGHT)
+	_hull_fill_material = _make_billboard_material(Color("#69e28d"), 4)
+	_hull_fill = MeshInstance3D.new()
+	_hull_fill.mesh = hull_mesh
+	_hull_fill.material_override = _hull_fill_material
+	_hull_fill.position = Vector3(0.0, -0.115, 0.01)
+	_hull_fill.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_status_anchor.add_child(_hull_fill)
+
+func _make_billboard_material(p_color: Color, p_priority: int) -> StandardMaterial3D:
+	var material := StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.albedo_color = p_color
+	material.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	material.billboard_keep_scale = true
+	material.no_depth_test = true
+	material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	material.render_priority = p_priority
+	return material
+
+func _update_status_anchor() -> void:
+	if _status_anchor != null:
+		_status_anchor.global_position = global_position + Vector3.UP * _bar_vertical_offset
+
+func _update_status_bar() -> void:
+	if _shield_fill == null or _hull_fill == null:
+		return
+	var half_width := STATUS_BAR_WIDTH * 0.5
+	var shield_ratio := 0.0
+	if shield_max > 0.0:
+		shield_ratio = clampf(shield_hp / shield_max, 0.0, 1.0)
+	_shield_fill.visible = shield_ratio > 0.005
+	_shield_fill.scale.x = maxf(shield_ratio, 0.001)
+	_shield_fill.position.x = -half_width + half_width * shield_ratio
+
+	var hull_ratio := 0.0
+	if hull_max > 0.0:
+		hull_ratio = clampf(hull_hp / hull_max, 0.0, 1.0)
+	_hull_fill.visible = hull_ratio > 0.005
+	_hull_fill.scale.x = maxf(hull_ratio, 0.001)
+	_hull_fill.position.x = -half_width + half_width * hull_ratio
+	if hull_ratio > 0.55:
+		_hull_fill_material.albedo_color = Color("#69e28d")
+	elif hull_ratio > 0.28:
+		_hull_fill_material.albedo_color = Color("#ffc45c")
+	else:
+		_hull_fill_material.albedo_color = Color("#ff6f73")
+
+func _add_box(parent: Node3D, box_size: Vector3, position_on_ship: Vector3, material: Material, rotation_y: float = 0.0) -> MeshInstance3D:
+	var mesh := BoxMesh.new()
+	mesh.size = box_size
+	var instance := MeshInstance3D.new()
+	instance.mesh = mesh
+	instance.material_override = material
+	instance.position = position_on_ship
+	instance.rotation.y = rotation_y
+	parent.add_child(instance)
+	return instance
