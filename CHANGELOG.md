@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.4.0] - 2026-12-16
+
+### Added
+
+- Graph-traversal structural combat in `scripts/combat/structural_geometry.gd` and `scripts/combat/structural_combat.gd`: deterministic nearest-first ray/OBB traversal across active girder envelopes and non-destroyed panels, nearest-hit tie breaking (panel, matching defense arc, stable ID), and ray continuation after penetration.
+- AP vs. AC penetration model: armor class from panel thickness and material, stop-vs-penetrate threshold, residual AP and retained damage, breached-panel armor reduction, stopped-round chip damage, and spaced-armor gap AP cost so double hulls absorb more hits before interior girder damage than equal-panel-mass solid plating.
+- Data-driven girder integrity derived from material, girder type, and section rating, with overstress reduction, fatigue-modified effective integrity, accumulated damage, deterministic stable-ID severing, and girder removal from the active graph.
+- Core-rooted BFS connectivity analysis after severing (`find_islands`), graph-slice design reconstruction (`build_island_design`) preserving relative node transforms and per-edge fatigue, core pruning, and deterministic handling of simultaneous 2-island and 3-island splits.
+- `SectionDetacher` service and `DetachedSection` (`RigidBody3D`): compound edge/panel collision shapes, recalculated graph mass, inherited linear velocity at the detachment pivot and parent angular velocity, deterministic separation impulse/spin, no gravity/sleep, damping, and `detached_sections` group registration.
+- Subsystem disablement on detached sections: weapon, engine, reactor, shield, and other modules go offline, the core section prunes mounts/engine visuals and recalculates stats from its remaining island, and detached sections cannot receive orders, pathfind, fire, thrust, regenerate shields, or contribute power.
+- Battle log entries naming the failed girder material and type, battle-log HUD panel, and bottom-left battle hover readout showing edge material, type, current/effective/base integrity, fatigue penalty, and last damage event.
+- Battle F3 structural debug layer: integrity-colored girders and bars, intact/breached/destroyed panel outlines, connectivity-island markers, and detached-section linear/angular velocity arrows.
+- `data/combat.json` `structural` tuning block covering integrity, penetration, geometry, detachment, battle-log capacity, and debug presentation; `data/shipbuilding.json` stock-frame `structural_cut` entries create a detachable aft section for the 2v2 combat scenario.
+
+### Changed
+
+- `ShipController.apply_damage()` now feeds post-shield/post-armor hull damage into structural ray resolution using the weapon impact origin, direction, and armor-penetration profile, then spawns detached sections through `SectionDetacher` and applies recalculated core stats. The existing directional shield/armor model remains authoritative and its resolution semantics are unchanged.
+- `BattleScreen` owns the single `SectionDetacher`, battle-log panel, hover panel, detached-section query API, and structural debug integration while keeping detached sections out of fleet/victory lists.
+- `TacticalDebugOverlay` renders the structural layer alongside existing tactical overlays, and `WeaponBolt` supplies the ray origin needed for graph traversal.
+- Strategic layer left unchanged.
+
+### Tests
+
+- Data/formula suite extended from 189 to **244** checks: structural config presence, AP/AC stop vs. penetration and retained damage, panel intact/breached/destroyed transitions and exposure, edge integrity derivation, exact severing threshold and stable-ID pending/finalize order, overstress reduction, fatigue modifier/cap and non-severing fatigue-only behavior, 2-island and 3-island BFS detection, detachment event schema/subset/transform/fatigue preservation, subsystem disablement metadata and core stat pruning, detached linear/angular motion inheritance and separation spin, equal-panel-mass solid-vs-spaced-armor comparison, fore-facing first/tie ordering, hover/debug data, and exact battle-log formatting.
+- Runtime suite extended from 138 to **168** checks: sustained heavy fore fire on the stock Bastion producing girder severing and aft detachment, RigidBody3D mass/velocity/spin/drift after physics frames, engine and weapon subsystem loss, battle-log HUD and line cap, battle hover readout, F3 structural debug rendering, independent detached-section destruction, and core-death victory behavior.
+- `.\run.ps1 -Mode test` passes **244** data/formula checks and **168** runtime checks.
+
+### Notes
+
+- Fatigue modifies effective integrity and makes cycled girders fail sooner under incoming damage, but fatigue alone never severs an edge and has no separate failure, lifespan, or repair consequence in this milestone.
+- The component catalog has no bridge/command-module category, so bridge-based command-authority transfer on detachment is omitted and documented in `README.md`; the core section remains the sole command authority for the original ship.
+- Detached sections are separate rigid-body combat entities that can be ignored or destroyed independently; destroying the core section ends the original ship.
+
 ## [0.3.0] - 2026-12-16
 
 ### Added

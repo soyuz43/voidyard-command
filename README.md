@@ -29,6 +29,7 @@ Or open `project.godot` in the Godot editor and press F5.
 - **Girders, materials, and plating:** Four girder types (`keel_beam`, `i_beam`, `truss_strut`, `cross_brace`) and available steel/aluminum materials are data-driven. Titanium and composite rows are reserved in data but hidden from the UI. Panels attach to edge faces, add hull mass and armor, and derive facing normals that feed the combat defense arcs. Outer and inner rings plate independently, making single-hull and double-hull layouts constructible with different mass and facing armor.
 - **Modules and graph stats:** Twenty modules across reactors, engines, shields, weapons, armor, and utility systems mount to graph nodes with a hardpoint orientation. `ShipCalculator.calculate_design()` remains the single source of truth for mass, thrust, speed, turn rate, power, crew, shields, armor, DPS, range, accuracy, cost, and build time.
 - **Structural solver and validation:** A deterministic core-rooted truss solver computes per-edge axial load, bending moment, stress ratio, and safe/marginal/overstressed classification. Overstressed girders, net torque from off-axis thrust, and mass imbalance are actionable warnings; disconnected structure, power deficit, missing engines, crew overflow, and hull budget excesses block launch.
+- **Structural combat:** Weapon impacts ray-cast the live girder graph nearest-first through panel and edge oriented boxes. AP vs. AC penetration, breached panels, spaced-armor gaps, overstress-reduced and fatigue-reduced edge integrity, deterministic severing, BFS island detection, and `SectionDetacher`-spawned rigid-body detached sections turn the ship graph into destructible structure. Detached sections drift, spin, lose all subsystem and command authority, and are logged with the failed girder's material and type.
 - **Persistence:** Blueprint v2 graph designs and names are stored in `user://shipyard_designs.json` with deterministic ordering and fixed float precision. Legacy v1 slot blueprints load by migrating their assignments onto the hull's default graph skeleton.
 - **Battle test:** A 2v2 custom-versus-stock trial on a 3D tactical plane with a fixed 60 Hz simulation, deterministic hit rolls, and victory/defeat detection. The battle scene loads graph-built ships through the same `ShipCalculator.calculate_design()` pipeline and uses graph-derived mass, thrust, speed, and mount orientations.
 - **Fire control:** Every hardpoint mount has a data-driven firing arc (yaw and pitch gimbal limits), traversal rate, range and line-of-sight gates, and a per-mount FSM: `Idle -> Acquiring -> Tracking -> Firing -> Cooldown`. Fixed-forward mounts require ship facing; turreted mounts visibly traverse to track targets instead of snapping.
@@ -82,7 +83,7 @@ Or open `project.godot` in the Godot editor and press F5.
 | X | Stop immediately and clear the queue |
 | Backspace | Cancel the last queued order |
 | 1 / 2 / 3 / 4 / 5 | Set ROE: Aggressive / Defensive / Stand Ground / Hold Fire / Return Fire |
-| F3 | Toggle the tactical debug overlay (also a top-bar button) |
+| F3 | Toggle the tactical and structural debug overlay (also a top-bar button) |
 | WASD / arrow keys | Pan camera |
 | Q / E | Rotate camera around the target |
 | Mouse wheel | Zoom |
@@ -138,7 +139,7 @@ The ship is represented by a freeform girder graph rather than a list of slots. 
 - `edges` store endpoint IDs, per-edge material and girder type, and the material-adjusted `section_rating`.
 - `panels` attach to one edge face; thickness is clamped to the panel limits in data.
 - `modules` mount to a node. `normal` is the required hardpoint orientation extension that feeds combat firing arcs and mount traversal.
-- `fatigue` maps edge IDs to the reserved lifetime-load accumulator.
+- `fatigue` maps edge IDs to the lifetime-load accumulator consumed by combat as an advisory effective-integrity modifier.
 
 Saved designs are wrapped in `user://shipyard_designs.json` as:
 
@@ -266,13 +267,113 @@ Press `F3` or the `DEBUG` button to toggle the shipyard debug overlay:
 - **Panel normals:** gold rays show each panel's facing normal.
 - **Grid:** the active build grid and depth reference lines are highlighted.
 
-Hovering a girder shows a live readout with its ID, material, girder type, length, mass, axial load, bending moment, stress ratio, classification, and reserved fatigue value.
+Hovering a girder shows a live readout with its ID, material, girder type, length, mass, axial load, bending moment, stress ratio, classification, and accumulated fatigue value.
 
-### Fatigue Hook (Reserved)
+### Fatigue Modifier (Advisory)
 
 Each edge has a `fatigue` float in the blueprint. `LoadSolver.accumulate_fatigue()` accumulates load events using `event_time_weight * clamped_delta * weighted_ratio^stress_exponent` (`stress_exponent = 2.0`). Steel edges below their endurance threshold do not accumulate; aluminum has no endurance limit and accumulates whenever loaded, using `aluminum_floor_ratio = 0.1` to avoid zero increments at very low stress.
 
-This is a **reserved hook for a later service-life milestone only**. Fatigue is stored and displayed in the shipyard hover readout, and the battle simulation may update the accumulator, but it has no combat effect, no structural failure, and no lifespan or repair consequence in this milestone.
+In combat, the accumulator becomes an advisory structural-integrity modifier:
+
+- `fatigue_modifier = clamp(fatigue * fatigue_modifier_scale, 0, fatigue_modifier_cap)`
+- `effective_integrity = base_integrity * (1 - fatigue_modifier)`
+
+`StructuralCombat.get_edge_effective_integrity()` applies this before incoming damage is subtracted, so a heavily cycled aluminum keel reaches zero sooner than a fresh steel one. Fatigue **never severs an edge by itself**: severing is queued only by actual damage in `apply_edge_damage()`. There is no fatigue bar, timer, spontaneous failure, repair penalty, or out-of-combat decay consequence in this milestone. The modifier is the bridge between the reserved skeleton-milestone fatigue hook and a future service-life milestone.
+
+## Structural Combat
+
+Structural combat is implemented as deterministic pure functions over the blueprint graph in `scripts/combat/structural_combat.gd` and `scripts/combat/structural_geometry.gd`. `ShipController.apply_damage()` first resolves shields and directional armor through `DefenseComponent`; only hull damage that survives that pass enters `StructuralCombat.resolve_ray_damage()`, using the incoming weapon's impact direction, origin, and armor-penetration profile. Severing mutates the graph itself, and `SectionDetacher` is the single service allowed to spawn detached rigid bodies.
+
+### Ray Traversal and Penetration
+
+- `StructuralGeometry.build_metrics()` converts edges and panels into ship-local oriented boxes (OBBs) derived from the same graph transforms used by combat. Panel metrics store thickness, armor class, facing normal, mass-derived integrity, and primary defense arc. Edge metrics store the girder envelope, material, girder type, and length.
+- `StructuralGeometry.cast_ray()` tests active edge OBBs and non-destroyed panel OBBs, sorts by nearest entry distance, and advances the ray past each exit to resolve the next object along the ray. Ties prefer panels, then a matching `impact_arc` from the existing directional-defense convention (so a fore-arc hit resolves against fore-facing panels and edges first), then stable ID. Destroyed panels are skipped, exposing the girder behind them.
+- A panel's armor class is `thickness * material.panel_armor_density * armor_class_scale`. A breached panel uses `armor_class * breached_armor_multiplier` on later hits.
+- The incoming weapon profile supplies `armor_penetration` (AP) as a residual pool. Against a panel with armor class AC, the stop threshold is `AC * ap_stop_ratio`. If `residual_AP <= threshold` after any spaced-gap cost, the panel stops the ray: it takes `remaining_damage * stopped_panel_damage_multiplier` and the ray ends.
+- Otherwise the round penetrates: `AP_after = max(0, AP_at_armor - AC)`, `retention = clamp(AP_after / AP_at_armor, retention_floor, retention_cap)`, the panel takes the current remaining damage, and the ray continues with `remaining_damage *= retention` and `residual_AP = AP_after`.
+- **Spaced armor:** after a panel exit, a gap of at least `spaced_gap_min_distance` before the next panel costs `gap * spaced_gap_ap_cost_per_unit` AP before the next panel's AC comparison. A double hull with a void gap therefore loses AP in the gap and measurably reduces penetration and retained damage compared with solid plating of equal panel mass; the inner girder is reached with less residual AP and damage.
+- Girder hits apply the full remaining damage to the edge, then continue with `remaining_damage *= edge_damage_retention`. All penetration constants (`retention_floor`, `retention_cap`, `ap_stop_ratio`, gap cost, edge retention, and breached-armor multiplier) live under `structural.penetration` in `data/combat.json`.
+- Panel integrity starts at `max(panel_mass * panel_integrity_per_mass, minimum_panel_integrity)`. State transitions are `intact -> breached` when the remaining ratio reaches `panel_breach_ratio`, and `breached -> destroyed` when integrity reaches `panel_destroyed_ratio` or zero. Destroyed panels leave the active set, so subsequent rays resolve against the exposed girder.
+
+### Girder Integrity and Severing
+
+- Edge base integrity is data-driven: `base_integrity = section_rating * per_strength_point * girder_multipliers[girder_type] * material_multipliers[material]`, where `section_rating` is the material-adjusted girder strength stored on the edge.
+- An edge flagged as overstressed by `LoadSolver.solve()` has its base integrity multiplied by `overstress_multiplier`, so a marginal design snaps sooner.
+- Incoming edge damage accumulates in `edge_damage`. Current integrity is `max(effective_integrity - edge_damage, 0)`, where `effective_integrity = base_integrity * (1 - fatigue_modifier)`. An edge is queued as severed when current integrity reaches `severing_threshold` (`0.0` in the shipped data).
+- `StructuralCombat.finalize_pending_severing()` sorts pending edge IDs, removes each severed edge from `active_edge_ids`, marks it severed, destroys panels hosted by that edge, and only then runs connectivity. When multiple edges reach zero in the same update, they are applied in stable ID order before any connectivity check.
+- Severing mutates the active graph. The playable core's design and stats are rebuilt from the remaining core-connected island through `ShipCalculator.calculate_design()`, while removed edges no longer participate in ray traversal, connectivity, or structural stats.
+
+### Islands, Detachment, and Subsystem Loss
+
+- `StructuralCombat.find_islands()` runs a core-rooted BFS over active nodes and edges with sorted adjacency and stable node ordering. The core component is marked `is_core`; every other component becomes a detached island containing its nodes, internal edges, panels, and modules.
+- For each detached island, `build_island_design()` creates a new `ShipDesign` preserving node positions (relative transforms), edge/panel/module records, and per-edge fatigue. `ShipCalculator.calculate_design()` recalculates mass, thrust, power, mounts, and hull stats for the island, and the core section is pruned and recalculated from its island.
+- `SectionDetacher` is the single service that spawns detached sections. It creates a `DetachedSection` (`RigidBody3D`) with a compound `BoxShape3D` collision shape derived from the island's edge and panel metrics, placeholder visuals, computed island mass, and membership in the `detached_sections` group.
+- `compute_detached_motion()` inherits the parent's linear velocity at the island center of mass (`v + omega x (pivot - parent_origin)`) and its angular velocity, then adds a deterministic separation impulse and spin from `structural.detachment`. The body uses gravity scale zero, data-driven damping, and no sleeping so it visibly drifts and tumbles. Detached sections do not receive orders, pathfind, fire, thrust, regenerate shields, or contribute power; their modules are recorded with `online: false`.
+- Detached sections are separate combat entities: they are not in the player/enemy fleet lists or victory counts, and expose `DetachedSection.apply_damage()` so they can be ignored or destroyed independently. Destroying the core section ends the original ship; surviving detached sections do not keep that ship alive.
+- **Command/bridge omission:** the component catalog has no bridge or command-module category, so detachment cannot transfer or revoke command authority from a bridge module. The core section remains the sole command authority for the original ship. This is documented as an omission rather than simulated with a fake category.
+
+### Detachment Event Schema and Battle Log
+
+`finalize_pending_severing()` returns a deterministic detachment summary. Each entry in `detached_sections` has this shape (`island_index` is zero-based within the event batch; `island_serial` is a monotonic one-based ship serial):
+
+```json
+{
+  "section_id": "bastion_frigate_section_1",
+  "island_index": 0,
+  "island_serial": 1,
+  "node_ids": ["n004", "n005"],
+  "edge_ids": ["e003"],
+  "panel_ids": ["p003"],
+  "module_ids": ["m004"],
+  "disabled_modules": [
+    { "module_id": "m004", "type": "plasma_drive", "category": "engine", "node": "n004", "online": false }
+  ],
+  "destroyed_panel_ids": [],
+  "design": "<ShipDesign>",
+  "stats": { "mass": 120.0, "thrust": 0.0 },
+  "pivot_local": [1.5, 0.0, 0.0],
+  "separation_direction_local": [1.0, 0.0, 0.0],
+  "edge_snapshots": [],
+  "panel_snapshots": [],
+  "severed_edges": [
+    {
+      "edge_id": "e002",
+      "material": "aluminum",
+      "girder_type": "truss_strut",
+      "a": "n003",
+      "b": "n004",
+      "weapon": "heavy railgun",
+      "source_id": "Player Ship 1",
+      "tick": 412,
+      "node_ids": ["n004", "n005"]
+    }
+  ]
+}
+```
+
+The combat summary also includes `severed_edges`, `islands`, `core_design`, `core_stats`, and `battle_log_lines` when present. One log line is emitted per detached section, or one line for a severing that does not detach anything, using this exact format:
+
+```text
+Girder {edge_id} ({material} {girder_type}) severed by {weapon} — section detached: {node_ids}
+```
+
+`node_ids` is sorted and comma-separated, or `none` when no section detaches. The line names the material and girder type so design choices stay visible in the log, for example `Girder e002 (aluminum truss_strut) severed by heavy railgun — section detached: n004,n005`. The battle HUD keeps the most recent `structural.battle_log_max_lines` lines.
+
+### Fatigue in Combat (Advisory)
+
+`StructuralCombat.initialize_state()` and `get_edge_effective_integrity()` apply the latent fatigue accumulator to effective integrity. A heavily cycled aluminum keel therefore enters combat with less effective integrity than a fresh steel one and reaches zero sooner under identical incoming damage. **Fatigue alone never severs an edge:** severing is queued only by `apply_edge_damage()` after actual damage reaches the threshold. There is no fatigue bar, timer, spontaneous failure, or decay consequence; the modifier exists solely as the bridge from the reserved skeleton-milestone hook to a future service-life milestone.
+
+### Structural Debug Overlay and Hover
+
+In battle, `F3` (or the `DEBUG [F3]` button) toggles the structural layer alongside the tactical overlay:
+
+- **Edge integrity:** active edges are drawn in green, amber, or red from `structural.debug` ratio thresholds, with an integrity bar along each girder. Severed edges remain visible as dim red lines.
+- **Panel penetration state:** panel outlines are cyan (`intact`), amber (`breached`), or red with a diagonal cross (`destroyed`).
+- **Connectivity islands:** nodes and internal edges of each island use the `island_colors` palette with diamond node markers.
+- **Detached sections:** each body in `detached_sections` gets a team-colored diamond, a white linear-velocity arrow, and an amber angular-velocity arrow, scaled by `structural.debug.detached_velocity_scale`.
+- **Hover readout:** hovering an edge in the battle viewport shows ship name, edge ID, material, girder type, active/severed/detached status, current / effective / base integrity, fatigue penalty, and the weapon, amount, and source of the last damage event. The bottom-left hover panel and battle-log panel are built by `BattleScreen`.
+
+Colors, ratio thresholds, hover distance, island marker radius, and velocity scale all come from `structural.debug` in `data/combat.json`.
 
 ## Fixed Timestep and Order Latency
 
@@ -299,7 +400,8 @@ All combat tuning lives in `data/combat.json`; weapons declare their mount-speci
 - `steering`: max acceleration, stop deceleration, arrival/slowdown radii and speed floor, neighbor radius, separation padding/radius weight, separation/cohesion/alignment/avoidance weights, obstacle lookahead/margin, and collision radius factor.
 - `formations`: `default_template`, `footprint_clearance` (extra spacing beyond the largest member hull width/length), plus `templates` (`columns`, `spacing`, `row_spacing`, `cohesion`, `speed_factor`).
 - `roe`: `default_stance`, `order`, and `states` with `label`, `acquire_range_multiplier`, `can_fire`, `retaliate_only`, `scan_idle/guard/attack_move/move`, `pursue_idle/guard/attack_move/move`, `guard_pursuit_radius`, `idle_leash_radius`, and `attack_move_pursuit_radius`.
-- `debug`: overlay arc radius/segments, shield radius factor, armor tick scale, order/formation marker radii, and steering vector scale.
+- `debug`: tactical overlay arc radius/segments, shield radius factor, armor tick scale, order/formation marker radii, and steering vector scale.
+- `structural`: edge integrity tuning (`per_strength_point`, girder/material multipliers, `overstress_multiplier`, fatigue modifier scale/cap, severing threshold, panel integrity/breach/destroyed ratios), penetration tuning (`armor_class_scale`, `ap_stop_ratio`, retention floor/cap, stopped damage, spaced-gap distance and AP cost, edge retention, breached-armor multiplier), OBB geometry envelopes, detachment physics (mass floor, separation impulse/spin, damping, collision layer/mask), `battle_log_max_lines`, and structural debug colors/scales.
 
 Weapon entries in `data/components.json` add:
 
@@ -313,14 +415,15 @@ Weapon entries in `data/components.json` add:
 
 ## Tactical Debug Overlay
 
-Press `F3` in battle (or the top-bar `DEBUG [F3]` button) to toggle the tactical debug overlay. The overlay redraws every frame from live simulation state and pauses with the world. The shipyard's separate F3 overlay is documented under `Skeleton Shipbuilder > Shipyard Debug Overlay and Hover Readout`.
+Press `F3` in battle (or the top-bar `DEBUG [F3]` button) to toggle the tactical and structural debug overlay. The overlay redraws every frame from live simulation state and pauses with the world. The shipyard's separate F3 overlay is documented under `Skeleton Shipbuilder > Shipyard Debug Overlay and Hover Readout`, and the battle structural layer is documented under `Structural Combat > Structural Debug Overlay and Hover`.
 
 - **Firing arcs and mounts:** yaw gimbal arcs (`arc_preview_radius`, `arc_segments`), a vertical pitch gimbal span, the mount's current aim direction, and a target line to its tracked target. Mount colors follow the fire-control FSM: grey Idle, amber Acquiring, cyan Tracking, orange Firing, blue Cooldown.
 - **Directional defenses:** shield arc rings colored from red (empty) to cyan (full), plus gold armor ticks scaled by each facing's mitigation.
 - **Orders and waypoints:** diamond markers and path lines for queued orders, colored by order type (cyan Move, red Attack, amber Attack-Move, green Guard/Hold). Selected ships' order paths are drawn even when the full debug overlay is off.
 - **Formations and steering:** gold formation slot diamonds and anchor-to-destination lines, orange obstacle rings, and steering arrows: green desired velocity, white actual velocity, red separation, blue cohesion, yellow alignment, magenta obstacle avoidance.
+- **Structural state:** integrity-colored girder lines and bars, intact/breached/destroyed panel outlines, connectivity-island markers, and detached-section linear/angular velocity arrows.
 
-The overlay uses `debug` values from `data/combat.json` for all radii and vector scales.
+The overlay uses `debug` values for tactical radii/vector scales and `structural.debug` values for structural colors, ratios, markers, hover distance, and detached velocity arrows from `data/combat.json`.
 
 ## Architecture
 
@@ -328,7 +431,7 @@ The overlay uses `debug` values from `data/combat.json` for all radii and vector
 data/
   hulls.json                  Hull bases, dimensions, legacy slot counts, stock identities
   components.json             All modules, raw stats, mount class, damage type, traversal
-  combat.json                 Tick model, engagement, mounts, defenses, steering, formations, ROE, debug
+  combat.json                 Tick model, engagement, mounts, defenses, structural combat, steering, formations, ROE, debug
   shipbuilding.json           Grid, hull budgets, girders, materials, stress, panels, physics, fatigue, frames
 scripts/core/
   ship_catalog.gd             Autoload: parses JSON and exposes catalog queries
@@ -345,9 +448,13 @@ scripts/shipbuilding/
   ship_calculator.gd          Graph-driven derived stats, validation, mount metadata, facings
   shipyard_editor.gd          3D grid editor, camera, tools, undo/redo, debug overlay, hover readout
 scripts/combat/
-  ship_controller.gd          Component orchestrator: orders, ROE, motion, weapons, visuals
+  ship_controller.gd          Component orchestrator: orders, ROE, motion, weapons, structural impacts, visuals
+  structural_geometry.gd      Panel/edge OBB metrics, ray casts, nearest-hit sorting, hover edge picking
+  structural_combat.gd        Pure graph state, AP/AC traversal, integrity/severing, BFS islands, events, logs
+  section_detacher.gd         Single service spawning detached-section RigidBody3D bodies
+  detached_section.gd         Non-commandable detached rigid body with stats and independent destruction
   weapon_bolt.gd              Fixed-tick projectile travel and directional impact
-  tactical_debug_overlay.gd   Live F3 overlay: arcs, defenses, orders, formations, steering
+  tactical_debug_overlay.gd   Live F3 overlay: arcs, defenses, orders, formations, steering, structure, islands, detached vectors
   rts_camera.gd               RTS camera pan, zoom, rotate, and middle-drag
   components/
     mount_component.gd        Per-mount arc/range/LOS gates, traversal lag, fire-control FSM
@@ -360,17 +467,17 @@ scripts/combat/
 scripts/ui/
   main.gd                     Screen switching between shipyard and battle
   shipyard_screen.gd          Graph shipyard UI: tools, live stats, validation, persistence
-  battle_screen.gd            Fixed-tick loop, input, orders, HUD, command card, effects
+  battle_screen.gd            Fixed-tick loop, input, orders, HUD, battle log, structural hover, effects
   selection_box.gd            Drag selection rectangle
   ui_theme.gd                 Shared color palette and Theme builder
 scenes/main.tscn              Root scene
 tests/
-  smoke_test.gd               Data, formula, validation, and component checks (189)
-  runtime_smoke.gd / .tscn    Graph shipyard, persistence, and tactical scenarios (138)
+  smoke_test.gd               Data, formula, validation, structural, and component checks (244)
+  runtime_smoke.gd / .tscn    Graph shipyard, persistence, tactical, and structural scenarios (168)
 CHANGELOG.md                  Milestone changelog
 ```
 
-The important architectural rule is that **the shipyard and the battlefield consume the exact same graph-derived stats**. There is no hidden second copy of ship stats in the combat scene. `ShipController` receives the result of `ShipCalculator.calculate_design(...)` and uses it at runtime. The load solver, connectivity checker, panel aggregator, and mount resolver are separate pure functions over the graph so they can be unit-tested and later reused for structural damage or service-life systems. Combat behavior is split into small components (`MountComponent`, `DefenseComponent`, `OrderQueueComponent`, `ROEComponent`, `SteeringComponent`, `FormationComponent`) so `ship_controller.gd` coordinates rather than implements every rule, and `battle_screen.gd` owns the fixed-tick loop, input, HUD, and effects.
+The important architectural rule is that **the shipyard and the battlefield consume the exact same graph-derived stats**. There is no hidden second copy of ship stats in the combat scene. `ShipController` receives the result of `ShipCalculator.calculate_design(...)` and uses it at runtime. The load solver, connectivity checker, panel aggregator, mount resolver, structural geometry, structural damage, and graph mutation routines are separate pure functions over the graph so they can be unit-tested deterministically. Combat behavior is split into small components (`MountComponent`, `DefenseComponent`, `OrderQueueComponent`, `ROEComponent`, `SteeringComponent`, `FormationComponent`) so `ship_controller.gd` coordinates rather than implements every rule; `SectionDetacher` owns detached rigid-body creation, and `battle_screen.gd` owns the fixed-tick loop, input, structural HUD/hover/log, and effects.
 
 ## Extending the Prototype
 
@@ -391,6 +498,7 @@ Valid categories are `reactor`, `engine`, `shield`, `weapon`, `armor`, and `util
 - **Mount class:** add an entry under `mount_classes` in `data/combat.json` and reference it from a weapon's `mount_class`. Mounts read gimbal limits, traversal, tracking tolerance, and acquire timing from the class unless the module overrides them.
 - **Damage type:** add an entry under `damage_types` with penetration and multiplier fields, then set `damage_type` on a weapon. `ShipCalculator` folds the type values and module bonuses into each weapon's `shield_penetration` and `armor_penetration`.
 - **Defense arc:** add to `defense.arcs` with `center_deg`, `width_deg`, `shield_share`, and `armor_multiplier`. Keep the arcs full-circle and shield shares summing to 1.0; impact resolution picks the nearest arc center.
+- **Structural combat:** tune edge integrity under `structural.integrity`, AP/AC and spaced-armor behavior under `structural.penetration`, ray envelopes under `structural.geometry`, detached-body motion under `structural.detachment`, and overlay/log limits under `structural.debug` and `structural.battle_log_max_lines`. Material/girder/panel physical properties stay in `data/shipbuilding.json`. Do not hardcode penetration or integrity constants in combat scripts.
 - **Formation template:** add to `formations.templates` with `columns`, `spacing`, `row_spacing`, `cohesion`, and `speed_factor`. It appears automatically in the command-card formation selector. Slots expand to the largest member hull's width/length plus `formations.footprint_clearance`, but never shrink below the template's authored spacing.
 - **ROE stance:** add to `roe.states` and to `roe.order`. Every stance must define `can_fire`, `retaliate_only`, `acquire_range_multiplier`, and the `scan_*` / `pursue_*` flags for `idle`, `guard`, `attack_move`, and `move`, plus the three pursuit radii.
 
@@ -456,18 +564,19 @@ Companion entry in `data/shipbuilding.json`:
     "outer_material": "steel",
     "brace_material": "aluminum",
     "panel_material": "steel",
-    "panel_thickness": 0.1
+    "panel_thickness": 0.1,
+    "structural_cut": { "enabled": true, "aft_stations": 1, "skip": "bottom" }
   }
 }
 ```
 
-The default frame generates the stock graph skeleton and panel layout. Battle silhouettes and module mount visuals remain procedural from hull `dimensions` and calculated `stats.weapons`, so a new hull needs no mesh scene assets. The graph stays authoritative for structure, mass, thrust, armor, and mounted modules.
+The default frame generates the stock graph skeleton and panel layout. The optional `structural_cut` block omits one ring girder on a selected aft station so stock designs include a single-spar weak point that can be severed in the 2v2 trial; it affects generated stock frames only, not the graph model. Battle silhouettes and module mount visuals remain procedural from hull `dimensions` and calculated `stats.weapons`, so a new hull needs no mesh scene assets. The graph stays authoritative for structure, mass, thrust, armor, and mounted modules.
 
 ### Tune the simulation
 
-- Derived formulas and validation live in `scripts/shipbuilding/ship_calculator.gd`; pure graph systems live in `skeleton_graph.gd`, `material_library.gd`, `connectivity_checker.gd`, `load_solver.gd`, `panel_system.gd`, `module_mount_system.gd`, and `blueprint_serializer.gd`.
+- Derived formulas and validation live in `scripts/shipbuilding/ship_calculator.gd`; pure graph systems live in `skeleton_graph.gd`, `material_library.gd`, `connectivity_checker.gd`, `load_solver.gd`, `panel_system.gd`, `module_mount_system.gd`, and `blueprint_serializer.gd`. Combat graph functions live in `structural_geometry.gd` and `structural_combat.gd`; `section_detacher.gd` and `detached_section.gd` are the only scene-side detachment layer.
 - All shipbuilding balance lives in `data/shipbuilding.json`: grid unit, hull budgets, girder types, material multipliers, stress thresholds/colors, panel geometry, physics warning thresholds, fatigue weights, construction rates, edge limits, mount normals, and default frames.
-- All combat balance lives in `data/combat.json` and the weapon/hull entries in `data/components.json` and `data/hulls.json`: tick rate, engagement ranges/speeds, mount classes, damage types, defense arcs, steering weights, formation templates, ROE tables, obstacles, spawns, and debug geometry scales.
+- All combat balance lives in `data/combat.json` and the weapon/hull entries in `data/components.json` and `data/hulls.json`: tick rate, engagement ranges/speeds, mount classes, damage types, defense arcs, structural integrity/penetration/detachment tuning, steering weights, formation templates, ROE tables, obstacles, spawns, and debug geometry scales.
 - Scripts contain orchestration and visual/UI constants only; new balance values should go into data definitions.
 - Camera defaults live in `scripts/combat/rts_camera.gd`.
 - Shipyard placeholders are built in `ShipyardEditor._build_*`; battle ship silhouettes are built procedurally in `ShipController._build_visuals()`. Both are intentionally replaceable by real model scenes later.
@@ -489,10 +598,10 @@ The prototype is a foundation, not the full game. The highest-leverage next step
 - Enemy ships use the stock blueprint and the default Aggressive ROE; they do not issue queued orders or choose formations.
 - Simulation runs fixed 60 Hz steps without render interpolation; catch-up is capped at `max_ticks_per_frame`.
 - Damage is directional by facing, but the impact bubble visual is still a single sphere; per-facing shield state is shown through the F3 debug arcs and status totals.
-- Weapons resolve hits through accuracy rolls with homing visual bolts; there is no physical projectile collision or lead prediction, and no subsystem damage yet.
+- Weapons resolve hits through accuracy rolls with homing visual bolts; structural damage ray-casts the ship graph from the impact origin, but bolts still do not physically collide with world geometry or lead targets. There is no independent subsystem-targeting UI yet.
 - There is no procedural hull mesh lofting; the shipyard uses girder/panel/module primitives and the battle uses procedural silhouettes.
-- Structural combat damage, girder severing, section detachment, and interior compartment propagation are not implemented; the graph model is prepared for them later.
-- Overstressed girders, net torque, and mass imbalance are actionable warnings only. Fatigue is a reserved accumulator with no failure, lifespan, or combat effect.
+- Interior compartment damage propagation beyond whole-section module disablement, procedural debris fracturing, and bridge-module command authority are not implemented. A detached section is a single rigid body, and surviving detached sections do not count toward victory.
+- Overstressed girders, net torque, and mass imbalance remain build-time warnings; overstress also reduces girder integrity in combat. Fatigue modifies effective integrity only and never causes failure by itself.
 - Stock skeletons are filled to their node budget; use `New Skeleton` or delete stock nodes before expanding a stock frame.
 - Ships use primitive procedural meshes and no audio.
 - Balance and pacing are initial values intended for iteration, not final tuning.
@@ -506,9 +615,9 @@ The headless test suite runs two scripts:
 .\run.ps1 -Mode test
 ```
 
-- `tests/smoke_test.gd` — **189** data, formula, validation, and component checks: catalog integrity, stock graph skeletons, hull budgets, girder/material derivation, axial load and bending moment, multi-thrust superposition and torque warnings, steel/aluminum stress classification, connectivity BFS with orphan IDs, grid snapping, deterministic solver ordering, fatigue accumulation rules, single-vs-double-hull mass/facing armor, panel-to-combat facing mapping, hardpoint orientation basis, deterministic v2 round trip, v1-to-v2 migration, and all prior combat formulas and schema checks.
-- `tests/runtime_smoke.gd` — **138** end-to-end checks: graph shipyard opening, hull switching, SubViewport/tool creation, core-only skeleton startup, grid placement, Z depth stepping, edge drawing, per-edge material/type edits, plating and directional armor, module mounting normals, live stat and label updates, hover readout contents, debug overlay geometry counts, delete/undo/redo, disconnected-structure blocking, fatigue display without stat changes, v2 save/load round trip, legacy v1 migration, graph-built 2v2 mass/thrust/speed handoff, plus all tactical combat scenarios for turret traversal, flanking damage, formations, command queues, attack-move, ROE, obstacle avoidance, and debug rendering.
+- `tests/smoke_test.gd` — **244** data, formula, validation, structural, and component checks: catalog integrity, stock graph skeletons, hull budgets, girder/material derivation, axial load and bending moment, multi-thrust superposition and torque warnings, steel/aluminum stress classification, connectivity BFS with orphan IDs, grid snapping, deterministic solver ordering, fatigue accumulation and non-fatal combat modifier rules, single-vs-double-hull mass/facing armor, panel-to-combat facing mapping, hardpoint orientation basis, deterministic v2 round trip, v1-to-v2 migration, structural integrity derivation, exact severing thresholds and stable-ID ordering, overstress and fatigue effects on effective integrity, AP/AC stop-vs-penetration retention, panel intact/breached/destroyed transitions, spaced-armor comparison, fore-facing tie priority, 2-island and 3-island BFS detection, detachment event schema and transform preservation, detached linear/angular motion inheritance, subsystem disablement metadata, hover/debug data, exact battle-log formatting, and all prior combat formulas and schema checks.
+- `tests/runtime_smoke.gd` — **168** end-to-end checks: graph shipyard opening, hull switching, SubViewport/tool creation, core-only skeleton startup, grid placement, Z depth stepping, edge drawing, per-edge material/type edits, plating and directional armor, module mounting normals, live stat and label updates, hover readout contents, debug overlay geometry counts, delete/undo/redo, disconnected-structure blocking, fatigue display without stat changes, v2 save/load round trip, legacy v1 migration, graph-built 2v2 mass/thrust/speed handoff, sustained-fire girder severing and aft detachment, detached-section RigidBody3D mass/velocity/spin/drift, engine and weapon subsystem loss, battle-log HUD output and truncation, structural hover and F3 overlay rendering, independent detached-section destruction, core-death victory behavior, plus all tactical combat scenarios for turret traversal, flanking damage, formations, command queues, attack-move, ROE, obstacle avoidance, and debug rendering.
 
 ## Changelog
 
-See `CHANGELOG.md`. Latest entry: skeleton shipbuilder milestone (girder-graph blueprint v2 and v1 migration, grid editor with undo/redo, girder/material system, deterministic truss load solver, connectivity validation, plating and double hulls, module hardpoints, shipyard debug overlay, reserved fatigue hook, and graph-driven combat integration).
+See `CHANGELOG.md`. Latest entry: structural combat milestone (graph ray traversal, AP/AC and spaced-armor penetration, data-driven girder integrity and severing, deterministic BFS island detachment, `SectionDetacher` rigid-body sections, subsystem loss, advisory fatigue-modified integrity, battle log, structural debug overlay and hover, and extended tests).

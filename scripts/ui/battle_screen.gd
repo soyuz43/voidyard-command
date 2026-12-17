@@ -4,6 +4,9 @@ signal shipyard_requested
 signal restart_requested(design: ShipDesign)
 
 const TacticalDebugOverlayScript = preload("res://scripts/combat/tactical_debug_overlay.gd")
+const SectionDetacherScript = preload("res://scripts/combat/section_detacher.gd")
+const StructuralCombatScript = preload("res://scripts/combat/structural_combat.gd")
+const StructuralGeometryScript = preload("res://scripts/combat/structural_geometry.gd")
 const FormationGroupScript = preload("res://scripts/combat/components/formation_group.gd")
 const OrderQueueComponentScript = preload("res://scripts/combat/components/order_queue_component.gd")
 
@@ -15,6 +18,7 @@ var _camera: RtsCamera
 var _hud_root: Control
 var _selection_box: SelectionBox
 var _debug_overlay: TacticalDebugOverlayScript
+var _section_detacher: SectionDetacherScript
 var _combat_config: Dictionary = {}
 var _simulation_config: Dictionary = {}
 var _arena_half_x: float = 0.0
@@ -59,6 +63,11 @@ var _roe_option: OptionButton
 var _formation_option: OptionButton
 var _attack_move_button: Button
 var _debug_button: Button
+var _battle_log_label: Label
+var _hover_label: Label
+var _hover_panel: PanelContainer
+var _battle_log: Array[String] = []
+var _hover_text: String = ""
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -109,6 +118,7 @@ func _process(delta: float) -> void:
 	if _hud_refresh_timer <= 0.0:
 		_hud_refresh_timer = 0.12
 		_refresh_hud()
+	_update_structural_hover()
 
 func _build_world() -> void:
 	_world = Node3D.new()
@@ -123,6 +133,10 @@ func _build_world() -> void:
 	_debug_overlay = TacticalDebugOverlayScript.new()
 	_world.add_child(_debug_overlay)
 	_debug_overlay.setup(self)
+	_section_detacher = SectionDetacherScript.new()
+	_section_detacher.name = "SectionDetacher"
+	_world.add_child(_section_detacher)
+	_section_detacher.setup(_world, _combat_config, Catalog.shipbuilding, Catalog.components)
 
 func _setup_environment() -> void:
 	var world_environment := WorldEnvironment.new()
@@ -258,6 +272,7 @@ func _spawn_ship(team: int, design: ShipDesign, stats: Dictionary, spawn_positio
 	ship.rotation.y = yaw
 	_world.add_child(ship)
 	ship.setup(team, design, stats, _hull, self, label, _combat_config)
+	ship.set_section_detacher(_section_detacher)
 	ship.add_to_group("combat_ships")
 	if team == TEAM_PLAYER:
 		ship.add_to_group("player_ships")
@@ -281,6 +296,8 @@ func _build_hud() -> void:
 	_build_top_bar()
 	_build_bottom_bar()
 	_build_command_card()
+	_build_battle_log_panel()
+	_build_hover_panel()
 	_build_pause_overlay()
 	_build_result_overlay()
 
@@ -455,6 +472,49 @@ func _build_command_card() -> void:
 		var index := _roe_option.item_count
 		_roe_option.add_item(str(state.get("label", str(stance).capitalize())), index)
 		_roe_option.set_item_metadata(index, str(stance))
+
+func _build_battle_log_panel() -> void:
+	var margin := MarginContainer.new()
+	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud_root.add_child(margin)
+	margin.anchor_left = 1.0
+	margin.anchor_top = 0.0
+	margin.anchor_right = 1.0
+	margin.anchor_bottom = 0.0
+	margin.offset_left = -486.0
+	margin.offset_top = 86.0
+	margin.offset_right = -16.0
+	margin.offset_bottom = 252.0
+	var panel := PanelContainer.new()
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	margin.add_child(panel)
+	var content := VBoxContainer.new()
+	content.add_theme_constant_override("separation", 4)
+	panel.add_child(content)
+	content.add_child(_make_label("BATTLE LOG", 11, UiKit.COL_ACCENT))
+	_battle_log_label = _make_wrapped_label("NO STRUCTURAL LOSSES", 11, UiKit.COL_MUTED)
+	_battle_log_label.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	content.add_child(_battle_log_label)
+
+func _build_hover_panel() -> void:
+	var margin := MarginContainer.new()
+	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud_root.add_child(margin)
+	margin.anchor_left = 0.0
+	margin.anchor_top = 1.0
+	margin.anchor_right = 0.0
+	margin.anchor_bottom = 1.0
+	margin.offset_left = 16.0
+	margin.offset_top = -116.0
+	margin.offset_right = 796.0
+	margin.offset_bottom = -82.0
+	_hover_panel = PanelContainer.new()
+	_hover_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	margin.add_child(_hover_panel)
+	_hover_label = _make_wrapped_label("", 11, UiKit.COL_TEXT)
+	_hover_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_hover_panel.add_child(_hover_label)
+	_hover_panel.visible = false
 
 func _build_pause_overlay() -> void:
 	var center := CenterContainer.new()
@@ -836,6 +896,97 @@ func _toggle_debug_overlay() -> void:
 		_debug_button.text = "DEBUG: ON [F3]" if _debug_enabled else "DEBUG [F3]"
 	_refresh_hud()
 
+func add_battle_log_lines(lines: Array) -> void:
+	for raw_line in lines:
+		var line := str(raw_line)
+		if line.is_empty():
+			continue
+		_battle_log.append(line)
+	var max_lines := maxi(int(_combat_config.get("structural", {}).get("battle_log_max_lines", 6)), 1)
+	while _battle_log.size() > max_lines:
+		_battle_log.pop_front()
+	_update_battle_log_label()
+
+func _update_battle_log_label() -> void:
+	if _battle_log_label == null:
+		return
+	if _battle_log.is_empty():
+		_battle_log_label.text = "NO STRUCTURAL LOSSES"
+		_battle_log_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
+	else:
+		_battle_log_label.text = "\n".join(_battle_log)
+		_battle_log_label.add_theme_color_override("font_color", UiKit.COL_TEXT)
+
+func get_battle_log() -> Array[String]:
+	return _battle_log.duplicate()
+
+func get_detached_sections() -> Array:
+	if _section_detacher == null:
+		return []
+	return _section_detacher.get_sections()
+
+func get_hover_text() -> String:
+	return _hover_text
+
+func _set_hover_text(value: String) -> void:
+	_hover_text = value
+	if _hover_label != null:
+		_hover_label.text = value
+	if _hover_panel != null:
+		_hover_panel.visible = not value.is_empty()
+
+func _update_structural_hover() -> void:
+	if _camera == null:
+		return
+	if _finished:
+		_set_hover_text("")
+		return
+	update_hover_at(get_viewport().get_mouse_position())
+
+func update_hover_at(screen_position: Vector2) -> String:
+	if _camera == null or _finished:
+		_set_hover_text("")
+		return ""
+	var origin := _camera.project_ray_origin(screen_position)
+	var direction := _camera.project_ray_normal(screen_position)
+	var structural_config: Dictionary = _combat_config.get("structural", {})
+	var debug_config: Dictionary = structural_config.get("debug", {})
+	var max_distance := maxf(float(debug_config.get("hover_max_distance", 12.0)), 0.0)
+	var best_text := ""
+	var best_distance := INF
+	var candidates: Array[ShipController] = []
+	for ship in _player_ships:
+		if is_instance_valid(ship) and ship.alive:
+			candidates.append(ship)
+	for ship in _enemy_ships:
+		if is_instance_valid(ship) and ship.alive:
+			candidates.append(ship)
+	for ship in candidates:
+		if ship.structural_state.is_empty():
+			continue
+		var ship_basis := ship.global_transform.basis.orthonormalized()
+		var local_origin := ship.to_local(origin)
+		var local_direction := ship_basis.inverse() * direction
+		var nearest: Dictionary = StructuralGeometryScript.nearest_edge_to_ray(
+			ship.structural_state.get("edge_metrics", {}),
+			ship.structural_state.get("active_edge_ids", {}),
+			local_origin,
+			local_direction,
+			max_distance
+		)
+		if nearest.is_empty():
+			continue
+		var distance := float(nearest.get("distance", INF))
+		if distance >= best_distance:
+			continue
+		var hover := StructuralCombatScript.format_edge_hover(ship.structural_state, str(nearest.get("edge_id", "")))
+		if hover.is_empty():
+			continue
+		best_distance = distance
+		best_text = "%s  |  %s" % [ship.display_name, hover]
+	_set_hover_text(best_text)
+	return best_text
+
 func _ground_point(screen_position: Vector2):
 	var origin: Vector3 = _camera.project_ray_origin(screen_position)
 	var direction: Vector3 = _camera.project_ray_normal(screen_position)
@@ -890,6 +1041,7 @@ func _finish_battle(victory: bool, draw: bool = false) -> void:
 	if _finished:
 		return
 	_finished = true
+	_set_hover_text("")
 	_drag_active = false
 	_selection_box.set_drag_rect(Rect2(), false)
 	if get_tree().paused:

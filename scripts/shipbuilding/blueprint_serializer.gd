@@ -129,12 +129,21 @@ static func create_default_blueprint(hull_id: String, hull: Dictionary, componen
 	var outer_material := str(frame.get("outer_material", "steel"))
 	var brace_material := str(frame.get("brace_material", "aluminum"))
 
+	var center_index := _nearest_station_index(stations, 0.0)
+	var cut_config: Dictionary = frame.get("structural_cut", {})
+	var cut_index := -1
+	if bool(cut_config.get("enabled", false)):
+		cut_index = center_index - int(cut_config.get("aft_stations", 1))
+	var cut_skip_side := str(cut_config.get("skip", "bottom")).to_lower()
 	var ring_edges: Array[String] = []
 	for index in range(top_nodes.size() - 1):
-		var top_edge := graph.add_edge(top_nodes[index], top_nodes[index + 1], outer_material, outer_girder)
-		var bottom_edge := graph.add_edge(bottom_nodes[index], bottom_nodes[index + 1], outer_material, outer_girder)
-		ring_edges.append(str(top_edge.get("id", "")))
-		ring_edges.append(str(bottom_edge.get("id", "")))
+		var skip_side := cut_skip_side if index == cut_index else ""
+		if skip_side != "top":
+			var top_edge := graph.add_edge(top_nodes[index], top_nodes[index + 1], outer_material, outer_girder)
+			ring_edges.append(str(top_edge.get("id", "")))
+		if skip_side != "bottom":
+			var bottom_edge := graph.add_edge(bottom_nodes[index], bottom_nodes[index + 1], outer_material, outer_girder)
+			ring_edges.append(str(bottom_edge.get("id", "")))
 	var vertical_indices: Array[int] = _vertical_indices(stations.size(), int(frame.get("vertical_every", 2)))
 	for station_index in vertical_indices:
 		graph.add_edge(top_nodes[station_index], bottom_nodes[station_index], outer_material, outer_girder)
@@ -145,7 +154,6 @@ static func create_default_blueprint(hull_id: String, hull: Dictionary, componen
 		graph.add_edge(aft_center, aft_top_id, brace_material, brace_girder)
 	if not aft_bottom_id.is_empty():
 		graph.add_edge(aft_center, aft_bottom_id, brace_material, brace_girder)
-	var center_index := _nearest_station_index(stations, 0.0)
 	if center_index >= 0:
 		graph.add_edge(core_id, top_nodes[center_index], brace_material, brace_girder)
 		graph.add_edge(core_id, bottom_nodes[center_index], brace_material, brace_girder)
