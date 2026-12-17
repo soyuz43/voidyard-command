@@ -17,6 +17,8 @@ const LoadSolverScript = preload("res://scripts/shipbuilding/load_solver.gd")
 const BlueprintSerializerScript = preload("res://scripts/shipbuilding/blueprint_serializer.gd")
 const StructuralCombatScript = preload("res://scripts/combat/structural_combat.gd")
 const StructuralGeometryScript = preload("res://scripts/combat/structural_geometry.gd")
+const CombatTelemetryScript = preload("res://scripts/combat/combat_telemetry.gd")
+const ShipVisualBuilderScript = preload("res://scripts/shipbuilding/ship_visual_builder.gd")
 
 class DummyFormationMember:
 	extends RefCounted
@@ -326,7 +328,212 @@ func _initialize() -> void:
 	_check(corrected_position.distance_to(Vector3(0.0, 0.0, -10.0)) > 4.0, "Hard obstacle resolution pushes ships outside the obstacle radius.")
 
 	_run_graph_checks(hulls, components, combat, shipbuilding)
+	_run_visual_and_tuning_checks(hulls, components, combat, shipbuilding)
 	_finish()
+
+func _run_visual_and_tuning_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
+	var visuals: Dictionary = shipbuilding.get("visuals", {})
+	var profiles: Dictionary = visuals.get("girder_profiles", {})
+	var girder_order := ["keel_beam", "i_beam", "truss_strut", "cross_brace"]
+	var profiles_present := true
+	var shapes := {}
+	var widths: Array[float] = []
+	var weights: Array[int] = []
+	for girder_type in girder_order:
+		var profile: Dictionary = profiles.get(girder_type, {})
+		if profile.is_empty():
+			profiles_present = false
+			continue
+		shapes[str(profile.get("shape", ""))] = true
+		widths.append(float(profile.get("width", 0.0)))
+		weights.append(int(profile.get("weight", 0)))
+	_check(profiles_present and shapes.size() == 4, "Each girder type declares its own data-driven visual profile and distinct shape.")
+	_check(
+		widths.size() == 4 and widths[0] > widths[1] and widths[1] > widths[2] and widths[2] > widths[3]
+		and weights[0] > weights[1] and weights[1] > weights[2] and weights[2] > weights[3],
+		"Girder visual mass decreases from keel beam through I-beam and truss to cross brace."
+	)
+	var treatments: Dictionary = visuals.get("material_treatments", {})
+	var steel_treatment: Dictionary = treatments.get("steel", {})
+	var aluminum_treatment: Dictionary = treatments.get("aluminum", {})
+	_check(
+		not steel_treatment.is_empty() and not aluminum_treatment.is_empty()
+		and str(steel_treatment.get("tint", "")) != str(aluminum_treatment.get("tint", ""))
+		and absf(float(steel_treatment.get("brightness", 1.0)) - float(aluminum_treatment.get("brightness", 1.0))) > 0.3
+		and absf(float(steel_treatment.get("roughness", 0.0)) - float(aluminum_treatment.get("roughness", 0.0))) > 0.15,
+		"Steel and aluminum declare distinct data-driven tint, brightness, and roughness treatments."
+	)
+	var steel_color: Color = ShipVisualBuilderScript.girder_color(visuals, "keel_beam", "steel")
+	var aluminum_color: Color = ShipVisualBuilderScript.girder_color(visuals, "keel_beam", "aluminum")
+	_check(
+		absf(steel_color.v - aluminum_color.v) > 0.15 and absf(steel_color.s - aluminum_color.s) > 0.1,
+		"Steel and aluminum keel girders resolve to visibly different colors at a glance."
+	)
+	var panel_visual: Dictionary = visuals.get("panel", {})
+	_check(
+		float(panel_visual.get("visual_thickness", 0.0)) >= float(panel_visual.get("min_visual_thickness", 1.0))
+		and float(panel_visual.get("visual_thickness", 0.0)) > 0.02
+		and str(panel_visual.get("outer_color", "")) != str(panel_visual.get("inner_color", ""))
+		and not str(panel_visual.get("outer_skin_color", "")).is_empty(),
+		"Panels render as thick slabs with distinct outer/inner facing colors and an outer hull skin."
+	)
+	var module_visuals: Dictionary = visuals.get("modules", {})
+	var module_shapes := {}
+	var module_colors := {}
+	for category in ["reactor", "engine", "shield", "weapon", "armor", "utility"]:
+		var spec: Dictionary = module_visuals.get(category, {})
+		module_shapes[str(spec.get("shape", ""))] = true
+		module_colors[str(spec.get("color", ""))] = true
+	_check(module_shapes.size() == 6 and module_colors.size() == 6, "All six module categories declare distinct silhouettes and colors.")
+	var team_config: Dictionary = visuals.get("team", {})
+	_check(
+		not str(team_config.get("player_color", "")).is_empty() and not str(team_config.get("enemy_color", "")).is_empty()
+		and str(team_config.get("player_color", "")) != str(team_config.get("enemy_color", ""))
+		and ShipVisualBuilderScript.team_color(shipbuilding, 0) != ShipVisualBuilderScript.team_color(shipbuilding, 1),
+		"Friendly and hostile team colors live in data and resolve to distinct colors."
+	)
+	var silhouette_visual: Dictionary = visuals.get("hull_silhouette", {})
+	_check(
+		not silhouette_visual.is_empty() and float(silhouette_visual.get("fill_alpha", 0.0)) > 0.0
+		and float(silhouette_visual.get("outline_width", 0.0)) > 0.0,
+		"Hull-silhouette view declares data-driven fill and outline styling."
+	)
+	var grid_visual: Dictionary = visuals.get("grid", {})
+	_check(
+		not grid_visual.is_empty() and str(grid_visual.get("minor_color", "")) != str(grid_visual.get("major_color", ""))
+		and grid_visual.has("axis_color") and int(grid_visual.get("major_every", 0)) > 1,
+		"Editor grid declares minor/major lines plus an oriented plane axis cue."
+	)
+	var joint_visual: Dictionary = visuals.get("node_joint", {})
+	_check(float(joint_visual.get("radius", 0.0)) > 0.05 and float(joint_visual.get("emission", 0.0)) > 0.0, "Node joints declare visible emissive connection points.")
+	var detail_config: Dictionary = visuals.get("detail", {})
+	_check(
+		float(detail_config.get("full_distance", 0.0)) > 0.0
+		and float(detail_config.get("reduced_distance", 0.0)) > float(detail_config.get("full_distance", 0.0)),
+		"Battle detail reduction thresholds are data-driven and hysteretic."
+	)
+
+	var host := Node3D.new()
+	root.add_child(host)
+	var girder_mesh_counts := {}
+	for girder_type in girder_order:
+		var graph := _graph_source(
+			[_node_record("core", 0.0, 0.0, 0.0), _node_record("n001", 2.0, 0.0, 0.0)],
+			[_edge_record("e000", "core", "n001", "steel", girder_type, 0.0)]
+		)
+		var design = ShipDesignScript.from_dict(graph, shipbuilding)
+		var holder := Node3D.new()
+		host.add_child(holder)
+		var result: Dictionary = ShipVisualBuilderScript.build(holder, {
+			"design": design, "config": shipbuilding, "combat_config": combat,
+			"components": components, "detail": ShipVisualBuilderScript.DETAIL_FULL,
+			"show_nodes": false, "show_panels": false, "show_modules": false
+		})
+		var edge_holder = (result.get("edge_nodes", {}) as Dictionary).get("e000", null)
+		girder_mesh_counts[girder_type] = _mesh_descendant_count(edge_holder)
+		holder.free()
+	_check(
+		girder_mesh_counts.get("keel_beam", 0) == 1 and girder_mesh_counts.get("i_beam", 0) == 3
+		and girder_mesh_counts.get("truss_strut", 0) >= 5 and girder_mesh_counts.get("cross_brace", 0) == 2,
+		"The visual builder turns girder profiles into four distinct mesh silhouettes (box, I-profile, lattice, crossed)."
+	)
+
+	var stock_hull: Dictionary = _hull_by_id(hulls, "leviathan_destroyer")
+	var stock_blueprint: Dictionary = BlueprintSerializerScript.create_default_blueprint("leviathan_destroyer", stock_hull, components, shipbuilding)
+	var stock_design = ShipDesignScript.from_dict(stock_blueprint, shipbuilding)
+	var variant_blueprint: Dictionary = stock_blueprint.duplicate(true)
+	(variant_blueprint["nodes"] as Array).append({"id": "n_outrigger", "pos": [0.0, 2.5, 1.0]})
+	(variant_blueprint["edges"] as Array).append({"id": "e_outrigger", "a": "core", "b": "n_outrigger", "material": "aluminum", "girder_type": "truss_strut", "section_rating": 0.0})
+	var variant_design = ShipDesignScript.from_dict(variant_blueprint, shipbuilding)
+	var stock_holder := Node3D.new()
+	host.add_child(stock_holder)
+	var stock_result: Dictionary = ShipVisualBuilderScript.build(stock_holder, {
+		"design": stock_design, "config": shipbuilding, "combat_config": combat, "components": components
+	})
+	var variant_holder := Node3D.new()
+	host.add_child(variant_holder)
+	var variant_result: Dictionary = ShipVisualBuilderScript.build(variant_holder, {
+		"design": variant_design, "config": shipbuilding, "combat_config": combat, "components": components
+	})
+	_check(
+		int(stock_result.get("counts", {}).get("girders", 0)) > 0
+		and int(variant_result.get("counts", {}).get("girders", 0)) == int(stock_result.get("counts", {}).get("girders", 0)) + 1
+		and int(stock_result.get("counts", {}).get("panels", 0)) > 0
+		and int(stock_result.get("counts", {}).get("modules", 0)) > 0
+		and (variant_result.get("bounds_max", Vector3.ZERO) as Vector3).y > (stock_result.get("bounds_max", Vector3.ZERO) as Vector3).y + 0.5,
+		"The shared graph-to-visual builder renders distinct geometry for distinct blueprints from the same blueprint path."
+	)
+	var silhouette_holder := Node3D.new()
+	host.add_child(silhouette_holder)
+	var silhouette_result: Dictionary = ShipVisualBuilderScript.build(silhouette_holder, {
+		"design": stock_design, "config": shipbuilding, "combat_config": combat, "components": components, "silhouette": true
+	})
+	_check(
+		int(silhouette_result.get("counts", {}).get("silhouette", 0)) == 1
+		and silhouette_holder.get_node_or_null("ShipVisuals/HullSilhouette") != null,
+		"Hull-silhouette mode adds the filled convex hull outline through the shared builder."
+	)
+	host.free()
+
+	var telemetry = CombatTelemetryScript.new()
+	telemetry.configure(combat.get("structural", {}))
+	telemetry.begin_engagement("target#1", "Target", 1.0)
+	telemetry.record_hit("target#1", 96.0, 2.0)
+	telemetry.record_edge_damage("target#1", "e001", 60.0, "keel_beam", "steel", "rail_cannon", 96.0, 2.0)
+	telemetry.record_edge_damage("target#1", "e002", 20.0, "i_beam", "steel", "rail_cannon", 96.0, 3.0)
+	telemetry.record_sever("target#1", "e001", "keel_beam", "steel", "rail_cannon", 5.0)
+	telemetry.record_detachment("target#1", "s001", 3, 5.1)
+	telemetry.record_kill("target#1", 20.0)
+	var record: Dictionary = telemetry.get_engagement("target#1")
+	var report_text: String = telemetry.format_report()
+	_check(
+		telemetry.enabled and int(record.get("hits", 0)) == 1 and int(record.get("heavy_hits", 0)) == 1
+		and int(record.get("heavy_keel_hits", 0)) == 1 and int(record.get("heavy_keel_hits_before_first_sever", 0)) == 1
+		and int(record.get("sections_detached", 0)) == 1 and absf(float(record.get("first_sever_time", 0.0)) - 5.0) < 0.001
+		and absf(telemetry.concentration("target#1") - 0.75) < 0.001
+		and absf(telemetry.concentration_at_first_sever("target#1") - 0.75) < 0.001,
+		"CombatTelemetry aggregates hits, heavy keel hits before sever, per-edge damage, detachments, kill time, and focus concentration."
+	)
+	_check(
+		report_text.contains("time_to_first_sever=4.00s") and report_text.contains("time_to_kill=19.00s")
+		and report_text.contains("edge_damage_concentration=75.0% overall, 75.0% at first sever")
+		and report_text.contains("e001 damage=60.0 hits=1"),
+		"CombatTelemetry report text exposes per-edge damage, time-to-first-sever, time-to-kill, and concentration."
+	)
+
+	var structural: Dictionary = combat.get("structural", {})
+	_check(
+		float(structural.get("penetration", {}).get("edge_damage_retention", 1.0)) <= 0.4
+		and int(structural.get("penetration", {}).get("max_edges_per_impact", 0)) >= 1
+		and float(structural.get("detachment", {}).get("separation_impulse", 0.0)) >= 5.0
+		and float(structural.get("detachment", {}).get("separation_spin_rad_per_sec", 0.0)) >= 0.6
+		and structural.has("telemetry"),
+		"Structural tuning concentrates impact energy on few girders, strengthens detachment separation, and declares telemetry config."
+	)
+	var rail: Dictionary = components.get("rail_cannon", {})
+	var damage_type_entry: Dictionary = combat.get("damage_types", {}).get(str(rail.get("damage_type", "kinetic")), {})
+	var rail_profile := {
+		"name": str(rail.get("name", "Rail Cannon")), "weapon_id": "rail_cannon",
+		"shield_penetration": clampf(float(damage_type_entry.get("shield_penetration", 0.0)) + float(rail.get("shield_penetration_bonus", 0.0)), 0.0, 0.95),
+		"armor_penetration": maxf(0.0, float(damage_type_entry.get("armor_penetration", 0.0)) + float(rail.get("armor_penetration_bonus", 0.0))),
+		"shield_damage_multiplier": float(damage_type_entry.get("shield_damage_multiplier", 1.0)),
+		"armor_damage_multiplier": float(damage_type_entry.get("armor_damage_multiplier", 1.0))
+	}
+	var steel_shots := _shots_to_sever_mid_keel(stock_hull, stock_design, components, combat, shipbuilding, rail, rail_profile)
+	var aluminum_design = _retint_keel_design(stock_design, "aluminum", shipbuilding)
+	var aluminum_shots := _shots_to_sever_mid_keel(stock_hull, aluminum_design, components, combat, shipbuilding, rail, rail_profile)
+	_check(
+		steel_shots >= 3 and steel_shots <= 6 and aluminum_shots >= 1 and aluminum_shots < steel_shots,
+		"Tuned steel keel severs in a bounded number of direct heavy hits while an aluminum keel severs faster under identical fire."
+	)
+	var single_result := _measure_layer_fixture(stock_hull, _make_layer_fixture(false, shipbuilding), components, combat, shipbuilding, rail, rail_profile, "e000")
+	var double_result := _measure_layer_fixture(stock_hull, _make_layer_fixture(true, shipbuilding), components, combat, shipbuilding, rail, rail_profile, "e002")
+	_check(
+		int(double_result.get("first_damage_shot", 0)) > int(single_result.get("first_damage_shot", 0))
+		and int(double_result.get("sever_shot", 0)) > int(single_result.get("sever_shot", 0))
+		and absf(float(single_result.get("panel_mass", 0.0)) - float(double_result.get("panel_mass", 0.0))) < 0.001,
+		"An equal-panel-mass double hull requires measurably more heavy fire before its inner girder is damaged or severed."
+	)
 
 func _run_graph_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
 	_check(int(shipbuilding.get("schema_version", 0)) == 2, "Shipbuilding data declares schema version 2.")
@@ -1283,6 +1490,128 @@ func _panel_record(panel_id: String, edge_id: String, face: String = "+z", mater
 		"face": face,
 		"material": material,
 		"thickness": thickness
+	}
+
+func _mesh_descendant_count(node) -> int:
+	if node == null or not is_instance_valid(node):
+		return 0
+	var count := 1 if node is MeshInstance3D else 0
+	for child in node.get_children():
+		count += _mesh_descendant_count(child)
+	return count
+
+func _retint_keel_design(design: ShipDesign, material_id: String, shipbuilding: Dictionary) -> ShipDesign:
+	var copy: ShipDesign = design.duplicate_design()
+	var data: Dictionary = MaterialLibraryScript.load_config(shipbuilding)
+	for raw_edge in copy.edges:
+		var edge: Dictionary = raw_edge
+		if str(edge.get("girder_type", "")) != "keel_beam":
+			continue
+		edge["material"] = material_id
+		var effective: Dictionary = MaterialLibraryScript.effective_girder("keel_beam", material_id, data)
+		edge["section_rating"] = float(effective.get("strength_rating", 0.0))
+	return copy
+
+func _shots_to_sever_mid_keel(
+		hull: Dictionary,
+		design: ShipDesign,
+		components: Dictionary,
+		combat: Dictionary,
+		shipbuilding: Dictionary,
+		rail: Dictionary,
+		rail_profile: Dictionary
+	) -> int:
+	var stats: Dictionary = ShipCalculatorScript.calculate_design(hull, design, components, combat, shipbuilding)
+	var state: Dictionary = StructuralCombatScript.initialize_state(
+		design, stats.get("load_result", {}), shipbuilding, combat, hull, components
+	)
+	var geometry: Dictionary = (combat.get("structural", {}) as Dictionary).get("geometry", {})
+	var height := float((hull.get("dimensions", {}) as Dictionary).get("height", 1.0))
+	var fractions: Array = geometry.get("aim_height_fractions", [0.45])
+	var aim_height := height * float(fractions[0] if not fractions.is_empty() else 0.45)
+	var origin := Vector3(30.0, aim_height, -0.5)
+	var direction := Vector3(-1.0, 0.0, 0.0)
+	var damage := float(rail.get("damage", 0.0))
+	var weapon_name := str(rail.get("name", "Rail Cannon"))
+	var context := {
+		"weapon": weapon_name,
+		"weapon_id": "rail_cannon",
+		"impact_arc": "starboard"
+	}
+	for shot in range(1, 13):
+		StructuralCombatScript.resolve_ray_damage(
+			state, origin, direction, 60.0, damage, rail_profile, context
+		)
+		if bool((state.get("edge_severed", {}) as Dictionary).get("e014", false)):
+			return shot
+	return 999
+
+func _make_layer_fixture(spaced: bool, shipbuilding: Dictionary) -> ShipDesign:
+	var nodes: Array = [
+		{"id": "e000_a", "pos": [0.0, 0.0, 0.0]},
+		{"id": "e000_b", "pos": [4.0, 0.0, 0.0]}
+	]
+	var edges: Array = [
+		{"id": "e000", "a": "e000_a", "b": "e000_b", "material": "steel", "girder_type": "keel_beam", "section_rating": 0.0}
+	]
+	var panels: Array = []
+	if spaced:
+		nodes.append({"id": "e001_a", "pos": [0.0, 0.0, -2.0]})
+		nodes.append({"id": "e001_b", "pos": [4.0, 0.0, -2.0]})
+		edges.append({"id": "e001", "a": "e000_a", "b": "e001_a", "material": "steel", "girder_type": "keel_beam", "section_rating": 0.0})
+		edges.append({"id": "e002", "a": "e001_a", "b": "e001_b", "material": "steel", "girder_type": "keel_beam", "section_rating": 0.0})
+		edges.append({"id": "e003", "a": "e000_b", "b": "e001_b", "material": "steel", "girder_type": "keel_beam", "section_rating": 0.0})
+		panels.append({"id": "p_outer", "edge": "e000", "face": "+z", "material": "steel", "thickness": 0.1})
+		panels.append({"id": "p_inner", "edge": "e002", "face": "+z", "material": "steel", "thickness": 0.1})
+	else:
+		panels.append({"id": "p000", "edge": "e000", "face": "+z", "material": "steel", "thickness": 0.2})
+	var graph := _graph_source(nodes, edges, panels, [], {}, "leviathan_destroyer")
+	return ShipDesignScript.from_dict(graph, shipbuilding)
+
+func _measure_layer_fixture(
+		hull: Dictionary,
+		design: ShipDesign,
+		components: Dictionary,
+		combat: Dictionary,
+		shipbuilding: Dictionary,
+		rail: Dictionary,
+		rail_profile: Dictionary,
+		target_edge_id: String
+	) -> Dictionary:
+	var stats: Dictionary = ShipCalculatorScript.calculate_design(hull, design, components, combat, shipbuilding)
+	var state: Dictionary = StructuralCombatScript.initialize_state(
+		design, stats.get("load_result", {}), shipbuilding, combat, hull, components
+	)
+	var damage := float(rail.get("damage", 0.0))
+	var context := {
+		"weapon": str(rail.get("name", "Rail Cannon")),
+		"weapon_id": "rail_cannon",
+		"impact_arc": "starboard"
+	}
+	var total_target_damage := 0.0
+	var first_damage_shot := 0
+	var sever_shot := 0
+	for shot in range(1, 13):
+		var result: Dictionary = StructuralCombatScript.resolve_ray_damage(
+			state, Vector3(30.0, 0.0, -2.0), Vector3(-1.0, 0.0, 0.0), 60.0, damage, rail_profile, context
+		)
+		var applied := 0.0
+		for raw_hit in result.get("edges_hit", []):
+			var hit: Dictionary = raw_hit
+			if str(hit.get("id", "")) == target_edge_id:
+				applied += float(hit.get("damage_applied", 0.0))
+		total_target_damage += applied
+		if first_damage_shot == 0 and applied > 0.0:
+			first_damage_shot = shot
+		if sever_shot == 0 and bool((state.get("edge_severed", {}) as Dictionary).get(target_edge_id, false)):
+			sever_shot = shot
+		if sever_shot > 0:
+			break
+	return {
+		"first_damage_shot": first_damage_shot,
+		"sever_shot": sever_shot,
+		"target_damage": total_target_damage,
+		"panel_mass": float(stats.get("panel_mass", 0.0))
 	}
 
 func _hull_by_id(hulls: Array, hull_id: String) -> Dictionary:

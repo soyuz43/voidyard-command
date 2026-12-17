@@ -107,7 +107,8 @@
       "spaced_gap_min_distance": 0.15,
       "spaced_gap_ap_cost_per_unit": 4.0,
       "minimum_penetrating_damage": 0.5,
-      "edge_damage_retention": 0.85,
+      "edge_damage_retention": 0.35,
+      "max_edges_per_impact": 2,
       "breached_armor_multiplier": 0.5
     },
     "geometry": {
@@ -115,12 +116,13 @@
       "edge_panel_hit_envelope_factor": 1.0,
       "default_ray_length": 200.0,
       "ray_advance_epsilon": 0.001,
-      "aim_height_fraction": 0.45
+      "aim_height_fraction": 0.45,
+      "aim_height_fractions": [0.6, -0.6]
     },
     "detachment": {
       "minimum_section_mass": 1.0,
-      "separation_impulse": 1.4,
-      "separation_spin_rad_per_sec": 0.35,
+      "separation_impulse": 6.0,
+      "separation_spin_rad_per_sec": 0.8,
       "separation_spin_axis": [0.35, 0.55, 0.2],
       "fallback_separation_directions": [
         [0.0, 0.0, 1.0],
@@ -128,12 +130,16 @@
         [-1.0, 0.0, 0.0],
         [0.0, 0.0, -1.0]
       ],
-      "linear_damp": 0.05,
+      "linear_damp": 0.02,
       "angular_damp": 0.12,
       "collision_layer": 2,
       "collision_mask": 0
     },
     "battle_log_max_lines": 6,
+    "telemetry": {
+      "enabled": true,
+      "heavy_damage_threshold": 70.0
+    },
     "debug": {
       "integrity_low_color": "#f05a5a",
       "integrity_mid_color": "#f3c94f",
@@ -185,7 +191,7 @@
       }
     ],
     "armor_half_value": 60.0,
-    "armor_mitigation_cap": 0.75,
+    "armor_mitigation_cap": 0.5,
     "shield_regen_delay": 4.5,
     "shield_flash_duration": 0.12,
     "deflection": {

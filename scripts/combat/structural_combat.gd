@@ -320,6 +320,11 @@ static func resolve_ray_damage(
 	var stopped_multiplier := maxf(float(penetration.get("stopped_panel_damage_multiplier", 0.0)), 0.0)
 	var minimum_damage := maxf(float(penetration.get("minimum_penetrating_damage", 0.0)), 0.0)
 	var edge_retention := clampf(float(penetration.get("edge_damage_retention", 0.0)), 0.0, 1.0)
+	# One projectile only has so much energy to give: it damages at most this many
+	# girders, nearest first, so sustained fire on one section severs a girder
+	# instead of smearing damage down the whole frame.
+	var max_edges_per_impact := int(penetration.get("max_edges_per_impact", 0))
+	var edges_damaged := 0
 	var gap_min_distance := maxf(float(penetration.get("spaced_gap_min_distance", 0.0)), 0.0)
 	var gap_cost_per_unit := maxf(float(penetration.get("spaced_gap_ap_cost_per_unit", 0.0)), 0.0)
 	var advance_epsilon := maxf(float(geometry.get("ray_advance_epsilon", 0.001)), 0.0001)
@@ -426,6 +431,9 @@ static func resolve_ray_damage(
 				summary["hits"].append(panel_hit)
 				summary["panels_hit"].append(panel_hit)
 		elif kind == StructuralGeometryScript.KIND_EDGE:
+			if max_edges_per_impact > 0 and edges_damaged >= max_edges_per_impact:
+				break
+			edges_damaged += 1
 			var damage_before := remaining_damage
 			var edge_result := apply_edge_damage(state, hit_id, damage_before, context)
 			if edge_result.is_empty():

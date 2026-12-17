@@ -10,6 +10,8 @@ const SteeringComponentScript = preload("res://scripts/combat/components/steerin
 const FormationComponentScript = preload("res://scripts/combat/components/formation_component.gd")
 const MountComponentScript = preload("res://scripts/combat/components/mount_component.gd")
 const LoadSolverScript = preload("res://scripts/shipbuilding/load_solver.gd")
+const ShipVisualBuilderScript = preload("res://scripts/shipbuilding/ship_visual_builder.gd")
+const CombatTelemetryScript = preload("res://scripts/combat/combat_telemetry.gd")
 const StructuralCombatScript = preload("res://scripts/combat/structural_combat.gd")
 
 const TEAM_PLAYER := 0
@@ -77,6 +79,13 @@ var _bar_vertical_offset: float = 3.4
 var _weapon_visual_by_module: Dictionary = {}
 var _engine_visuals_by_module: Dictionary = {}
 var _mount_base_visuals_by_module: Dictionary = {}
+var _ship_visual_root: Node3D
+var _last_visual_result: Dictionary = {}
+var _visual_detail: String = ShipVisualBuilderScript.DETAIL_FULL
+var _null_telemetry := CombatTelemetryScript.new()
+
+func _ready() -> void:
+	_null_telemetry.enabled = false
 
 func setup(p_team: int, p_design: ShipDesign, p_stats: Dictionary, p_hull: Dictionary, p_battle, p_display_name: String = "", p_combat_config: Dictionary = {}) -> void:
 	team = p_team
@@ -249,10 +258,11 @@ func apply_damage(amount: float, hit_position: Vector3 = Vector3.ZERO, impact_di
 	var hull_damage := float(result.get("hull_damage", 0.0))
 	hull_hp = maxf(0.0, hull_hp - hull_damage)
 	last_damage_result = result
+	_telemetry().record_hit(_telemetry_id(), amount, _simulation_time())
 	if attacker != null and is_instance_valid(attacker) and attacker != self and attacker.team != team:
 		roe.on_damaged(attacker)
 	if hull_damage > 0.0 and not structural_state.is_empty() and impact_direction.length_squared() > 0.000001:
-		_resolve_structural_impact(hull_damage, hit_position, impact_direction, damage_type, profile, attacker, ray_origin, result)
+		_resolve_structural_impact(hull_damage, hit_position, impact_direction, damage_type, profile, attacker, ray_origin, result, amount)
 	_refresh_defense_mirror()
 
 	var effect_position := hit_position
@@ -271,7 +281,7 @@ func apply_damage(amount: float, hit_position: Vector3 = Vector3.ZERO, impact_di
 		_die()
 	return result
 
-func _resolve_structural_impact(amount: float, hit_position: Vector3, impact_direction: Vector3, damage_type: String, profile: Dictionary, attacker, ray_origin: Variant, result: Dictionary) -> void:
+func _resolve_structural_impact(amount: float, hit_position: Vector3, impact_direction: Vector3, damage_type: String, profile: Dictionary, attacker, ray_origin: Variant, result: Dictionary, weapon_damage: float = -1.0) -> void:
 	var origin := hit_position
 	if ray_origin is Vector3:
 		origin = ray_origin
@@ -286,10 +296,13 @@ func _resolve_structural_impact(amount: float, hit_position: Vector3, impact_dir
 	}
 	var geometry: Dictionary = combat_config.get("structural", {}).get("geometry", {})
 	var ray_length := float(geometry.get("default_ray_length", 200.0))
+	# Structural geometry is authored in ship-local combat space, so the incoming
+	# world-space ray has to be brought into that frame before it is cast.
+	var local_ray := to_local_ray(origin, impact_direction)
 	var structural_result := StructuralCombatScript.resolve_ray_damage(
 		structural_state,
-		origin,
-		impact_direction,
+		local_ray[0],
+		local_ray[1],
 		ray_length,
 		amount,
 		profile,
@@ -297,6 +310,10 @@ func _resolve_structural_impact(amount: float, hit_position: Vector3, impact_dir
 	)
 	result["structural"] = structural_result
 	last_damage_result = result
+	context_weapon_id = str(context.get("weapon_id", ""))
+	# Classify heavy keel hits from the weapon's raw damage, not the hull
+	# damage that survived shields and armor.
+	_record_structural_telemetry(structural_result, weapon_damage if weapon_damage >= 0.0 else amount)
 	if battle != null and battle.has_method("add_battle_log_lines"):
 		battle.add_battle_log_lines(structural_result.get("battle_log_lines", []))
 	var detached_sections: Array = structural_result.get("detached_sections", [])
@@ -307,6 +324,55 @@ func _resolve_structural_impact(amount: float, hit_position: Vector3, impact_dir
 		structural_state["design"] = design
 	if structural_result.has("core_stats"):
 		_apply_core_structural_stats(structural_result["core_stats"])
+
+func to_local_ray(world_origin: Vector3, world_direction: Vector3) -> Array[Vector3]:
+	var local_origin := to_local(world_origin)
+	var local_direction := global_transform.basis.orthonormalized().inverse() * world_direction
+	if local_direction.length_squared() <= 0.000001:
+		return [local_origin, Vector3(0.0, 0.0, 1.0)]
+	return [local_origin, local_direction.normalized()]
+
+func _telemetry() -> CombatTelemetryScript:
+	if battle != null and battle.get("telemetry") != null:
+		return battle.telemetry
+	return _null_telemetry
+
+func _telemetry_id() -> String:
+	return "%s#%d" % [display_name, get_instance_id()]
+
+func _simulation_time() -> float:
+	var rate := 60.0
+	var simulation: Dictionary = combat_config.get("simulation", {})
+	if not simulation.is_empty():
+		rate = maxf(float(simulation.get("tick_rate", 60.0)), 1.0)
+	return float(_simulation_tick) / rate
+
+func _record_structural_telemetry(structural_result: Dictionary, hit_amount: float) -> void:
+	var telemetry := _telemetry()
+	if telemetry == null:
+		return
+	var target_id := _telemetry_id()
+	var now := _simulation_time()
+	var edge_records: Dictionary = structural_state.get("edge_records", {})
+	for raw_hit in structural_result.get("edges_hit", []):
+		var hit: Dictionary = raw_hit
+		var edge_id := str(hit.get("id", ""))
+		var record: Dictionary = edge_records.get(edge_id, {})
+		telemetry.record_edge_damage(
+			target_id, edge_id, float(hit.get("damage_applied", 0.0)),
+			str(record.get("girder_type", "")), str(record.get("material", "")),
+			str(context_weapon_id), hit_amount, now)
+	for raw_info in structural_result.get("severed_edges", []):
+		var info: Dictionary = raw_info
+		telemetry.record_sever(
+			target_id, str(info.get("edge_id", "")), str(info.get("girder_type", "")),
+			str(info.get("material", "")), str(info.get("weapon", "")), now)
+	for raw_section in structural_result.get("detached_sections", []):
+		var section: Dictionary = raw_section
+		telemetry.record_detachment(
+			target_id, str(section.get("section_id", "")), (section.get("node_ids", []) as Array).size(), now)
+
+var context_weapon_id: String = ""
 
 func _source_id_for(attacker) -> String:
 	if attacker == null or not is_instance_valid(attacker):
@@ -330,6 +396,9 @@ func _apply_core_structural_stats(core_stats: Dictionary) -> void:
 	if defense != null:
 		defense.reconfigure(stats, combat_config)
 		_refresh_defense_mirror()
+	# The core design lost girders, panels, and modules, so the ship has to be
+	# re-rendered from the surviving graph or the hull would still look whole.
+	_build_graph_visuals(_team_color())
 	_rebuild_mounts_after_prune()
 	_update_module_visual_visibility()
 	_update_status_bar()
@@ -375,6 +444,7 @@ func simulation_tick(delta: float) -> void:
 		return
 	_simulation_tick += 1
 	_engaged_this_tick = false
+	_update_visual_detail()
 	defense.tick(delta)
 	if design != null and bool(stats.get("graph_mode", false)) and velocity.length_squared() > 0.0001:
 		# Fatigue only modifies effective structural integrity in combat; it never severs edges on its own.
@@ -656,7 +726,8 @@ func _update_weapons(delta: float, target: ShipController) -> void:
 					did_hit,
 					damage_type,
 					damage_profile,
-					self
+					self,
+					index
 				)
 
 func _sync_formation(order: Dictionary) -> void:
@@ -857,6 +928,7 @@ func _die() -> void:
 	if not alive:
 		return
 	alive = false
+	_telemetry().record_kill(_telemetry_id(), _simulation_time())
 	velocity = Vector3.ZERO
 	angular_velocity = Vector3.ZERO
 	order_queue.clear()
@@ -874,9 +946,7 @@ func _die() -> void:
 	call_deferred("queue_free")
 
 func _team_color() -> Color:
-	if team == TEAM_PLAYER:
-		return Color("#38c7ff")
-	return Color("#ff6157")
+	return ShipVisualBuilderScript.team_color(Catalog.shipbuilding, team)
 
 func get_debug_state() -> Dictionary:
 	var mount_states: Array[Dictionary] = []
@@ -911,98 +981,7 @@ func _build_visuals() -> void:
 	_bar_vertical_offset = maxf(height * 1.25 + 2.2, 3.0)
 
 	var team_color := _team_color()
-	var hull_material := StandardMaterial3D.new()
-	hull_material.albedo_color = Color("#2c4a65").lerp(team_color, 0.34)
-	hull_material.metallic = 0.65
-	hull_material.roughness = 0.38
-	var armor_material := StandardMaterial3D.new()
-	armor_material.albedo_color = Color("#172a3d").lerp(team_color, 0.22)
-	armor_material.metallic = 0.55
-	armor_material.roughness = 0.45
-	var accent_material := StandardMaterial3D.new()
-	accent_material.albedo_color = team_color.darkened(0.28)
-	accent_material.metallic = 0.55
-	accent_material.roughness = 0.30
-	accent_material.emission_enabled = true
-	accent_material.emission = team_color
-	accent_material.emission_energy_multiplier = 0.65
-	var glow_material := StandardMaterial3D.new()
-	glow_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	glow_material.albedo_color = team_color.lightened(0.25)
-	glow_material.emission_enabled = true
-	glow_material.emission = team_color
-	glow_material.emission_energy_multiplier = 2.6
-
-	_add_box(self, Vector3(width * 0.34, height, length * 0.82), Vector3(0.0, 0.0, length * 0.04), hull_material)
-	_add_box(self, Vector3(width * 0.52, height * 0.32, length * 0.42), Vector3(-width * 0.34, -height * 0.10, length * 0.16), hull_material, deg_to_rad(-14.0))
-	_add_box(self, Vector3(width * 0.52, height * 0.32, length * 0.42), Vector3(width * 0.34, -height * 0.10, length * 0.16), hull_material, deg_to_rad(14.0))
-	_add_box(self, Vector3(width * 0.22, height * 0.72, length * 0.24), Vector3(0.0, -height * 0.05, -length * 0.42), hull_material)
-	_add_box(self, Vector3(width * 0.16, height * 0.55, length * 0.13), Vector3(0.0, height * 0.65, length * 0.02), accent_material)
-	_add_box(self, Vector3(width * 0.03, height * 0.10, length * 0.26), Vector3(-width * 0.18, height * 0.53, -length * 0.05), glow_material)
-	_add_box(self, Vector3(width * 0.03, height * 0.10, length * 0.26), Vector3(width * 0.18, height * 0.53, -length * 0.05), glow_material)
-
-	var module_entries: Array = stats.get("assigned_modules", [])
-	var engine_entries: Array = []
-	for raw_module in module_entries:
-		if raw_module is Dictionary and str((raw_module as Dictionary).get("category", "")) == "engine":
-			engine_entries.append(raw_module)
-	var engine_count: int = engine_entries.size()
-	var nozzle_width := clampf(width * 0.13, 0.0, 0.95)
-	var nozzle_height := clampf(height * 0.58, 0.0, 0.9)
-	for index in range(engine_count):
-		var engine_entry: Dictionary = engine_entries[index]
-		var engine_module_id := str(engine_entry.get("module_id", ""))
-		var local := ShipCalculator.engine_hardpoint_local(hull, index, engine_count)
-		if bool(stats.get("graph_mode", false)):
-			local = engine_entry.get("mount_origin", local)
-		var nozzle := _add_box(self, Vector3(nozzle_width * 1.25, nozzle_height * 1.25, length * 0.075), local, armor_material)
-		var glow := _add_box(self, Vector3(nozzle_width, nozzle_height, length * 0.03), local + Vector3(0.0, 0.0, length * 0.04 + 0.07), glow_material)
-		if not engine_module_id.is_empty():
-			if not _engine_visuals_by_module.has(engine_module_id):
-				_engine_visuals_by_module[engine_module_id] = []
-			(_engine_visuals_by_module[engine_module_id] as Array).append(nozzle)
-			(_engine_visuals_by_module[engine_module_id] as Array).append(glow)
-
-	var weapons: Array = stats.get("weapons", [])
-	var weapon_count := weapons.size()
-	for weapon in weapons:
-		var visual_index := int(weapon.get("visual_index", 0))
-		var local := ShipCalculator.weapon_hardpoint_local(hull, visual_index, weapon_count)
-		if weapon.has("mount_origin"):
-			local = weapon.get("mount_origin", local)
-		var mount_forward: Vector3 = weapon.get("mount_normal", Vector3(0.0, 0.0, -1.0))
-		if mount_forward.length_squared() <= 0.000001:
-			mount_forward = Vector3(0.0, 0.0, -1.0)
-		mount_forward = mount_forward.normalized()
-		var mount_base_basis := ModuleMountSystem.basis_for_forward(mount_forward)
-		var heavy := float(weapon.get("damage", 0.0)) >= 70.0
-		var turret_size := clampf(width * (0.12 if heavy else 0.085), 0.0, 0.95)
-		var barrel_length := clampf(length * (0.115 if heavy else 0.07), 0.0, 2.2)
-		var barrel_thickness := turret_size * (0.34 if heavy else 0.30)
-		var weapon_color := Color.from_string(str(weapon.get("color", "")), team_color)
-		var weapon_material := StandardMaterial3D.new()
-		weapon_material.albedo_color = weapon_color.darkened(0.35)
-		weapon_material.metallic = 0.65
-		weapon_material.roughness = 0.28
-		weapon_material.emission_enabled = true
-		weapon_material.emission = weapon_color
-		weapon_material.emission_energy_multiplier = 0.55
-		var mount_base := _add_box(self, Vector3(turret_size * 1.15, turret_size * 0.28, turret_size * 1.15), local - Vector3(0.0, turret_size * 0.12, 0.0), armor_material)
-		var weapon_module_id := str(weapon.get("module_id", ""))
-		if not weapon_module_id.is_empty():
-			_mount_base_visuals_by_module[weapon_module_id] = mount_base
-		var pivot := Node3D.new()
-		pivot.name = "MountPivot_%d" % visual_index
-		pivot.position = local
-		pivot.basis = mount_base_basis
-		add_child(pivot)
-		_add_box(pivot, Vector3(turret_size, turret_size * 0.55, turret_size), Vector3.ZERO, armor_material)
-		var barrel_center := Vector3(0.0, turret_size * 0.30, -barrel_length * 0.42)
-		_add_box(pivot, Vector3(barrel_thickness, barrel_thickness, barrel_length), barrel_center, weapon_material)
-		_mount_pivots[visual_index] = pivot
-		_mount_base_bases[visual_index] = mount_base_basis
-		_mount_local_origins[visual_index] = local + mount_base_basis * Vector3(0.0, turret_size * 0.30, 0.0)
-		_mount_muzzle_offsets[visual_index] = Vector3(0.0, turret_size * 0.30, -barrel_length * 0.92)
+	_build_graph_visuals(team_color)
 
 	var ring_radius := maxf(width * 0.92, length * 0.62)
 	var torus := TorusMesh.new()
@@ -1043,6 +1022,88 @@ func _build_visuals() -> void:
 	_shield_bubble.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_shield_bubble)
 
+## Renders the ship from its blueprint graph through the same builder the
+## shipyard editor uses, so a design looks identical in the editor and in battle.
+func _build_graph_visuals(team_color: Color) -> void:
+	_mount_pivots.clear()
+	_mount_base_bases.clear()
+	_mount_muzzle_offsets.clear()
+	_mount_local_origins.clear()
+	_mount_base_visuals_by_module.clear()
+	_engine_visuals_by_module.clear()
+	if _ship_visual_root != null and is_instance_valid(_ship_visual_root):
+		remove_child(_ship_visual_root)
+		_ship_visual_root.queue_free()
+	_ship_visual_root = Node3D.new()
+	_ship_visual_root.name = "ShipGraphVisuals"
+	add_child(_ship_visual_root)
+	if design == null:
+		return
+	var result: Dictionary = ShipVisualBuilderScript.build(_ship_visual_root, {
+		"design": design,
+		"config": Catalog.shipbuilding,
+		"combat_config": combat_config,
+		"components": Catalog.components,
+		"detail": _visual_detail,
+		"team_color": team_color,
+		"show_nodes": bool(_visual_config().get("battle_node_joints", true))
+	})
+	_last_visual_result = result
+	var module_nodes: Dictionary = result.get("module_nodes", {})
+	var weapon_pivots: Dictionary = result.get("weapon_pivots", {})
+	for raw_weapon in stats.get("weapons", []):
+		if not (raw_weapon is Dictionary):
+			continue
+		var weapon: Dictionary = raw_weapon
+		var module_id := str(weapon.get("module_id", ""))
+		var visual_index := int(weapon.get("visual_index", 0))
+		var pivot_info: Dictionary = weapon_pivots.get(module_id, {})
+		if pivot_info.is_empty():
+			continue
+		var pivot: Node3D = pivot_info.get("pivot", null)
+		if pivot == null or not is_instance_valid(pivot):
+			continue
+		_mount_pivots[visual_index] = pivot
+		_mount_base_bases[visual_index] = pivot_info.get("base_basis", Basis.IDENTITY)
+		_mount_muzzle_offsets[visual_index] = pivot_info.get("muzzle_offset", Vector3.ZERO)
+		_mount_local_origins[visual_index] = pivot.position
+		_mount_base_visuals_by_module[module_id] = pivot_info.get("holder", module_nodes.get(module_id, null))
+	for raw_module in stats.get("assigned_modules", []):
+		if not (raw_module is Dictionary):
+			continue
+		var module: Dictionary = raw_module
+		if str(module.get("category", "")) != "engine":
+			continue
+		var module_id := str(module.get("module_id", ""))
+		if module_nodes.has(module_id):
+			_engine_visuals_by_module[module_id] = [module_nodes[module_id]]
+
+func _visual_config() -> Dictionary:
+	return Catalog.shipbuilding.get("visuals", {})
+
+## Distance-based detail reduction: the battle view uses the exact same
+## graph-to-visual builder as the shipyard, only dropping girder profile
+## detail and outer panel skins once the RTS camera pulls far away.
+func _update_visual_detail() -> void:
+	var camera := get_viewport().get_camera_3d() if is_inside_tree() else null
+	if camera == null:
+		return
+	var detail_config: Dictionary = _visual_config().get("detail", {})
+	var full_distance := float(detail_config.get("full_distance", 55.0))
+	var reduced_distance := maxf(float(detail_config.get("reduced_distance", full_distance + 30.0)), full_distance)
+	var distance := camera.global_position.distance_to(global_position)
+	var next_detail := _visual_detail
+	if _visual_detail == ShipVisualBuilderScript.DETAIL_FULL and distance > reduced_distance:
+		next_detail = ShipVisualBuilderScript.DETAIL_REDUCED
+	elif _visual_detail == ShipVisualBuilderScript.DETAIL_REDUCED and distance < full_distance:
+		next_detail = ShipVisualBuilderScript.DETAIL_FULL
+	if next_detail == _visual_detail:
+		return
+	_visual_detail = next_detail
+	_build_graph_visuals(_team_color())
+
+func get_visual_result() -> Dictionary:
+	return _last_visual_result
 func _build_status_bar() -> void:
 	_status_anchor = Node3D.new()
 	_status_anchor.top_level = true

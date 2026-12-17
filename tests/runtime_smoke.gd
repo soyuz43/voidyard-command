@@ -3,6 +3,7 @@ extends Node
 const MainScene = preload("res://scenes/main.tscn")
 const MountComponentScript = preload("res://scripts/combat/components/mount_component.gd")
 const OrderQueueComponentScript = preload("res://scripts/combat/components/order_queue_component.gd")
+const ShipVisualBuilderScript = preload("res://scripts/shipbuilding/ship_visual_builder.gd")
 
 var _checks: int = 0
 var _failures: Array[String] = []
@@ -345,6 +346,36 @@ func _run() -> void:
 	)
 	GameState.save_path = test_save_path
 
+	var shipyard_visuals: Dictionary = editor.get_visual_result()
+	_check(
+		shipyard._silhouette_button != null and not editor.silhouette_enabled
+		and shipyard._silhouette_button.text == "SILHOUETTE [H]"
+		and int(shipyard_visuals.get("counts", {}).get("girders", 0)) > 0
+		and int(shipyard_visuals.get("counts", {}).get("panels", 0)) > 0
+		and int(shipyard_visuals.get("counts", {}).get("modules", 0)) > 0
+		and int(shipyard_visuals.get("counts", {}).get("joints", 0)) > 0
+		and int(editor._last_debug_counts.get("grid_lines", 0)) > 0,
+		"Shipyard defaults to skeleton view with data-driven girder, panel, module, joint, and grid geometry."
+	)
+	shipyard._on_silhouette_pressed()
+	_check(
+		editor.silhouette_enabled and shipyard._silhouette_button.button_pressed
+		and shipyard._silhouette_button.text == "SILHOUETTE ON [H]"
+		and int(editor.get_visual_result().get("counts", {}).get("silhouette", 0)) == 1
+		and editor._visual_root.get_node_or_null("ShipGraphVisuals/ShipVisuals/HullSilhouette") != null,
+		"Silhouette button adds the filled hull outline through the shared visual builder."
+	)
+	var silhouette_key := InputEventKey.new()
+	silhouette_key.keycode = KEY_H
+	silhouette_key.pressed = true
+	shipyard._unhandled_key_input(silhouette_key)
+	_check(
+		not editor.silhouette_enabled and not shipyard._silhouette_button.button_pressed
+		and shipyard._silhouette_button.text == "SILHOUETTE [H]"
+		and int(editor.get_visual_result().get("counts", {}).get("silhouette", 0)) == 0,
+		"Pressing H toggles the hull-silhouette view back to the default skeleton mode."
+	)
+
 	var graph_built_design: ShipDesign = shipyard._design.duplicate_design()
 	main._show_battle(graph_built_design)
 	await get_tree().process_frame
@@ -386,6 +417,49 @@ func _run() -> void:
 		and absf(graph_player_ship.max_speed - float(expected_battle_stats.get("max_speed", 0.0))) < 0.001,
 		"Spawned graph-built ship carries the solver aggregate into flight simulation."
 	)
+	var enemy_visual_ship: ShipController = battle._enemy_ships[0]
+	var player_visual_result: Dictionary = graph_player_ship.get_visual_result()
+	var enemy_visual_result: Dictionary = enemy_visual_ship.get_visual_result()
+	var player_bounds := _visual_bounds_size(player_visual_result)
+	var enemy_bounds := _visual_bounds_size(enemy_visual_result)
+	_check(
+		graph_player_ship.get_node_or_null("ShipGraphVisuals/ShipVisuals") != null
+		and enemy_visual_ship.get_node_or_null("ShipGraphVisuals/ShipVisuals") != null
+		and int(player_visual_result.get("counts", {}).get("girders", 0)) == battle._player_design.edges.size()
+		and int(player_visual_result.get("counts", {}).get("panels", 0)) == battle._player_design.panels.size()
+		and int(player_visual_result.get("counts", {}).get("modules", 0)) == battle._player_design.modules.size()
+		and int(enemy_visual_result.get("counts", {}).get("girders", 0)) == battle._enemy_design.edges.size()
+		and int(player_visual_result.get("counts", {}).get("girders", 0)) != int(enemy_visual_result.get("counts", {}).get("girders", 0))
+		and player_bounds.distance_to(enemy_bounds) > 0.5,
+		"Battle ships render from their own blueprint graphs through the shared builder with distinct silhouettes and bounds."
+	)
+	var player_team_color: Color = graph_player_ship._team_color()
+	var enemy_team_color: Color = enemy_visual_ship._team_color()
+	_check(
+		player_team_color.is_equal_approx(ShipVisualBuilderScript.team_color(Catalog.shipbuilding, 0))
+		and enemy_team_color.is_equal_approx(ShipVisualBuilderScript.team_color(Catalog.shipbuilding, 1))
+		and _color_difference(player_team_color, enemy_team_color) > 0.15,
+		"Battle team tint resolves from shipbuilding data and is visibly distinct between friendly and hostile ships."
+	)
+	battle._camera.distance = 120.0
+	battle._camera._update_camera()
+	battle.advance_simulation(1.0 / 60.0)
+	_check(
+		graph_player_ship._visual_detail == ShipVisualBuilderScript.DETAIL_REDUCED
+		and int(graph_player_ship.get_visual_result().get("counts", {}).get("girders", 0)) == battle._player_design.edges.size(),
+		"Far RTS camera distance rebuilds the same graph at reduced detail without changing blueprint node counts."
+	)
+	battle._camera.distance = 30.0
+	battle._camera._update_camera()
+	battle.advance_simulation(1.0 / 60.0)
+	_check(
+		graph_player_ship._visual_detail == ShipVisualBuilderScript.DETAIL_FULL
+		and int(graph_player_ship.get_visual_result().get("counts", {}).get("girders", 0)) == battle._player_design.edges.size(),
+		"Close camera distance restores full girder detail through the same shared graph-to-visual path."
+	)
+	battle._camera.distance = 116.0
+	battle._camera._update_camera()
+	battle.advance_simulation(1.0 / 60.0)
 
 	var mover: ShipController = battle._player_ships[0]
 	var start_position := mover.global_position
@@ -437,6 +511,7 @@ func _run_tactical_scenarios(main, trial_design: ShipDesign) -> void:
 	await _scenario_structural_severing_detachment(main)
 	await _scenario_structural_subsystem_loss(main)
 	await _scenario_spaced_armor_penetration(main)
+	await _scenario_tuned_focus_fire(main)
 
 func _open_paused_battle(main, design: ShipDesign):
 	main._show_battle(design.duplicate_design())
@@ -524,6 +599,22 @@ func _scenario_turret_traversal(main, trial_design: ShipDesign) -> void:
 	_check(total_shots > 0, "Turrets fire after completing traversal and acquisition.")
 	_check(max_yaw_deg >= 85.0, "Turret yaw tracks the target across its firing arc.")
 	_check(states_observed.has("idle") and states_observed.has("acquiring") and states_observed.has("tracking") and states_observed.has("firing") and states_observed.has("cooldown"), "Fire-control FSM visits Idle, Acquiring, Tracking, Firing, and Cooldown.")
+	battle._toggle_debug_overlay()
+	battle._refresh_hud()
+	var telemetry_report: String = battle.get_telemetry_report_text()
+	_check(
+		battle._debug_enabled and battle._telemetry_panel != null and battle._telemetry_panel.visible
+		and battle._telemetry_label != null and battle._telemetry_label.text.contains("heavy threshold")
+		and battle._telemetry_label.text.contains("hits") and battle._telemetry_label.text.contains("dmg"),
+		"F3 debug overlay shows the combat telemetry HUD with per-engagement hit and damage counters."
+	)
+	_check(
+		not telemetry_report.is_empty() and telemetry_report.contains("TELEMETRY ")
+		and telemetry_report.contains("time_to_first_hit=") and telemetry_report.contains("edge_damage_concentration="),
+		"Battle telemetry is also exposed as a complete console/report string."
+	)
+	battle._toggle_debug_overlay()
+	_check(not battle._debug_enabled and not battle._telemetry_panel.visible, "Disabling F3 hides the telemetry HUD panel.")
 
 func _scenario_flanking_differential(main, trial_design: ShipDesign) -> void:
 	var battle = await _open_paused_battle(main, trial_design)
@@ -822,12 +913,16 @@ func _scenario_structural_severing_detachment(main) -> void:
 	}
 	var height := float((target.hull.get("dimensions", {}) as Dictionary).get("height", 1.0))
 	var geometry: Dictionary = (target.combat_config.get("structural", {}) as Dictionary).get("geometry", {})
-	var aim_height := height * float(geometry.get("aim_height_fraction", 0.45))
+	# Mounts cycle through the configured aim heights, so the battery covers both
+	# the upper and the lower rail instead of only the band above the centreline.
+	var aim_fractions: Array = geometry.get("aim_height_fractions", [float(geometry.get("aim_height_fraction", 0.45))])
+	var weapons_before := int(target.stats.get("weapon_count", 0))
 	var shots := 0
 	var first_detachment_shot := -1
 	var first_section = null
 	var section = null
-	while target.alive and shots < 9:
+	while target.alive and shots < 40:
+		var aim_height := height * float(aim_fractions[shots % aim_fractions.size()])
 		var ray_origin := target.global_position + Vector3(0.0, aim_height, -20.0)
 		var impact_point := target.global_position + Vector3(0.0, aim_height, 0.0)
 		target.apply_damage(96.0, impact_point, Vector3(0.0, 0.0, 1.0), "kinetic", profile, attacker, ray_origin)
@@ -843,7 +938,7 @@ func _scenario_structural_severing_detachment(main) -> void:
 					break
 			break
 	_check(
-		target.alive and first_detachment_shot > 0 and first_detachment_shot <= 6 and section != null,
+		target.alive and first_detachment_shot > 0 and first_detachment_shot <= 30 and section != null,
 		"Sustained fore-arc heavy fire severs stock mid-section girders and detaches a section within the engagement window."
 	)
 	_check(
@@ -895,6 +990,27 @@ func _scenario_structural_severing_detachment(main) -> void:
 			and section.global_transform.basis.get_euler().distance_to(start_basis.get_euler()) > 0.0001,
 			"Detached section drifts and spins as an independent rigid body."
 		)
+		_check(
+			section.team == target.team and section.get_node_or_null("SectionVisuals") != null,
+			"Detached section retains its team and shared graph-rendered visuals."
+		)
+	_check(
+		battle._detachment_banner_panel != null and battle._detachment_banner_panel.visible
+		and battle._detachment_banner_label != null
+		and battle._detachment_banner_label.text.contains("HULL BREACH")
+		and battle._detachment_banner_label.text.contains("detached"),
+		"Detachment raises a readable HULL BREACH banner naming the detached section."
+	)
+	var prior_focus_selection: Array[ShipController] = battle._selected_ships.duplicate()
+	var focus_selection: Array[ShipController] = [target]
+	battle._selected_ships = focus_selection
+	get_tree().paused = false
+	battle._start_detachment_focus_assist(target, section, Vector3(250.0, 0.0, 250.0))
+	var focus_assist_started: bool = battle._focus_assist_time > 0.0
+	get_tree().paused = true
+	battle._focus_assist_time = 0.0
+	battle._selected_ships = prior_focus_selection
+	_check(focus_assist_started, "An off-screen detachment starts a brief camera focus assist when the parent ship is selected or on-screen.")
 	_check(
 		int(target.stats.get("engine_count", -1)) == 0 and float(target.stats.get("thrust", 0.0)) <= 0.001
 		and target.max_speed <= 0.001 and target.velocity.length() <= 0.001,
@@ -904,9 +1020,14 @@ func _scenario_structural_severing_detachment(main) -> void:
 		section != null and int(section.stats.get("engine_count", 0)) > 0 and float(section.stats.get("thrust", 0.0)) > 0.0,
 		"Detached engine section retains recalculated thrust data for its rigid-body mass."
 	)
+	# Weapon mounts have to be rebuilt from whatever island survived, and no
+	# weapon may be invented or lost in the process.
+	var section_weapons := 0
+	for raw_section in battle.get_detached_sections():
+		section_weapons += int(raw_section.stats.get("weapon_count", 0))
 	_check(
-		int(target.stats.get("weapon_count", 0)) >= 1
-		and target.mount_components.size() == int(target.stats.get("weapon_count", 0)),
+		target.mount_components.size() == int(target.stats.get("weapon_count", 0))
+		and int(target.stats.get("weapon_count", 0)) + section_weapons == weapons_before,
 		"Core ship rebuilds its weapon mounts from the remaining island only."
 	)
 	var log_lines: Array[String] = battle.get_battle_log()
@@ -1114,6 +1235,110 @@ func _fire_armor_probe(ship: ShipController, attacker) -> Dictionary:
 	var impact_point := ship.global_position + Vector3(0.0, 0.0, -1.0)
 	return ship.apply_damage(32.0, impact_point, Vector3(-1.0, 0.0, 0.0), "kinetic", profile, attacker, ray_origin)
 
+func _scenario_tuned_focus_fire(main) -> void:
+	var steel := await _measure_runtime_focus_fire(main, "steel")
+	var aluminum := await _measure_runtime_focus_fire(main, "aluminum")
+	var steel_time := float(steel.get("time", -1.0))
+	var aluminum_time := float(aluminum.get("time", -1.0))
+	_check(
+		str(steel.get("edge", "")) == "e014" and str(steel.get("material", "")) == "steel"
+		and str(steel.get("girder_type", "")) == "keel_beam"
+		and steel_time >= 15.0 and steel_time <= 25.0
+		and float(steel.get("concentration", 0.0)) >= 0.95
+		and float(steel.get("concentration_at_sever", 0.0)) >= 0.95
+		and int(steel.get("heavy_before_sever", 0)) > 0
+		and bool(steel.get("team_tint_distinct", false)),
+		"Sustained nominal rail fire concentrates on e014 and severs a steel keel inside the tuned 15-25s window."
+	)
+	_check(
+		str(aluminum.get("edge", "")) == "e014" and str(aluminum.get("material", "")) == "aluminum"
+		and str(aluminum.get("girder_type", "")) == "keel_beam"
+		and aluminum_time > 0.0 and aluminum_time < steel_time * 0.85
+		and float(aluminum.get("concentration", 0.0)) >= 0.95
+		and float(aluminum.get("concentration_at_sever", 0.0)) >= 0.95,
+		"Aluminum keel severs meaningfully faster than steel under identical focused heavy fire."
+	)
+
+func _measure_runtime_focus_fire(main, material_id: String) -> Dictionary:
+	var base_design: ShipDesign = Catalog.make_default_design("leviathan_destroyer")
+	var design: ShipDesign = base_design if material_id == "steel" else _retint_keel_design(base_design, material_id)
+	var battle = await _open_paused_battle(main, design)
+	var target: ShipController = battle._player_ships[0]
+	var attacker: ShipController = battle._player_ships[1]
+	_park_ship(attacker, Vector3(400.0, 0.0, 400.0))
+	_park_ship(battle._enemy_ships[0], Vector3(400.0, 0.0, 400.0))
+	_park_ship(battle._enemy_ships[1], Vector3(400.0, 0.0, 400.0))
+	_stage_ship(target, Vector3.ZERO, 0.0)
+	target.max_speed = 0.0
+	target.sensor_range = 0.0
+	target.set_roe_stance("hold_fire")
+
+	var team_tint_distinct := true
+	if material_id == "steel":
+		var player_color := _first_edge_albedo(target)
+		var enemy_color := _first_edge_albedo(battle._enemy_ships[0])
+		team_tint_distinct = player_color.a > 0.0 and enemy_color.a > 0.0 and _color_difference(player_color, enemy_color) > 0.15
+
+	var component: Dictionary = Catalog.get_component("rail_cannon")
+	var component_config: Dictionary = Catalog.get_combat_config()
+	var damage_type := str(component.get("damage_type", "kinetic"))
+	var type_entry: Dictionary = component_config.get("damage_types", {}).get(damage_type, {})
+	var profile := {
+		"shield_penetration": clampf(float(type_entry.get("shield_penetration", 0.0)) + float(component.get("shield_penetration_bonus", 0.0)), 0.0, 0.95),
+		"armor_penetration": maxf(0.0, float(type_entry.get("armor_penetration", 0.0)) + float(component.get("armor_penetration_bonus", 0.0))),
+		"shield_damage_multiplier": float(type_entry.get("shield_damage_multiplier", 1.0)),
+		"armor_damage_multiplier": float(type_entry.get("armor_damage_multiplier", 1.0)),
+		"weapon_name": str(component.get("name", "Rail Cannon")),
+		"weapon_id": "rail_cannon"
+	}
+	var damage := float(component.get("damage", 0.0))
+	var fire_rate := maxf(float(component.get("fire_rate", 0.0)), 0.001)
+	var accuracy := float(component.get("accuracy", 0.0))
+	var geometry: Dictionary = (component_config.get("structural", {}) as Dictionary).get("geometry", {})
+	var height := float((target.hull.get("dimensions", {}) as Dictionary).get("height", 1.0))
+	var fractions: Array = geometry.get("aim_height_fractions", [0.45])
+	var aim_height := height * float(fractions[0] if not fractions.is_empty() else 0.45)
+	var aim_station_z := -0.5
+	var aim_point := target.global_position + Vector3(0.0, aim_height, aim_station_z)
+	var muzzle := target.global_position + Vector3(40.0, aim_height, aim_station_z)
+	var direction := Vector3(-1.0, 0.0, 0.0)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 1337
+	var cycle := 1.0 / fire_rate
+	var dt := 1.0 / 60.0
+	var elapsed := 0.0
+	var next_shot := 0.0
+	var shots := 0
+	var hits := 0
+	while elapsed < 40.0 and target.alive:
+		battle.advance_simulation(dt)
+		if elapsed >= next_shot:
+			next_shot += cycle
+			shots += 1
+			if rng.randf() <= accuracy:
+				hits += 1
+				target.apply_damage(damage, aim_point, direction, damage_type, profile, null, muzzle)
+				if bool((target.structural_state.get("edge_severed", {}) as Dictionary).get("e014", false)):
+					break
+		elapsed += dt
+
+	var target_id := target._telemetry_id()
+	var record: Dictionary = battle.telemetry.get_engagement(target_id)
+	var sever_details: Array = record.get("severed_edge_details", [])
+	var first_detail: Dictionary = sever_details[0] if not sever_details.is_empty() else {}
+	return {
+		"edge": str(record.get("first_sever_edge", "")),
+		"material": str(first_detail.get("material", "")),
+		"girder_type": str(first_detail.get("girder_type", "")),
+		"time": float(record.get("first_sever_time", -1.0)),
+		"concentration": battle.telemetry.concentration(target_id),
+		"concentration_at_sever": battle.telemetry.concentration_at_first_sever(target_id),
+		"heavy_before_sever": int(record.get("heavy_keel_hits_before_first_sever", 0)),
+		"shots": shots,
+		"hits": hits,
+		"team_tint_distinct": team_tint_distinct
+	}
+
 func _make_subsystem_test_design() -> ShipDesign:
 	var graph := {
 		"version": 2,
@@ -1177,6 +1402,47 @@ func _make_armor_test_design(spaced: bool) -> ShipDesign:
 		"fatigue": {}
 	}
 	return ShipDesign.from_dict(graph, Catalog.shipbuilding)
+
+func _retint_keel_design(design: ShipDesign, material_id: String) -> ShipDesign:
+	var copy: ShipDesign = design.duplicate_design()
+	var data: Dictionary = MaterialLibrary.load_config(Catalog.shipbuilding)
+	for raw_edge in copy.edges:
+		var edge: Dictionary = raw_edge
+		if str(edge.get("girder_type", "")) != "keel_beam":
+			continue
+		edge["material"] = material_id
+		var effective: Dictionary = MaterialLibrary.effective_girder("keel_beam", material_id, data)
+		edge["section_rating"] = float(effective.get("strength_rating", 0.0))
+	return copy
+
+func _visual_bounds_size(result: Dictionary) -> Vector3:
+	return (result.get("bounds_max", Vector3.ZERO) as Vector3) - (result.get("bounds_min", Vector3.ZERO) as Vector3)
+
+func _color_difference(first: Color, second: Color) -> float:
+	return absf(first.r - second.r) + absf(first.g - second.g) + absf(first.b - second.b)
+
+func _first_edge_albedo(ship: ShipController) -> Color:
+	var edge_nodes: Dictionary = ship.get_visual_result().get("edge_nodes", {})
+	var keys: Array = edge_nodes.keys()
+	keys.sort()
+	for raw_key in keys:
+		var color := _first_mesh_color(edge_nodes.get(raw_key, null))
+		if color.a > 0.0:
+			return color
+	return Color(0.0, 0.0, 0.0, 0.0)
+
+func _first_mesh_color(node) -> Color:
+	if node == null or not is_instance_valid(node):
+		return Color(0.0, 0.0, 0.0, 0.0)
+	if node is MeshInstance3D:
+		var mesh_instance: MeshInstance3D = node
+		if mesh_instance.material_override is StandardMaterial3D:
+			return (mesh_instance.material_override as StandardMaterial3D).albedo_color
+	for child in node.get_children():
+		var color := _first_mesh_color(child)
+		if color.a > 0.0:
+			return color
+	return Color(0.0, 0.0, 0.0, 0.0)
 
 func _ensure_temp_dir() -> void:
 	var directory := ProjectSettings.globalize_path("res://.userdata")

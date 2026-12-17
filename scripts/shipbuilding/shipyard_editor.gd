@@ -1,6 +1,8 @@
 class_name ShipyardEditor
 extends Control
 
+const ShipVisualBuilderScript = preload("res://scripts/shipbuilding/ship_visual_builder.gd")
+
 signal graph_changed
 signal selection_changed(selection_type: String, selection_id: String)
 signal hover_changed(text: String)
@@ -36,7 +38,10 @@ var selected_mount_normal: String = "+x"
 var selection_type: String = ""
 var selection_id: String = ""
 var debug_enabled: bool = false
+var silhouette_enabled: bool = false
 var hover_text: String = ""
+var hover_type: String = ""
+var hover_id: String = ""
 
 var _graph: SkeletonGraph
 var _undo_stack: Array[Dictionary] = []
@@ -47,7 +52,6 @@ var _viewport: SubViewport
 var _world_root: Node3D
 var _camera: Camera3D
 var _visual_root: Node3D
-var _base_grid: MeshInstance3D
 var _debug_root: Node3D
 var _camera_target: Vector3 = Vector3.ZERO
 var _camera_yaw: float = 0.0
@@ -58,6 +62,7 @@ var _dragging_pan: bool = false
 var _last_mouse: Vector2 = Vector2.ZERO
 var _status_banner: Label
 var _last_debug_counts: Dictionary = {}
+var _last_visual_result: Dictionary = {}
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_PASS
@@ -430,6 +435,10 @@ func _fit_camera_to_design() -> void:
 		maximum = maximum.max(point)
 	_camera_target = (minimum + maximum) * 0.5
 	_camera_distance = clampf((maximum - minimum).length() * 1.8 + 4.0, 5.0, 70.0)
+	# Default framing is a profile view with a small yaw so the depth axis reads
+	# instead of collapsing the ship into a flat silhouette.
+	_camera_yaw = 0.42
+	_camera_pitch = 0.24
 	_update_camera_transform()
 
 func _on_viewport_input(event: InputEvent) -> void:
@@ -541,20 +550,65 @@ func hit_test(screen_position: Vector2) -> Dictionary:
 			best_edge = str(edge.get("id", ""))
 	if not best_edge.is_empty():
 		return {"type": "edge", "id": best_edge}
+	var best_module := ""
+	var best_module_distance := 14.0
+	for raw_module in _graph.modules:
+		var module: Dictionary = raw_module
+		var module_node := _graph.get_node(str(module.get("node", "")))
+		if module_node.is_empty():
+			continue
+		var module_world := SkeletonGraph.array_to_vector(module_node.get("pos", []))
+		var module_distance := _camera.unproject_position(module_world).distance_to(screen_position)
+		if module_distance <= best_module_distance:
+			best_module_distance = module_distance
+			best_module = str(module.get("id", ""))
+	if not best_module.is_empty():
+		return {"type": "module", "id": best_module}
 	return {}
 
 func _update_hover(screen_position: Vector2) -> void:
 	var hit := hit_test(screen_position)
 	var next_text := ""
-	if not hit.is_empty() and str(hit.get("type", "")) == "edge":
-		next_text = get_hover_text_for_edge(str(hit.get("id", "")))
-	elif not hit.is_empty() and str(hit.get("type", "")) == "node":
-		var node := _graph.get_node(str(hit.get("id", "")))
-		var pos := SkeletonGraph.array_to_vector(node.get("pos", []))
-		next_text = "NODE %s | (%.2f, %.2f, %.2f)" % [str(hit.get("id", "")), pos.x, pos.y, pos.z]
+	var next_type := ""
+	var next_id := ""
+	if not hit.is_empty():
+		next_type = str(hit.get("type", ""))
+		next_id = str(hit.get("id", ""))
+	match next_type:
+		"edge":
+			next_text = get_hover_text_for_edge(next_id)
+		"node":
+			var node := _graph.get_node(next_id)
+			var pos := SkeletonGraph.array_to_vector(node.get("pos", []))
+			next_text = "NODE %s | (%.2f, %.2f, %.2f)" % [next_id, pos.x, pos.y, pos.z]
+		"panel":
+			next_text = _hover_text_for_panel(next_id)
+		"module":
+			next_text = _hover_text_for_module(next_id)
 	if next_text != hover_text:
 		hover_text = next_text
 		hover_changed.emit(hover_text)
+	if next_type != hover_type or next_id != hover_id:
+		hover_type = next_type
+		hover_id = next_id
+		_rebuild_visuals()
+
+func _hover_text_for_panel(panel_id: String) -> String:
+	for panel in _graph.panels:
+		if str(panel.get("id", "")) != panel_id:
+			continue
+		return "PANEL %s | %s | face %s | thickness %.2f" % [
+			panel_id, str(panel.get("material", "")), str(panel.get("face", "")), float(panel.get("thickness", 0.0))]
+	return ""
+
+func _hover_text_for_module(module_id: String) -> String:
+	for module in _graph.modules:
+		if str(module.get("id", "")) != module_id:
+			continue
+		var component: Dictionary = Catalog.get_component(str(module.get("type", "")))
+		return "MODULE %s | %s | %s" % [
+			module_id, str(component.get("name", module.get("type", ""))), str(component.get("category", ""))]
+	return ""
 
 func _point_segment_distance(point: Vector2, first: Vector2, second: Vector2) -> float:
 	var segment := second - first
@@ -588,164 +642,119 @@ func _rebuild_visuals() -> void:
 	_update_status_banner()
 	if _graph == null:
 		return
-	_base_grid = _build_grid_mesh(Color(0.26, 0.56, 0.78, 0.24), 10.0, grid_unit, false)
-	_visual_root.add_child(_base_grid)
+	_build_grid()
 	var edge_results: Dictionary = _edge_result_map()
-	_build_node_visuals()
-	_build_edge_visuals(edge_results)
-	_build_panel_visuals()
-	_build_module_visuals()
+	_build_ship_visuals(edge_results)
 	if debug_enabled:
 		_build_debug_overlay(edge_results)
 
-func _build_node_visuals() -> void:
-	for node in _graph.nodes:
-		var node_id := str(node.get("id", ""))
-		var position := SkeletonGraph.array_to_vector(node.get("pos", []))
-		var sphere := SphereMesh.new()
-		sphere.radius = 0.085
-		sphere.height = 0.17
-		sphere.radial_segments = 12
-		sphere.rings = 6
-		var instance := MeshInstance3D.new()
-		instance.mesh = sphere
-		instance.position = position
-		var color := Color("#f3c94f") if node_id == MaterialLibrary.get_core_node_id(config) else Color("#b8d8ee")
-		if selection_type == "node" and selection_id == node_id:
-			color = Color("#7df9ff")
-		elif not _edge_start_node.is_empty() and _edge_start_node == node_id:
-			color = Color("#ffb35c")
-		instance.material_override = _make_material(color, 0.5)
-		instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_visual_root.add_child(instance)
+func _build_grid() -> void:
+	var grid_config: Dictionary = config.get("visuals", {}).get("grid", {})
+	var extent := float(grid_config.get("extent", 10.0))
+	var major_every := maxi(int(grid_config.get("major_every", 4)), 1)
+	var minor_color := Color.from_string(str(grid_config.get("minor_color", "#2a5d86")), Color("#2a5d86"))
+	minor_color.a = float(grid_config.get("minor_alpha", 0.22))
+	var major_color := Color.from_string(str(grid_config.get("major_color", "#5fb4e6")), Color("#5fb4e6"))
+	major_color.a = float(grid_config.get("major_alpha", 0.52))
+	_visual_root.add_child(_build_grid_mesh(minor_color, extent, grid_unit, false))
+	_visual_root.add_child(_build_grid_mesh(major_color, extent, grid_unit * float(major_every), false))
+	_build_axis_cue(grid_config, extent)
+	_last_debug_counts["grid_lines"] = int(ceil(2.0 * extent / maxf(grid_unit, 0.001))) * 2 + 2
 
-func _build_edge_visuals(edge_results: Dictionary) -> void:
-	for edge in _graph.edges:
-		var edge_id := str(edge.get("id", ""))
-		var first_node := _graph.get_node(str(edge.get("a", "")))
-		var second_node := _graph.get_node(str(edge.get("b", "")))
-		if first_node.is_empty() or second_node.is_empty():
-			continue
-		var first := SkeletonGraph.array_to_vector(first_node.get("pos", []))
-		var second := SkeletonGraph.array_to_vector(second_node.get("pos", []))
-		var delta := second - first
-		var length := delta.length()
-		if length <= 0.0001:
-			continue
-		var direction := delta / length
-		var effective := MaterialLibrary.effective_girder(str(edge.get("girder_type", "")), str(edge.get("material", "")), config)
-		var color := Color.from_string(str(effective.get("color", "#78a9c8")), Color("#78a9c8")).lerp(
-			Color.from_string(str(effective.get("material_color", "#ffffff")), Color.WHITE), 0.28
-		)
-		var result: Dictionary = edge_results.get(edge_id, {})
-		if debug_enabled and not result.is_empty():
-			color = MaterialLibrary.stress_color(str(result.get("classification", "")), config)
+func _build_axis_cue(grid_config: Dictionary, extent: float) -> void:
+	var axis_color := Color.from_string(str(grid_config.get("axis_color", "#ffd166")), Color("#ffd166"))
+	axis_color.a = float(grid_config.get("axis_alpha", 0.85))
+	var width := maxf(float(grid_config.get("axis_width", 0.035)), 0.005)
+	var material := _make_unshaded_material(axis_color)
+	# X and Y axes of the build plane, plus a short stub along +Z so the player
+	# can tell which way the depth slider is pushing new geometry.
+	_visual_root.add_child(_add_axis_bar(Vector3(extent * 2.0, width, width), Vector3(0.0, 0.0, depth_offset), material))
+	_visual_root.add_child(_add_axis_bar(Vector3(width, extent * 2.0, width), Vector3(0.0, 0.0, depth_offset), material))
+	_visual_root.add_child(_add_axis_bar(Vector3(width, width, 1.2), Vector3(0.0, 0.0, depth_offset + 0.6), material))
+	var tip := MeshInstance3D.new()
+	var cone := CylinderMesh.new()
+	cone.top_radius = 0.0
+	cone.bottom_radius = 0.12
+	cone.height = 0.3
+	cone.radial_segments = 10
+	tip.mesh = cone
+	tip.material_override = material
+	tip.position = Vector3(0.0, 0.0, depth_offset + 1.35)
+	tip.rotation_degrees = Vector3(90.0, 0.0, 0.0)
+	tip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_visual_root.add_child(tip)
+
+func _add_axis_bar(size: Vector3, center: Vector3, material: Material) -> MeshInstance3D:
+	var mesh := BoxMesh.new()
+	mesh.size = size
+	var instance := MeshInstance3D.new()
+	instance.mesh = mesh
+	instance.material_override = material
+	instance.position = center
+	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return instance
+
+func _build_ship_visuals(edge_results: Dictionary) -> void:
+	if design == null:
+		return
+	var holder := Node3D.new()
+	holder.name = "ShipGraphVisuals"
+	holder.basis = ShipVisualBuilderScript.combat_to_graph_basis()
+	_visual_root.add_child(holder)
+	var result: Dictionary = ShipVisualBuilderScript.build(holder, {
+		"design": design,
+		"config": config,
+		"combat_config": Catalog.get_combat_config(),
+		"components": Catalog.components,
+		"detail": ShipVisualBuilderScript.DETAIL_FULL,
+		"selection_type": selection_type,
+		"selection_id": selection_id,
+		"silhouette": silhouette_enabled
+	})
+	_last_visual_result = result
+	var edge_nodes: Dictionary = result.get("edge_nodes", {})
+	if debug_enabled:
+		for edge_id in edge_nodes.keys():
+			var edge_result: Dictionary = edge_results.get(str(edge_id), {})
+			if edge_result.is_empty():
+				continue
+			ShipVisualBuilderScript.tint_holder(
+				edge_nodes[edge_id],
+				MaterialLibrary.stress_color(str(edge_result.get("classification", "")), config),
+				0.55
+			)
 			_last_debug_counts["stress_edges"] = int(_last_debug_counts.get("stress_edges", 0)) + 1
-		var selected := selection_type == "edge" and selection_id == edge_id
-		if selected:
-			color = Color("#7df9ff")
-		var cylinder := CylinderMesh.new()
-		var thickness := float(effective.get("visual_thickness", 0.1))
-		cylinder.top_radius = thickness * (0.62 if selected else 0.45)
-		cylinder.bottom_radius = cylinder.top_radius
-		cylinder.height = length
-		cylinder.radial_segments = 7
-		cylinder.rings = 1
-		var instance := MeshInstance3D.new()
-		instance.mesh = cylinder
-		instance.material_override = _make_material(color, 0.55 if selected or debug_enabled else 0.12)
-		instance.basis = _basis_align_y(direction)
-		instance.position = (first + second) * 0.5
-		instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_visual_root.add_child(instance)
+	_apply_hover_highlight(result)
 
-func _build_panel_visuals() -> void:
-	var panel_result: Dictionary = stats.get("load_result", {}).get("panel_result", {})
-	var metrics_by_id: Dictionary = {}
-	for raw_metric in panel_result.get("panels", []):
-		if raw_metric is Dictionary:
-			metrics_by_id[str((raw_metric as Dictionary).get("id", ""))] = raw_metric
-	var panel_config: Dictionary = config.get("panel", {})
-	var offset := float(panel_config.get("offset", 0.04))
-	var span := float(panel_config.get("span", 1.0))
-	var alpha := float(panel_config.get("color_alpha", 0.62))
-	for panel in _graph.panels:
-		var panel_id := str(panel.get("id", ""))
-		var edge := _graph.get_edge(str(panel.get("edge", "")))
-		if edge.is_empty():
-			continue
-		var first_node := _graph.get_node(str(edge.get("a", "")))
-		var second_node := _graph.get_node(str(edge.get("b", "")))
-		if first_node.is_empty() or second_node.is_empty():
-			continue
-		var first := SkeletonGraph.array_to_vector(first_node.get("pos", []))
-		var second := SkeletonGraph.array_to_vector(second_node.get("pos", []))
-		var edge_delta := second - first
-		var length := edge_delta.length()
-		if length <= 0.0001:
-			continue
-		var edge_direction := edge_delta / length
-		var normal := SkeletonGraph.face_normal(str(panel.get("face", "+z")))
-		var tangent := edge_direction - normal * edge_direction.dot(normal)
-		if tangent.length_squared() <= 0.0001:
-			tangent = normal.cross(Vector3.UP)
-			if tangent.length_squared() <= 0.0001:
-				tangent = normal.cross(Vector3.RIGHT)
-		tangent = tangent.normalized()
-		var bitangent := normal.cross(tangent).normalized()
-		var metric: Dictionary = metrics_by_id.get(panel_id, {})
-		var color_text := str(metric.get("color", MaterialLibrary.get_material(str(panel.get("material", "")), config).get("color", "#a8bfd1")))
-		var color := Color.from_string(color_text, Color("#a8bfd1"))
-		if selection_type == "panel" and selection_id == panel_id:
-			color = Color("#7df9ff")
-		var box := BoxMesh.new()
-		box.size = Vector3(maxf(length, 0.1), span, maxf(float(panel.get("thickness", 0.1)) * 0.45, 0.025))
-		var instance := MeshInstance3D.new()
-		instance.mesh = box
-		instance.material_override = _make_material(Color(color.r, color.g, color.b, alpha), 0.0, true)
-		instance.basis = Basis(tangent, bitangent, normal)
-		instance.position = (first + second) * 0.5 + normal * offset
-		instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_visual_root.add_child(instance)
+func _apply_hover_highlight(result: Dictionary) -> void:
+	if hover_type.is_empty() or hover_id.is_empty():
+		return
+	var bucket: Dictionary = {}
+	match hover_type:
+		"edge":
+			bucket = result.get("edge_nodes", {})
+		"panel":
+			bucket = result.get("panel_nodes", {})
+		"module":
+			bucket = result.get("module_nodes", {})
+		"node":
+			bucket = result.get("node_nodes", {})
+		_:
+			return
+	var holder = bucket.get(hover_id, null)
+	if holder is Node3D:
+		ShipVisualBuilderScript.tint_holder(holder, Color("#ffffff"), 0.9)
 
-func _build_module_visuals() -> void:
-	var resolved: Array = stats.get("load_result", {}).get("resolved_modules", [])
-	var counts_by_node: Dictionary = {}
-	for raw_entry in resolved:
-		if not (raw_entry is Dictionary):
-			continue
-		var entry: Dictionary = raw_entry
-		if not bool(entry.get("node_valid", false)) or not bool(entry.get("component_valid", false)):
-			continue
-		var node_id := str(entry.get("node", ""))
-		var module_id := str(entry.get("id", ""))
-		var category := str(entry.get("category", ""))
-		var ordinal := int(counts_by_node.get(node_id, 0))
-		counts_by_node[node_id] = ordinal + 1
-		var normal: Vector3 = entry.get("normal", Vector3(0.0, 0.0, 1.0))
-		var origin: Vector3 = entry.get("origin", Vector3.ZERO)
-		var center := origin + normal * (0.18 + float(ordinal) * 0.14)
-		var mesh: PrimitiveMesh
-		if category == "reactor" or category == "shield":
-			var sphere := SphereMesh.new()
-			sphere.radius = 0.15 if category == "reactor" else 0.13
-			sphere.height = sphere.radius * 2.0
-			sphere.radial_segments = 10
-			sphere.rings = 5
-			mesh = sphere
-		else:
-			var box := BoxMesh.new()
-			box.size = Vector3(0.24, 0.16, 0.20) if category != "weapon" else Vector3(0.30, 0.12, 0.14)
-			mesh = box
-		var color := _module_category_color(category)
-		if selection_type == "module" and selection_id == module_id:
-			color = Color("#7df9ff")
-		var instance := MeshInstance3D.new()
-		instance.mesh = mesh
-		instance.position = center
-		instance.material_override = _make_material(color, 0.35 if category != "shield" else 0.55, category == "shield")
-		instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_visual_root.add_child(instance)
+func get_visual_result() -> Dictionary:
+	return _last_visual_result
+
+func toggle_silhouette_view() -> void:
+	set_silhouette_enabled(not silhouette_enabled)
+
+func set_silhouette_enabled(value: bool) -> void:
+	if silhouette_enabled != value:
+		silhouette_enabled = value
+		_rebuild_visuals()
 
 func _build_debug_overlay(edge_results: Dictionary) -> void:
 	var debug_grid := _build_grid_mesh(Color(0.38, 0.86, 1.0, 0.48), 10.0, grid_unit, true)
@@ -858,48 +867,12 @@ func _edge_result_map() -> Dictionary:
 			result[str((raw as Dictionary).get("edge_id", ""))] = raw
 	return result
 
-func _module_category_color(category: String) -> Color:
-	match category:
-		"reactor":
-			return Color("#ffd166")
-		"engine":
-			return Color("#ff8c42")
-		"shield":
-			return Color("#5ad8ff")
-		"weapon":
-			return Color("#ff5b7f")
-		"armor":
-			return Color("#81a8c2")
-		"utility":
-			return Color("#9be37a")
-		_:
-			return Color("#d6e8f5")
-
-func _basis_align_y(direction: Vector3) -> Basis:
-	if direction.dot(Vector3.UP) < -0.9999:
-		return Basis(Vector3.RIGHT, PI)
-	return Basis(Quaternion(Vector3.UP, direction.normalized()))
-
 func _make_unshaded_material(color: Color) -> StandardMaterial3D:
 	var material := StandardMaterial3D.new()
 	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	material.albedo_color = color
 	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA if color.a < 0.999 else BaseMaterial3D.TRANSPARENCY_DISABLED
 	material.cull_mode = BaseMaterial3D.CULL_DISABLED
-	return material
-
-func _make_material(color: Color, emission_energy: float = 0.0, transparent: bool = false) -> StandardMaterial3D:
-	var material := StandardMaterial3D.new()
-	material.albedo_color = color
-	material.metallic = 0.35
-	material.roughness = 0.48
-	if transparent or color.a < 0.99:
-		material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		material.cull_mode = BaseMaterial3D.CULL_DISABLED
-	if emission_energy > 0.0:
-		material.emission_enabled = true
-		material.emission = Color(color.r, color.g, color.b)
-		material.emission_energy_multiplier = emission_energy
 	return material
 
 func _clear_children(node: Node) -> void:
