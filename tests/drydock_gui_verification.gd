@@ -436,6 +436,15 @@ func _flow_shipyard() -> bool:
 	if work_node_id.is_empty() or work_fixture_id.is_empty():
 		_record_check("A fixture and editable node are available for placement retraction", false, str(work))
 		return false
+	var current_module_count := int(shipyard._stats.get("module_count", 0))
+	var module_limit := int(shipyard._stats.get("slots_total", 0))
+	if module_limit > 0 and current_module_count >= module_limit and not editor.design.modules.is_empty():
+		var freed_module_id := str(editor.design.modules[0].get("id", ""))
+		editor.select_object("module", freed_module_id)
+		if not editor.delete_selection():
+			_record_check("Placement scenario can free one module slot", false, "Could not delete module %s." % freed_module_id)
+			return false
+		await _frames(4)
 	var module_count_before := int(shipyard._stats.get("module_count", 0))
 	var mount_preview: Dictionary = editor.preview_at_world_position(
 		work_node_pos, {"type": "node", "id": work_node_id}

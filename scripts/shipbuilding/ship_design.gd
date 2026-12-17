@@ -1,7 +1,7 @@
 class_name ShipDesign
 extends RefCounted
 
-var version: int = 2
+var version: int = 3
 var design_id: String = ""
 var name: String = "Unnamed Design"
 var hull_id: String = ""
@@ -13,6 +13,7 @@ var panels: Array[Dictionary] = []
 var modules: Array[Dictionary] = []
 var fatigue: Dictionary = {}
 var assignments: Dictionary = {}
+var load_error: String = ""
 
 func duplicate_design() -> ShipDesign:
 	var copy := ShipDesign.new()
@@ -28,6 +29,7 @@ func duplicate_design() -> ShipDesign:
 	copy.modules = _duplicate_dict_array(modules)
 	copy.fatigue = fatigue.duplicate(true)
 	copy.assignments = assignments.duplicate(true)
+	copy.load_error = load_error
 	return copy
 
 func to_dict(config: Dictionary = {}) -> Dictionary:
@@ -58,7 +60,8 @@ static func from_dict(data: Dictionary, config: Dictionary = {}) -> ShipDesign:
 	else:
 		parsed = BlueprintSerializer.from_dict(data, config)
 	var design := ShipDesign.new()
-	design.version = int(parsed.get("version", 2))
+	design.load_error = BlueprintSerializer.last_load_error
+	design.version = int(parsed.get("version", BlueprintSerializer.CURRENT_VERSION))
 	design.design_id = str(parsed.get("design_id", data.get("design_id", "")))
 	design.name = str(parsed.get("name", data.get("name", "Unnamed Design")))
 	design.hull_id = str(parsed.get("hull_class", parsed.get("hull_id", data.get("hull_id", ""))))

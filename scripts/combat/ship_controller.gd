@@ -46,6 +46,7 @@ var velocity: Vector3 = Vector3.ZERO
 var angular_velocity: Vector3 = Vector3.ZERO
 var structural_state: Dictionary = {}
 var section_detacher = null
+var compiled: Dictionary = {}
 
 var defense: DefenseComponentScript
 var order_queue: OrderQueueComponentScript
@@ -87,13 +88,22 @@ var _null_telemetry := CombatTelemetryScript.new()
 func _ready() -> void:
 	_null_telemetry.enabled = false
 
-func setup(p_team: int, p_design: ShipDesign, p_stats: Dictionary, p_hull: Dictionary, p_battle, p_display_name: String = "", p_combat_config: Dictionary = {}) -> void:
+func setup(p_team: int, p_design: ShipDesign, p_stats: Dictionary, p_hull: Dictionary, p_battle, p_display_name: String = "", p_combat_config: Dictionary = {}, p_compiled: Dictionary = {}) -> void:
 	team = p_team
 	design = p_design.duplicate_design() if p_design != null else p_design
 	stats = p_stats.duplicate(true)
 	hull = p_hull
 	battle = p_battle
 	combat_config = ShipCalculator.get_combat_data(p_combat_config)
+	compiled = p_compiled.duplicate(true) if not p_compiled.is_empty() else {}
+	if compiled.is_empty() and design != null:
+		compiled = BlueprintCompiler.compile(design, {
+			"config": Catalog.shipbuilding,
+			"components": Catalog.components,
+			"combat_config": combat_config
+		})
+	if hull.is_empty():
+		hull = compiled.get("hull", {})
 	display_name = p_display_name
 	if display_name.is_empty():
 		display_name = design.name
@@ -149,7 +159,8 @@ func setup(p_team: int, p_design: ShipDesign, p_stats: Dictionary, p_hull: Dicti
 			Catalog.shipbuilding,
 			combat_config,
 			hull,
-			Catalog.components
+			Catalog.components,
+			_compiled_geometry()
 		)
 	_build_status_bar()
 	_update_status_bar()
@@ -323,7 +334,15 @@ func _resolve_structural_impact(amount: float, hit_position: Vector3, impact_dir
 		design = structural_result["core_design"]
 		structural_state["design"] = design
 	if structural_result.has("core_stats"):
-		_apply_core_structural_stats(structural_result["core_stats"])
+		if structural_result.has("core_compiled"):
+			compiled = (structural_result["core_compiled"] as Dictionary).duplicate(true)
+		elif structural_result.has("core_geometry"):
+			compiled["geometry"] = (structural_result["core_geometry"] as Dictionary).duplicate(true)
+		_apply_core_structural_stats(
+			structural_result["core_stats"],
+			structural_result.get("core_compiled", {}),
+			structural_result.get("core_geometry", {})
+		)
 
 func to_local_ray(world_origin: Vector3, world_direction: Vector3) -> Array[Vector3]:
 	var local_origin := to_local(world_origin)
@@ -381,10 +400,14 @@ func _source_id_for(attacker) -> String:
 		return attacker.display_name if not attacker.display_name.is_empty() else str(attacker.name)
 	return str(attacker.name)
 
-func _apply_core_structural_stats(core_stats: Dictionary) -> void:
+func _apply_core_structural_stats(core_stats: Dictionary, core_compiled: Dictionary = {}, core_geometry: Dictionary = {}) -> void:
 	if core_stats.is_empty():
 		return
 	stats = core_stats
+	if not core_compiled.is_empty():
+		compiled = core_compiled.duplicate(true)
+	elif not core_geometry.is_empty():
+		compiled["geometry"] = core_geometry.duplicate(true)
 	hull_max = maxf(float(stats.get("hull_hp", hull_max)), 1.0)
 	hull_hp = minf(hull_hp, hull_max)
 	max_speed = float(stats.get("max_speed", 0.0))
@@ -1046,7 +1069,8 @@ func _build_graph_visuals(team_color: Color) -> void:
 		"components": Catalog.components,
 		"detail": _visual_detail,
 		"team_color": team_color,
-		"show_nodes": bool(_visual_config().get("battle_node_joints", true))
+		"show_nodes": bool(_visual_config().get("battle_node_joints", true)),
+		"metrics": _compiled_geometry()
 	})
 	_last_visual_result = result
 	var module_nodes: Dictionary = result.get("module_nodes", {})
@@ -1077,6 +1101,13 @@ func _build_graph_visuals(team_color: Color) -> void:
 		var module_id := str(module.get("module_id", ""))
 		if module_nodes.has(module_id):
 			_engine_visuals_by_module[module_id] = [module_nodes[module_id]]
+
+func _compiled_geometry() -> Dictionary:
+	var geometry = compiled.get("geometry", {})
+	if geometry is Dictionary and not (geometry as Dictionary).is_empty():
+		return geometry
+	var fallback = stats.get("geometry", {})
+	return fallback if fallback is Dictionary else {}
 
 func _visual_config() -> Dictionary:
 	return Catalog.shipbuilding.get("visuals", {})
