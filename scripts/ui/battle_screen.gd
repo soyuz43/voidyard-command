@@ -5,10 +5,12 @@ signal restart_requested(design: ShipDesign)
 
 const TacticalDebugOverlayScript = preload("res://scripts/combat/tactical_debug_overlay.gd")
 const SectionDetacherScript = preload("res://scripts/combat/section_detacher.gd")
+const ShipVisualBuilderScript = preload("res://scripts/shipbuilding/ship_visual_builder.gd")
 const StructuralCombatScript = preload("res://scripts/combat/structural_combat.gd")
 const StructuralGeometryScript = preload("res://scripts/combat/structural_geometry.gd")
 const FormationGroupScript = preload("res://scripts/combat/components/formation_group.gd")
 const OrderQueueComponentScript = preload("res://scripts/combat/components/order_queue_component.gd")
+const CombatTelemetryScript = preload("res://scripts/combat/combat_telemetry.gd")
 
 const TEAM_PLAYER := 0
 const TEAM_ENEMY := 1
@@ -37,6 +39,7 @@ var _next_formation_id: int = 1
 var _formation_template_id: String = ""
 var _attack_move_mode: bool = false
 var _debug_enabled: bool = false
+var telemetry := CombatTelemetryScript.new()
 var _player_design: ShipDesign
 var _enemy_design: ShipDesign
 var _player_stats: Dictionary = {}
@@ -64,6 +67,15 @@ var _formation_option: OptionButton
 var _attack_move_button: Button
 var _debug_button: Button
 var _battle_log_label: Label
+var _telemetry_panel: PanelContainer
+var _telemetry_label: Label
+var _detachment_banner_panel: PanelContainer
+var _detachment_banner_label: Label
+var _detachment_banner_timer: float = 0.0
+var _focus_assist_time: float = 0.0
+var _focus_assist_duration: float = 0.0
+var _focus_assist_origin: Vector3 = Vector3.ZERO
+var _focus_assist_target: Vector3 = Vector3.ZERO
 var _hover_label: Label
 var _hover_panel: PanelContainer
 var _battle_log: Array[String] = []
@@ -82,6 +94,7 @@ func _ready() -> void:
 	_arena_half_z = float(_simulation_config.get("arena_half_z", 0.0))
 	_grid_step = maxf(float(_simulation_config.get("arena_grid_step", 0.0)), 1.0)
 	_rng.seed = int(_simulation_config.get("rng_seed", 0))
+	telemetry.configure(_combat_config.get("structural", {}))
 	_parse_obstacles()
 	var formations_config: Dictionary = _combat_config.get("formations", {})
 	_formation_template_id = str(formations_config.get("default_template", ""))
@@ -119,6 +132,15 @@ func _process(delta: float) -> void:
 		_hud_refresh_timer = 0.12
 		_refresh_hud()
 	_update_structural_hover()
+	if _detachment_banner_timer > 0.0:
+		_detachment_banner_timer = maxf(_detachment_banner_timer - delta, 0.0)
+		if _detachment_banner_timer <= 0.0 and _detachment_banner_panel != null:
+			_detachment_banner_panel.visible = false
+	if _focus_assist_time > 0.0 and not get_tree().paused and not _finished:
+		_focus_assist_time = maxf(_focus_assist_time - delta, 0.0)
+		var progress := 1.0 - (_focus_assist_time / maxf(_focus_assist_duration, 0.001))
+		_camera.target = _focus_assist_origin.lerp(_focus_assist_target, smoothstep(0.0, 1.0, progress))
+		_camera._clamp_target()
 
 func _build_world() -> void:
 	_world = Node3D.new()
@@ -137,6 +159,7 @@ func _build_world() -> void:
 	_section_detacher.name = "SectionDetacher"
 	_world.add_child(_section_detacher)
 	_section_detacher.setup(_world, _combat_config, Catalog.shipbuilding, Catalog.components)
+	_section_detacher.section_detached.connect(_on_section_detached)
 
 func _setup_environment() -> void:
 	var world_environment := WorldEnvironment.new()
@@ -281,6 +304,7 @@ func _spawn_ship(team: int, design: ShipDesign, stats: Dictionary, spawn_positio
 		ship.add_to_group("enemy_ships")
 		_enemy_ships.append(ship)
 	ship.destroyed.connect(_on_ship_destroyed)
+	telemetry.begin_engagement("%s#%d" % [label, ship.get_instance_id()], label, 0.0)
 
 func _build_hud() -> void:
 	var layer := CanvasLayer.new()
@@ -297,6 +321,8 @@ func _build_hud() -> void:
 	_build_bottom_bar()
 	_build_command_card()
 	_build_battle_log_panel()
+	_build_telemetry_panel()
+	_build_detachment_banner()
 	_build_hover_panel()
 	_build_pause_overlay()
 	_build_result_overlay()
@@ -337,10 +363,11 @@ func _build_top_bar() -> void:
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(spacer)
 
-	_allies_label = _make_label("ALLIES 2", 14, Color("#4fd3ff"))
+	var visuals: Dictionary = Catalog.shipbuilding.get("visuals", {})
+	_allies_label = _make_label("ALLIES 2", 14, ShipVisualBuilderScript.team_label_color(visuals, TEAM_PLAYER))
 	_allies_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	row.add_child(_allies_label)
-	_hostiles_label = _make_label("HOSTILES 2", 14, Color("#ff6f73"))
+	_hostiles_label = _make_label("HOSTILES 2", 14, ShipVisualBuilderScript.team_label_color(visuals, TEAM_ENEMY))
 	_hostiles_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	row.add_child(_hostiles_label)
 
@@ -481,10 +508,10 @@ func _build_battle_log_panel() -> void:
 	margin.anchor_top = 0.0
 	margin.anchor_right = 1.0
 	margin.anchor_bottom = 0.0
-	margin.offset_left = -486.0
-	margin.offset_top = 86.0
+	margin.offset_left = -516.0
+	margin.offset_top = 134.0
 	margin.offset_right = -16.0
-	margin.offset_bottom = 252.0
+	margin.offset_bottom = 432.0
 	var panel := PanelContainer.new()
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	margin.add_child(panel)
@@ -495,6 +522,53 @@ func _build_battle_log_panel() -> void:
 	_battle_log_label = _make_wrapped_label("NO STRUCTURAL LOSSES", 11, UiKit.COL_MUTED)
 	_battle_log_label.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	content.add_child(_battle_log_label)
+
+func _build_telemetry_panel() -> void:
+	var margin := MarginContainer.new()
+	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud_root.add_child(margin)
+	margin.anchor_left = 0.0
+	margin.anchor_top = 0.0
+	margin.anchor_right = 0.0
+	margin.anchor_bottom = 0.0
+	margin.offset_left = 16.0
+	margin.offset_top = 134.0
+	margin.offset_right = 500.0
+	margin.offset_bottom = 368.0
+	_telemetry_panel = PanelContainer.new()
+	_telemetry_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_telemetry_panel.visible = false
+	margin.add_child(_telemetry_panel)
+	var content := VBoxContainer.new()
+	content.add_theme_constant_override("separation", 4)
+	_telemetry_panel.add_child(content)
+	content.add_child(_make_label("COMBAT TELEMETRY  [F3]", 11, UiKit.COL_ACCENT))
+	_telemetry_label = _make_wrapped_label("", 11, UiKit.COL_TEXT)
+	_telemetry_label.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	content.add_child(_telemetry_label)
+
+func _build_detachment_banner() -> void:
+	var margin := MarginContainer.new()
+	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud_root.add_child(margin)
+	margin.anchor_left = 0.5
+	margin.anchor_top = 0.0
+	margin.anchor_right = 0.5
+	margin.anchor_bottom = 0.0
+	margin.offset_left = -250.0
+	margin.offset_top = 86.0
+	margin.offset_right = 250.0
+	margin.offset_bottom = 126.0
+	_detachment_banner_panel = PanelContainer.new()
+	_detachment_banner_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_detachment_banner_panel.visible = false
+	margin.add_child(_detachment_banner_panel)
+	_detachment_banner_label = _make_label("", 14, Color("#ffd166"))
+	_detachment_banner_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_detachment_banner_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_detachment_banner_label.clip_text = true
+	_detachment_banner_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_detachment_banner_panel.add_child(_detachment_banner_label)
 
 func _build_hover_panel() -> void:
 	var margin := MarginContainer.new()
@@ -894,7 +968,76 @@ func _toggle_debug_overlay() -> void:
 		_debug_overlay.set_debug_enabled(_debug_enabled)
 	if _debug_button != null:
 		_debug_button.text = "DEBUG: ON [F3]" if _debug_enabled else "DEBUG [F3]"
+	if _telemetry_panel != null:
+		_telemetry_panel.visible = _debug_enabled
+	if _telemetry_label != null and _debug_enabled:
+		_telemetry_label.text = _telemetry_hud_text()
 	_refresh_hud()
+
+func get_telemetry_report_text() -> String:
+	return telemetry.format_report()
+
+func _telemetry_hud_text() -> String:
+	var report: Dictionary = telemetry.report()
+	var lines := PackedStringArray()
+	lines.append("heavy threshold >= %.0f" % float(report.get("heavy_damage_threshold", 0.0)))
+	for raw_record in report.get("engagements", []):
+		var record: Dictionary = raw_record
+		if int(record.get("hits", 0)) <= 0:
+			continue
+		var start := float(record.get("start_time", 0.0))
+		var sever := float(record.get("first_sever_time", -1.0))
+		var kill := float(record.get("kill_time", -1.0))
+		var target_id := str(record.get("target_id", ""))
+		lines.append("%s | dmg %.0f hits %d | 1st sever %s | kill %s" % [
+			str(record.get("target_name", "?")), float(record.get("damage_dealt", 0.0)), int(record.get("hits", 0)),
+			("%.1fs" % (sever - start)) if sever >= 0.0 else "never",
+			("%.1fs" % (kill - start)) if kill >= 0.0 else "never"])
+		lines.append("  detach %d | heavy keel %d (pre-sever %d) | focus %.0f%% at first sever" % [
+			int(record.get("sections_detached", 0)), int(record.get("heavy_keel_hits", 0)),
+			int(record.get("heavy_keel_hits_before_first_sever", 0)),
+			telemetry.concentration_at_first_sever(target_id) * 100.0])
+	return "\n".join(lines)
+
+func _on_section_detached(parent_ship, section, event: Dictionary, pivot_world: Vector3) -> void:
+	var team := int(parent_ship.team) if parent_ship != null and is_instance_valid(parent_ship) else TEAM_ENEMY
+	var team_color := ShipVisualBuilderScript.team_color(Catalog.shipbuilding, team)
+	spawn_impact(pivot_world, team_color.lightened(0.35), 1.8)
+	var node_count := (event.get("node_ids", []) as Array).size()
+	var section_id := str(event.get("section_id", "section"))
+	var node_label := "%d node%s" % [node_count, "" if node_count == 1 else "s"]
+	var banner_text := "HULL BREACH — %s detached (%s)" % [section_id, node_label]
+	_show_detachment_banner(banner_text)
+	_start_detachment_focus_assist(parent_ship, section, pivot_world)
+
+func _show_detachment_banner(text: String) -> void:
+	if _detachment_banner_panel == null or _detachment_banner_label == null:
+		return
+	_detachment_banner_label.text = text
+	_detachment_banner_panel.visible = true
+	_detachment_banner_timer = 3.2
+
+func _start_detachment_focus_assist(parent_ship, section, pivot_world: Vector3) -> void:
+	if _camera == null or get_tree().paused:
+		return
+	var safe_rect := get_viewport_rect().grow(-36.0)
+	var pivot_on_screen := not _camera.is_position_behind(pivot_world) and safe_rect.has_point(_camera.unproject_position(pivot_world))
+	if pivot_on_screen:
+		return
+	var parent_on_screen := false
+	if parent_ship != null and is_instance_valid(parent_ship):
+		var parent_position: Vector3 = parent_ship.global_position
+		parent_on_screen = not _camera.is_position_behind(parent_position) and safe_rect.has_point(_camera.unproject_position(parent_position))
+	if not parent_on_screen and not _selected_ships.has(parent_ship):
+		return
+	var destination := pivot_world
+	if section != null and is_instance_valid(section):
+		destination = pivot_world.lerp(section.global_position, 0.35)
+	destination.y = 0.0
+	_focus_assist_origin = _camera.target
+	_focus_assist_target = destination
+	_focus_assist_duration = 0.9
+	_focus_assist_time = _focus_assist_duration
 
 func add_battle_log_lines(lines: Array) -> void:
 	for raw_line in lines:
@@ -1037,10 +1180,17 @@ func _on_ship_destroyed(ship: ShipController) -> void:
 	elif _player_ships.is_empty():
 		_finish_battle(false)
 
+func get_telemetry() -> CombatTelemetryScript:
+	return telemetry
+
 func _finish_battle(victory: bool, draw: bool = false) -> void:
 	if _finished:
 		return
 	_finished = true
+	var telemetry_report := telemetry.format_report()
+	if not telemetry_report.is_empty():
+		print("=== BATTLE TELEMETRY ===")
+		print(telemetry_report)
 	_set_hover_text("")
 	_drag_active = false
 	_selection_box.set_drag_rect(Rect2(), false)
@@ -1065,6 +1215,8 @@ func _finish_battle(victory: bool, draw: bool = false) -> void:
 func _refresh_hud() -> void:
 	if _allies_label == null or _hostiles_label == null:
 		return
+	if _telemetry_label != null and _debug_enabled:
+		_telemetry_label.text = _telemetry_hud_text()
 	var player_alive := 0
 	for ship in _player_ships:
 		if is_instance_valid(ship) and ship.alive:
@@ -1303,11 +1455,12 @@ func spawn_weapon_bolt(
 		hit: bool,
 		damage_type: String = "energy",
 		damage_profile: Dictionary = {},
-		source_ship = null
+		source_ship = null,
+		aim_slot: int = 0
 	) -> void:
 	var bolt := WeaponBolt.new()
 	_world.add_child(bolt)
-	bolt.setup(start, target, damage, speed, color, hit, damage_type, damage_profile, source_ship)
+	bolt.setup(start, target, damage, speed, color, hit, damage_type, damage_profile, source_ship, aim_slot)
 	_bolts.append(bolt)
 
 func spawn_impact(spawn_position: Vector3, color: Color, scale_multiplier: float = 1.0) -> void:

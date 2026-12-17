@@ -104,10 +104,18 @@ static func create_default_blueprint(hull_id: String, hull: Dictionary, componen
 	var bottom_nodes: Array[String] = []
 	var station_top: Dictionary = {}
 	var station_bottom: Dictionary = {}
-	for raw_station in stations:
+	# Optional bow taper: the last stations shrink vertically so the frame reads
+	# as a hull with a bow rather than a rectangular ladder.
+	var bow_taper: Array = frame.get("bow_taper", [])
+	for station_index in range(stations.size()):
+		var raw_station = stations[station_index]
 		var x := SkeletonGraph.fixed_float(float(raw_station), int(data.get("serialization_precision", 4)))
-		var top := graph.add_node(Vector3(x, half_height, 0.0))
-		var bottom := graph.add_node(Vector3(x, -half_height, 0.0))
+		var station_height := half_height
+		var from_bow := stations.size() - 1 - station_index
+		if from_bow >= 0 and from_bow < bow_taper.size():
+			station_height = half_height * float(bow_taper[from_bow])
+		var top := graph.add_node(Vector3(x, station_height, 0.0))
+		var bottom := graph.add_node(Vector3(x, -station_height, 0.0))
 		var top_id := str(top.get("id", ""))
 		var bottom_id := str(bottom.get("id", ""))
 		top_nodes.append(top_id)

@@ -133,6 +133,80 @@
       "reserved": true
     }
   },
+  "visuals": {
+    "girder_profiles": {
+      "keel_beam": { "shape": "box", "width": 0.34, "depth": 0.34, "color": "#2f6f9e", "emission": 0.30, "weight": 4 },
+      "i_beam": { "shape": "i_profile", "width": 0.26, "depth": 0.26, "flange": 0.075, "web": 0.065, "color": "#4f93c4", "emission": 0.14, "weight": 3 },
+      "truss_strut": { "shape": "lattice", "width": 0.19, "depth": 0.19, "member": 0.042, "bays": 4, "color": "#3fae8f", "emission": 0.10, "weight": 2 },
+      "cross_brace": { "shape": "crossed", "width": 0.11, "depth": 0.11, "member": 0.038, "color": "#c9923f", "emission": 0.06, "weight": 1 }
+    },
+    "material_treatments": {
+      "steel": { "tint": "#6f8194", "tint_strength": 0.22, "brightness": 0.80, "saturation": 1.05, "metallic": 0.72, "roughness": 0.46 },
+      "aluminum": { "tint": "#f2f6fa", "tint_strength": 0.28, "brightness": 1.50, "saturation": 0.55, "metallic": 0.95, "roughness": 0.16 },
+      "titanium": { "tint": "#5d6f86", "tint_strength": 0.35, "brightness": 0.95, "saturation": 0.90, "metallic": 0.84, "roughness": 0.30 },
+      "composite": { "tint": "#333c4a", "tint_strength": 0.55, "brightness": 0.62, "saturation": 0.80, "metallic": 0.10, "roughness": 0.72 }
+    },
+    "panel": {
+      "visual_thickness": 0.09,
+      "min_visual_thickness": 0.045,
+      "visual_span_scale": 0.56,
+      "outer_color": "#7d9db8",
+      "inner_color": "#33475c",
+      "outer_skin_color": "#b9d6ea",
+      "outer_skin_thickness": 0.014,
+      "alpha": 1.0,
+      "metallic": 0.58,
+      "roughness": 0.44
+    },
+    "node_joint": {
+      "radius": 0.135,
+      "color": "#cfe3f2",
+      "core_color": "#f3c94f",
+      "selected_color": "#7df9ff",
+      "pending_color": "#ffb35c",
+      "radial_segments": 12,
+      "rings": 6,
+      "emission": 0.45
+    },
+    "modules": {
+      "reactor": { "shape": "octa", "size": [0.36, 0.36, 0.36], "color": "#ffd166", "emission": 1.5 },
+      "engine": { "shape": "cone", "size": [0.32, 0.48, 0.32], "color": "#ff8c42", "emission": 1.1 },
+      "shield": { "shape": "dome", "size": [0.32, 0.22, 0.32], "color": "#5ad8ff", "emission": 0.9, "transparent": true },
+      "weapon": { "shape": "turret", "size": [0.26, 0.17, 0.44], "color": "#ff5b7f", "emission": 0.7, "damage_scale": { "base": 0.72, "per_damage": 0.0052, "min": 0.72, "max": 1.55 } },
+      "armor": { "shape": "slab", "size": [0.40, 0.11, 0.40], "color": "#8fa9bd", "emission": 0.0 },
+      "utility": { "shape": "mast", "size": [0.12, 0.36, 0.12], "color": "#9be37a", "emission": 0.45 }
+    },
+    "team": {
+      "tint_strength": 0.40,
+      "emission_strength": 0.55,
+      "player_color": "#38c7ff",
+      "enemy_color": "#ff6157",
+      "player_label_color": "#4fd3ff",
+      "enemy_label_color": "#ff6f73"
+    },
+    "selection": { "color": "#7df9ff", "emission": 1.2 },
+    "battle_node_joints": false,
+    "detail": { "full_distance": 55.0, "reduced_distance": 85.0 },
+    "hull_silhouette": {
+      "fill_color": "#4a8fc4",
+      "fill_alpha": 0.55,
+      "outline_color": "#c8f1ff",
+      "outline_width": 0.16,
+      "outline_alpha": 1.0,
+      "outline_lift": 0.24
+    },
+    "grid": {
+      "extent": 12.0,
+      "minor_color": "#2a5d86",
+      "minor_alpha": 0.22,
+      "major_color": "#5fb4e6",
+      "major_alpha": 0.52,
+      "major_every": 4,
+      "axis_color": "#ffd166",
+      "axis_alpha": 0.85,
+      "axis_width": 0.035
+    }
+  },
   "stress": {
     "overstressed_ratio": 1.0,
     "zero_load_epsilon": 0.0001,
@@ -186,6 +260,7 @@
     "kestrel_corvette": {
       "stations": [-2.0, -1.0, 0.0, 1.0, 2.0],
       "half_height": 0.5,
+      "bow_taper": [0.35, 0.6, 0.85, 1.0, 1.0],
       "vertical_every": 2,
       "outer_girder": "i_beam",
       "brace_girder": "cross_brace",
@@ -198,6 +273,7 @@
     "bastion_frigate": {
       "stations": [-4.0, -3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0],
       "half_height": 1.0,
+      "bow_taper": [0.76, 0.84, 0.9, 0.95, 0.98, 1.0, 1.0, 1.0, 1.0],
       "vertical_every": 2,
       "outer_girder": "keel_beam",
       "brace_girder": "cross_brace",
@@ -210,6 +286,7 @@
     "leviathan_destroyer": {
       "stations": [-7.0, -6.0, -5.0, -4.0, -3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
       "half_height": 1.5,
+      "bow_taper": [0.42, 0.55, 0.68, 0.8, 0.88, 0.94, 0.98, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
       "vertical_every": 3,
       "outer_girder": "keel_beam",
       "brace_girder": "cross_brace",

@@ -12,6 +12,7 @@ var damage_type: String = "energy"
 var damage_profile: Dictionary = {}
 var source_ship = null
 var travel_direction: Vector3 = Vector3.FORWARD
+var aim_slot: int = 0
 
 func setup(
 		p_start: Vector3,
@@ -22,8 +23,10 @@ func setup(
 		p_hit: bool,
 		p_damage_type: String = "energy",
 		p_damage_profile: Dictionary = {},
-		p_source = null
+		p_source = null,
+		p_aim_slot: int = 0
 	) -> void:
+	aim_slot = maxi(p_aim_slot, 0)
 	global_position = p_start
 	target = p_target
 	damage = p_damage
@@ -100,6 +103,13 @@ func _aim_point_for_target() -> Vector3:
 				var geometry = (target_combat as Dictionary).get("structural", {}).get("geometry", {})
 				if geometry is Dictionary:
 					fraction = float((geometry as Dictionary).get("aim_height_fraction", fraction))
+					# Mounts cycle through the configured aim heights so a battery
+					# covers the whole frame instead of only the band above the
+					# centreline. Without this the lower half of every ship is
+					# unreachable and a transverse cut can never happen.
+					var fractions = geometry.get("aim_height_fractions", [])
+					if fractions is Array and not (fractions as Array).is_empty():
+						fraction = float((fractions as Array)[aim_slot % (fractions as Array).size()])
 			y_offset = height * fraction
 	return target.global_position + Vector3(0.0, y_offset, 0.0)
 

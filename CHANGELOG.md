@@ -1,5 +1,60 @@
 # Changelog
 
+## [0.5.0] - 2026-12-16
+
+### Added
+
+- Shared graph-to-visual renderer in `scripts/shipbuilding/ship_visual_builder.gd`: builds girders, panel slabs, module silhouettes, node joints, selection tint, team tint, optional hull silhouette, and bounds from a `ShipDesign` for the shipyard, live battle ships, and detached sections.
+- Data-driven `visuals` block in `data/shipbuilding.json`: four girder profiles (box, flanged I-profile, lattice, crossed brace; decreasing width/depth 0.34/0.26/0.19/0.11), steel/aluminum tint and surface treatments, panel visual thickness (0.09) with outer/inner colors and outer hull skin, 0.56 panel span scale, six module shapes/colors, emissive node joints, selection colors, team colors (cyan `#38c7ff` / red `#ff6157`), hysteretic detail LOD thresholds (55/85), hull-silhouette fill/outline styling, and minor/major/axis grid styling.
+- Hull-silhouette view toggle: `SILHOUETTE [H]` toolbar button and `H` hotkey; skeleton view remains the default for editing.
+- `CombatTelemetry` (`scripts/combat/combat_telemetry.gd`): pure per-engagement counters for hits, heavy hits, damage, per-edge damage and concentration, time to first hit/sever/kill, severed edges, detached sections, and heavy keel hits before first sever; exposed as a console report and as the `COMBAT TELEMETRY [F3]` HUD panel behind the existing F3 toggle.
+- Scripted focus-fire scenario `tests/focus_fire_probe.gd` / `.tscn`: one real Rail Cannon firing on a stock Leviathan's steel and aluminum keels, plus an equal-panel-mass single-vs-double-hull comparison.
+- Rendered GUI verification harness `tests/gui_verification.gd` / `.tscn` and captures under `.userdata/captures/` (shipyard skeleton/silhouette, custom-vs-stock battle silhouettes, Leviathan 2v2 start/detachment/telemetry/closeup/end).
+- `docs/DIAGNOSTIC_REPORT.md` covering Issues A (shipyard looks like plumbing), B (ships look the same in battle), and C (cannot bisect) with file:line evidence and measured verification results.
+
+### Changed
+
+- Battle ships now render from their actual blueprint graph through `ShipController._build_graph_visuals()` and the shared `ShipVisualBuilder`, replacing the fixed hull-dimension placeholder mesh that ignored blueprint shape. Two different blueprints of the same hull now produce visibly different silhouettes and bounds in combat, and ship scale tracks blueprint size (Kestrel 4 units, Bastion 8, Leviathan 14).
+- Detached sections now use the same shared builder with the parent team tint (`SectionDetacher._build_visuals()`), replacing a second divergent primitive builder.
+- Battle distance LOD re-runs the same graph builder with `DETAIL_REDUCED` (girder/panel simplification) using `visuals.detail` hysteresis instead of switching meshes; close range restores full detail.
+- Detachment readability: `SectionDetacher` emits `section_detached`, and `BattleScreen` plays a team-colored impact burst, shows a `HULL BREACH — <section> detached (<n> nodes)` banner, and pans the camera to off-screen detachments when the parent ship is on-screen or selected. Battle log, telemetry panel, and banner layout were repositioned to avoid overlap.
+- Shipyard presentation: emissive node joints, minor/major grid with a gold plane-axis cue, selection highlight from data, fit-to-design camera framing on hull selection/reset, stock-frame `bow_taper` arrays, and panel span separation so bays read as a frame rather than a solid wall.
+- Structural impacts: rays now damage at most `max_edges_per_impact` girders nearest-first instead of smearing across every crossed member, and mounts cycle between configured aim heights so both rails of a ship can be hit.
+- Strategic layer left unchanged; no new modules, hull classes, or gameplay systems were added.
+
+### Combat Tuning
+
+| Constant | Before | After | Rationale |
+| --- | ---: | ---: | --- |
+| `structural.penetration.edge_damage_retention` | 0.85 | 0.35 | Keeps a bolt from distributing most of its damage across many girders. |
+| `structural.penetration.max_edges_per_impact` | (unbounded) | 2 | Concentrates sustained fire on the nearest girders so a targeted section can actually sever. |
+| `structural.geometry.aim_height_fractions` | fixed 0.45 | `[0.6, -0.6]` | Cycles shots across upper and lower rails so a transverse cut is reachable. |
+| `structural.detachment.separation_impulse` | 1.4 | 6.0 | Makes detachment separation visible at RTS camera distance. |
+| `structural.detachment.separation_spin_rad_per_sec` | 0.35 | 0.8 | Readable tumble on the freed section. |
+| `structural.detachment.linear_damp` | 0.05 | 0.02 | Lets the detached section keep drifting after separation. |
+| `structural.telemetry.enabled` / `heavy_damage_threshold` | (none) | `true` / 70 | Enables the counter service and classifies 70+ raw-damage hits as heavy. |
+| `defense.armor_mitigation_cap` | 0.75 | 0.5 | Prevents armor from stretching capital fights past a playable window. |
+| `base_hull` Kestrel / Bastion / Leviathan (`data/hulls.json`) | 280 / 950 / 2200 | 1150 / 3900 / 8000 | Lets ships live through the 15–25 s keel-sever window and keeps stock 2v2 fights in target range. |
+
+**Target window and rationale:** a steel keel girder on a stock capital should survive 15–25 s of one heavy weapon's sustained fire — long enough to be a visible structural fight and to let a 2v2 read as a capital engagement, short enough that a focused attacker can bisect the ship before hull death. The tuned steel result is **21.20 s**, with aluminum at **13.25 s** (37.5% faster). Equal-panel-mass double plating requires shot 6 to sever the inner girder versus shot 4 for single plating (first inner damage on shot 2 vs. shot 1). Stock 2v2 resolution times: Kestrel **22.3 s**, Bastion **57.8 s**, Leviathan **107.6 s** (deterministic 60 Hz runs), with the rendered GUI Leviathan match completing in **110.65 s real / 109.67 s simulated**.
+
+### Tests
+
+- `tests/smoke_test.gd` extended from 244 to **263** checks: girder visual profiles and distinct mesh shapes, decreasing visual mass, steel/aluminum treatment and resolved color difference, panel slab thickness/facing/outer skin, six module silhouettes/colors, team colors, silhouette styling, grid/axis and joint data, LOD thresholds, distinct shared-builder geometry for distinct blueprints, silhouette mesh, telemetry aggregation/report text, structural tuning config, steel-vs-aluminum focus severing, and single-vs-double-hull sever resistance.
+- `tests/runtime_smoke.gd` extended from 168 to **183** checks: shipyard skeleton visuals, silhouette button and `H` key, blueprints rendering through the shared builder with distinct bounds, data-driven team tint, distance LOD round trip through the same path, F3 telemetry HUD show/hide and report text, detached section retaining team and shared visuals, `HULL BREACH` banner, camera focus assist, steel keel severing on `e014` inside the 15–25 s window with >=95% concentration, and aluminum severing meaningfully faster.
+- `.\run.ps1 -Mode test` passes **263** data/formula checks and **183** runtime checks.
+
+### Verification
+
+- Rendered GUI pass (Godot GUI executable, normal fixed-tick battle AI, no injected damage): Leviathan Dreadnought vs. Stock Leviathan-class Destroyer 2v2. Finished `true`; `time_to_kill` 44.70 s and 110.03 s; first keel sever `e014` (`steel keel_beam`) at 2.95 s on the player side and 3.25 s on the stock side; captured detachment `leviathan_destroyer_section_2` (13 nodes, 8 modules) from severed `e017` (`steel keel_beam`, Rail Cannon), team 1, shared visuals retained, separated 1.93 units after 0.35 s at ~5.8 units/s linear velocity and ~0.87 rad/s spin. `HULL BREACH` banner, battle log (naming material and girder type), and F3 telemetry panel were visible in captures.
+- Blueprint comparison in battle: custom 5-node Bastion Ringrunner (8 girders, 4 panels, 7 modules, bounds 5×5) vs. stock Bastion (24 girders, 32 panels, 14 modules, bounds 2×8), team color difference 1.839.
+- Interactive caveat: this was an automated playthrough of the real GUI build and battle simulation with rendered frames and captures, not a human mouse-and-keyboard session.
+
+### Notes
+
+- No mesh lofting or new systems; visuals remain primitive meshes driven by blueprint data. At the default battle camera yaw ships face along the view direction and are foreshortened; orbit with `Q`/`E` or zoom to read the full profile.
+- The stock-vs-stock Leviathan 2v2 in the deterministic run ends in a player defeat at ~110 s due to existing AI/arc asymmetry; duration remains in the stated 90–120 s capital target.
+
 ## [0.4.0] - 2026-12-16
 
 ### Added

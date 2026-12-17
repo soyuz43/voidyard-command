@@ -41,6 +41,7 @@ var _module_option: OptionButton
 var _normal_option: OptionButton
 var _depth_spin: SpinBox
 var _debug_button: Button
+var _silhouette_button: Button
 var _undo_button: Button
 var _redo_button: Button
 var _tool_buttons: Dictionary = {}
@@ -280,6 +281,12 @@ func _build_center_panel(body: HBoxContainer) -> void:
 	_debug_button.text = "DEBUG OFF"
 	_debug_button.pressed.connect(_on_debug_pressed)
 	toolbar.add_child(_debug_button)
+	_silhouette_button = Button.new()
+	_silhouette_button.text = "SILHOUETTE [H]"
+	_silhouette_button.toggle_mode = true
+	_silhouette_button.tooltip_text = "Toggle the filled hull-silhouette view (H). Skeleton view is the default for editing."
+	_silhouette_button.pressed.connect(_on_silhouette_pressed)
+	toolbar.add_child(_silhouette_button)
 	var editor_panel := PanelContainer.new()
 	editor_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	editor_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -599,6 +606,18 @@ func _on_debug_pressed() -> void:
 	_editor.toggle_debug_overlay()
 	_debug_button.text = "DEBUG ON" if _editor.debug_enabled else "DEBUG OFF"
 
+func _on_silhouette_pressed() -> void:
+	if _editor == null:
+		return
+	_editor.toggle_silhouette_view()
+	_sync_silhouette_button()
+
+func _sync_silhouette_button() -> void:
+	if _silhouette_button == null or _editor == null:
+		return
+	_silhouette_button.set_pressed_no_signal(_editor.silhouette_enabled)
+	_silhouette_button.text = "SILHOUETTE ON [H]" if _editor.silhouette_enabled else "SILHOUETTE [H]"
+
 func _on_name_changed(new_text: String) -> void:
 	if _syncing_ui or _design == null:
 		return
@@ -692,6 +711,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 	elif key_event.keycode == KEY_F3:
 		_on_debug_pressed()
+		get_viewport().set_input_as_handled()
+	elif key_event.keycode == KEY_H:
+		_on_silhouette_pressed()
 		get_viewport().set_input_as_handled()
 
 func _update_module_summary() -> void:
