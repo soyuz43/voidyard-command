@@ -5,12 +5,12 @@ var hull: Dictionary = {}
 var stats: Dictionary = {}
 var design_name: String = ""
 var _phase: float = 0.0
-var _panel_style: StyleBoxFlat
+var _panel_style: StyleBox
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	clip_contents = true
-	_panel_style = UiKit.make_box(UiKit.token("ui.blueprint.panel"), UiKit.COL_BORDER, 1, 10, 0, 0)
+	_panel_style = UiKit.make_theme().get_stylebox("panel", "BlueprintPanel")
 	resized.connect(queue_redraw)
 
 func _process(delta: float) -> void:

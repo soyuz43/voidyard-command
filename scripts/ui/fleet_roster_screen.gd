@@ -57,19 +57,19 @@ func _build_ui() -> void:
 	add_child(background)
 	var outer := MarginContainer.new()
 	outer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	outer.add_theme_constant_override("margin_left", 16)
-	outer.add_theme_constant_override("margin_right", 16)
-	outer.add_theme_constant_override("margin_top", 12)
-	outer.add_theme_constant_override("margin_bottom", 12)
+	outer.add_theme_constant_override("margin_left", UiKit.theme_constant("space_3xl", 16))
+	outer.add_theme_constant_override("margin_right", UiKit.theme_constant("space_3xl", 16))
+	outer.add_theme_constant_override("margin_top", UiKit.theme_constant("space_xl", 12))
+	outer.add_theme_constant_override("margin_bottom", UiKit.theme_constant("space_xl", 12))
 	add_child(outer)
 	var page := VBoxContainer.new()
-	page.add_theme_constant_override("separation", 8)
+	page.add_theme_constant_override("separation", UiKit.theme_constant("space_md", 8))
 	outer.add_child(page)
 	_build_top_bar(page)
 	_build_readonly_banner(page)
 	var body := HBoxContainer.new()
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	body.add_theme_constant_override("separation", 10)
+	body.add_theme_constant_override("separation", UiKit.theme_constant("grid_gutter", 10))
 	page.add_child(body)
 	_build_design_panel(body)
 	_build_center_panel(body)
@@ -139,7 +139,7 @@ func _build_top_bar(page: VBoxContainer) -> void:
 
 func _build_readonly_banner(page: VBoxContainer) -> void:
 	_readonly_banner = PanelContainer.new()
-	_readonly_banner.add_theme_stylebox_override("panel", UiKit.make_box(UiKit.token("ui.badge.warn.bg"), UiKit.COL_WARN, 1, 8, 10, 6))
+	UiKit.apply_variation(_readonly_banner, "BannerWarnPanel")
 	_readonly_banner.visible = false
 	page.add_child(_readonly_banner)
 	var row := HBoxContainer.new()
@@ -332,11 +332,12 @@ func _build_slot_card(index: int, design_id: String, state: Dictionary, is_stock
 	card.mouse_filter = Control.MOUSE_FILTER_STOP
 	var selected := index == _selected_slot_index
 	var status := str(state.get("status", "ok"))
-	var border := UiKit.COL_ACCENT if selected else UiKit.COL_BORDER
-	var bg := UiKit.COL_PANEL_ALT if selected else UiKit.COL_PANEL
 	if status == "missing" or status == "blocked":
-		border = UiKit.COL_DANGER if selected else UiKit.token("ui.danger.border")
-	card.add_theme_stylebox_override("panel", UiKit.make_box(bg, border, 2 if selected else 1, 10, 10, 8))
+		UiKit.apply_variation(card, "FleetSlotInvalidPanel")
+	elif selected:
+		UiKit.apply_variation(card, "FleetSlotSelectedPanel")
+	else:
+		UiKit.apply_variation(card, "FleetSlotPanel")
 	card.gui_input.connect(_on_slot_card_input.bind(index))
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
@@ -806,17 +807,11 @@ func _set_status(text: String, color: Color) -> void:
 
 func _badge(text: String, color: Color, bg: Color) -> Label:
 	var label := _label(text, 10, color)
-	label.add_theme_stylebox_override("normal", UiKit.make_box(bg, color, 1, 5, 6, 2))
+	UiKit.apply_variation(label, UiKit.badge_variation(color))
 	return label
 
 func _style_primary(button: Button) -> void:
-	button.add_theme_stylebox_override("normal", UiKit.make_box(UiKit.COL_ACCENT_DARK, UiKit.COL_ACCENT, 1, 9, 14, 10))
-	button.add_theme_stylebox_override("hover", UiKit.make_box(UiKit.COL_ACCENT_HOVER, UiKit.COL_ACCENT, 2, 9, 14, 10))
-	button.add_theme_stylebox_override("pressed", UiKit.make_box(UiKit.COL_ACCENT_DARK, UiKit.COL_ACCENT, 1, 9, 14, 10))
-	button.add_theme_stylebox_override("disabled", UiKit.make_box(UiKit.COL_DISABLED_BG, UiKit.COL_DISABLED_BORDER, 1, 9, 14, 10))
-	button.add_theme_color_override("font_color", UiKit.COL_TEXT_BRIGHT)
-	button.add_theme_color_override("font_hover_color", UiKit.COL_TEXT_BRIGHT)
-	button.add_theme_color_override("font_disabled_color", UiKit.with_alpha(UiKit.COL_MUTED, 0.55))
+	UiKit.apply_variation(button, "PrimaryButton")
 
 func _wrapped_label(text: String, font_size: int, color: Color) -> Label:
 	var label := _label(text, font_size, color)

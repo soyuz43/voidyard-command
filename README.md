@@ -25,7 +25,7 @@ Or open `project.godot` in the Godot editor and press F5.
 
 ## Current Vertical Slice
 
-- **Skeleton shipyard:** A freeform girder-graph builder with three hull classes (Kestrel corvette, Bastion frigate, Leviathan destroyer). Hulls map their legacy 8/14/22-slot budgets to graph node, edge, module, mass, and cost limits. Nodes and girders snap to a 3D grid on an XY build plane with Z depth stepping. Girders, panel slabs, modules, node joints, the editor grid, and an optional hull-silhouette view render from data through the shared `ShipVisualBuilder` (primitive-based, with no mesh lofting). The shipyard opens in a fitted 3/4 perspective hero shot with an orbit camera and a scale-aware procedural dry-dock cradle, gantry, work lights, measurement grid, and warm orbital backdrop.
+- **Skeleton shipyard:** A freeform girder-graph builder with three hull classes (Kestrel corvette, Bastion frigate, Leviathan destroyer). Hulls map their legacy 8/14/22-slot budgets to graph node, edge, module, mass, and cost limits. Nodes and girders snap to a 3D grid on an XY build plane with Z depth stepping. Girders, panel slabs, modules, node joints, the editor grid, and an optional hull-silhouette view render from data through the shared `ShipVisualBuilder` (primitive-based, with no mesh lofting). The shipyard opens in a fitted 3/4 perspective hero shot with an orbit camera and a persistent orbital dry dock: one fixed rig for every hull class (keel spine rail, side gantry rails, end arches, station core and pylons) with adaptive cradles, clamp arms, and end braces that slide along the rails to hold the ship, under a lit planet, starfield, atmosphere rim, sun key light, and cool fill.
 - **Girders, materials, and plating:** Four girder types (`keel_beam`, `i_beam`, `truss_strut`, `cross_brace`) and available steel/aluminum materials are data-driven. Titanium and composite rows are reserved in data but hidden from the UI. Panels attach to edge faces, add hull mass and armor, and derive facing normals that feed the combat defense arcs. Outer and inner rings plate independently, making single-hull and double-hull layouts constructible with different mass and facing armor.
 - **Modules and graph stats:** Twenty modules across reactors, engines, shields, weapons, armor, and utility systems mount to graph nodes with a hardpoint orientation. `ShipCalculator.calculate_design()` remains the single source of truth for mass, thrust, speed, turn rate, power, crew, shields, armor, DPS, range, accuracy, cost, and build time.
 - **Structural solver and validation:** A deterministic core-rooted truss solver computes per-edge axial load, bending moment, stress ratio, and safe/marginal/overstressed classification. Overstressed girders, net torque from off-axis thrust, and mass imbalance are actionable warnings; disconnected structure, power deficit, missing engines, crew overflow, and hull budget excesses block launch.
@@ -42,7 +42,7 @@ Or open `project.godot` in the Godot editor and press F5.
 - **Steering:** Seek, arrive, separation, cohesion, alignment, obstacle avoidance, hard obstacle resolution, obstacle-projected destinations, and unit-unit separation keep ships from stacking or clipping.
 - **RTS controls:** Click selection, Shift-click selection, drag-box selection, Ctrl+A select all, ground move, enemy attack, attack-move, shift-queued orders, ROE hotkeys, guard/hold/stop, cancel last, tactical camera, pause, and a live debug overlay.
 - **Visual feedback:** Graph-derived ship visuals with traversing mount pivots, directional shield impact flashes, shield/hull bars, selection rings, move markers, projectiles, explosions, live waypoint lines, detachment banners and camera focus assist, and the F3 tactical/structural/telemetry debug overlay.
-- **Palette and presentation:** Every UI, ship, combat-effect, and shipyard-environment color resolves through `data/palette.json`. The palette uses warm-neutral chrome, a single amber UI accent, warm steel/aluminum hull materials, teal player and crimson enemy teams, and deliberate cyan only for shields. `tests/smoke_test.gd` enforces the blue-dominance guardrail and script-level color-literal policy.
+- **Palette and presentation:** Every UI, ship, combat-effect, and shipyard-environment color resolves through `data/palette.json`. The UI uses a squared dark slate/steel industrial theme applied from one shared `Theme` resource, with a single amber accent, technical monospace data type, warm steel/aluminum hull materials, teal player and crimson enemy teams, and deliberate cyan only for shields. `tests/smoke_test.gd` enforces the blue-dominance guardrail and script-level color-literal policy.
 
 ## Controls
 
@@ -62,6 +62,8 @@ Or open `project.godot` in the Godot editor and press F5.
 
 - Select a hull on the left to open its read-only stock design preview. Press `Duplicate to edit` to create an editable copy with a fresh ID, or press `New Skeleton` to start from a new core-only design record.
 - Choose a tool, material, girder type, panel face/thickness, module type, mount normal, and build-plane depth before clicking in the 3D viewport.
+- Use the **parts tray** to pick a girder type, material, or module: click a tray part to select it and activate the matching tool, then click in the shipyard to place it. Module parts switch to `Mount Module`. Click-to-select-then-click-to-place is the supported flow; drag-and-drop from the tray is not implemented.
+- While a placement tool is active, a translucent ghost at the snapped position and four snap dots preview the result. Green is valid, amber is a warning, and red is invalid. Dock fixtures near the work point retract clear during placement and re-clamp once placement ends or is cancelled.
 - Use the design picker and library panel to switch designs, or use `Save`, `Save As`, `Duplicate`, `Rename`, `Delete`, `Favorite`, `Edit notes`, and `Edit tags` to manage the library.
 - Press `Reset` to reload the hull's stock design preview, or `BATTLE TEST` when the blueprint has no blocking errors.
 
@@ -78,8 +80,8 @@ Or open `project.godot` in the Godot editor and press F5.
 | Shift + drag (or Alt + left drag) | Pan camera |
 | Mouse wheel | Zoom |
 | `HERO` / `TOP` / `SIDE` / `FRONT` buttons | Perspective hero or orthographic top/side/front presets |
-| `F` or `FIT [F]` | Fit the camera to the ship and dry dock together |
-| `D` or `DRY DOCK ON/OFF [D]` | Toggle the procedural dry-dock cradle |
+| `F` or `FIT [F]` | Home/fit the camera on the current ship and fixed dry-dock rig together |
+| `D` or `DRY DOCK ON/OFF [D]` | Toggle the fixed orbital dry-dock presentation |
 | Ctrl + Z / Ctrl + Shift + Z / Ctrl + Y | Undo / redo (also toolbar buttons) |
 | H | Toggle the hull-silhouette view (also the `SILHOUETTE [H]` toolbar button) |
 | F3 | Toggle the shipyard debug overlay |
@@ -194,25 +196,31 @@ The same `ShipVisualBuilder.build()` path renders shipyard ships, live battle sh
 
 ### Palette and Theme
 
-`data/palette.json` is the single source of truth for UI, ship, combat-effect, and shipyard-environment colors (151 tokens at schema v1). `PaletteData` loads and caches the file, `UiKit` populates Godot Theme styleboxes and font colors from tokens, and JSON data files refer to colors as `"palette:token"`.
+`data/palette.json` is the single source of truth for UI, ship, combat-effect, and environment colors (172 tokens at schema v1). `PaletteData` loads and caches the file, and JSON data files refer to colors as `"palette:token"`. UI styling comes from one shared Godot `Theme` resource at `res://themes/industrial_theme.tres`, loaded by `UiKit.make_theme()` and applied to `get_tree().root` and every screen by `scripts/ui/main.gd`.
 
-- **UI chrome:** warm-neutral charcoal/umber backgrounds (`ui.bg` `#191612`, `ui.panel` `#221e19`), warm borders (`#51463a` / `#7a654f`), and warm ivory text (`#eee6d8` / `#fbf5e8`) instead of cool blue-gray.
-- **UI accent:** amber `#d99a3e` (hover `#a8752d`, bright `#f0bc66`) is the single accent for focus, selected tools, primary actions, selection, and highlights.
-- **Ship materials:** warm steel `#8f8474` and silver-white aluminum `#f0ede6`, with consistent warm panel hull colors rather than blue-gray steel.
-- **Module categories:** reactor yellow-green, engine orange, weapon crimson, shield cyan, armor neutral steel, utility muted green. Hue separation keeps the six categories readable at a glance.
-- **Teams:** player teal `#2e9a8c` and enemy crimson `#c94a4f`. Neither duplicates the amber UI accent, and the teal team tint is darker and greener than the shield cyan.
-- **Blue guardrail:** a token is blue-dominant when `blue > max(red, green) + 0.015`. Only `fx.shield` and `ship.module.shield` are whitelisted; every other token (149/151, or 98.7%) is non-blue-dominant. `tests/smoke_test.gd` also rejects raw `Color(...)`, `Color.CONSTANT`, and hex literals in UI, combat, and ship-building scripts.
-- **No global cast:** there is no shader, post-process, or fog pass. Shipyard sky, ambient, key, fill, and work-light colors come from palette-backed `data/dry_dock.json` tokens; the battle environment uses the same warm `scene.*` and `battle.*` tokens.
+- **One theme, no per-control styleboxes:** the theme is the source of truth for control surfaces, borders, text colors, fonts, focus rings, and state boxes. Screens opt into looks through theme type variations (`PrimaryButton`, `DestructiveButton`, `SmallButton`, `DataButton`, `ToolbarButton`, `InsetPanel`, `CardPanel`, `ModalPanel`, `HudPanel`, `FleetSlotSelectedPanel`, `SectionLabel`, `DataLabel`, `BadgeWarn`, etc.). Per-control `StyleBox` overrides in scenes and scripts were removed, along with the old `UiKit.make_box()` helper. `tests/runtime_smoke.gd` and the GUI harness audit controls for zero stylebox overrides.
+- **Squared industrial geometry:** all 137 `StyleBoxFlat` resources in `themes/industrial_theme.tres` use zero corner radius and anti-aliasing off. Panel borders are one consistent pixel (`stroke_width` 1), selected/active cards and overlays use a 2 px border, and focus rings are squared, unfilled, 2 px amber borders (`focus_width` 2). Button, option-button, check-box, tab, list, tree, popup, tooltip, and scrollbar lookups all resolve through the theme.
+- **Palette:** dark slate/steel surfaces (`ui.bg` `#101413`, `ui.panel` `#161b1a`, `ui.panel.alt` `#202726`), steel-gray borders (`ui.border` `#394442`, `ui.border.bright` `#65736f`), light steel text (`ui.text` `#dbe1de`, `ui.text.bright` `#f4f7f5`, muted `#8d9995`), amber accent (`ui.accent` `#e0a43a`, hover `#b7852d`, bright `#f2c66d`), and muted status colors (good `#68ad76`, warn `#dba843`, danger `#d26057`).
+- **Typography:** one body stack (`Segoe UI`, falling back to Bahnschrift/Roboto/Noto Sans/DejaVu Sans) and one monospace data stack (`Cascadia Mono`, falling back to Consolas/DejaVu Sans Mono/monospace), defined as `SystemFont` resources in the theme. `DataLabel`, `HudLabel`, `HudHeaderLabel`, telemetry, and badges use the monospace face; titles and body copy use the sans stack.
+- **Spacing constants:** the theme defines `space_xs` 4, `space_sm`, `space_md`, `space_lg`, `space_xl`, `space_2xl`, `space_3xl`, `space_4xl` 18, plus `grid_gutter` 10, `panel_margin` 14, `button_pad_x` 12, `button_pad_y` 7, `stroke_width` 1, and `focus_width` 2 on its `Industrial` type. Controls read them through `UiKit.theme_constant()` rather than per-scene magic numbers.
+- **State coverage:** buttons define normal, hover, pressed, hover-pressed, disabled, and focus boxes for `Button`, `PrimaryButton`, `DestructiveButton`, `SmallButton`, `DataButton`, `ToolbarButton`, `OptionButton`, `CheckBox`, `CheckButton`, `MenuButton`, and `MenuBar`; selected/hover states are theme-defined for `ItemList`, `PopupMenu`, `TabBar`, `TabContainer`, `Tree`, and scrollbars. Selection on shipyard cards, library cards, and fleet slots uses the same amber accent weight.
+- **Ship materials, modules, and teams:** ship materials keep warm steel `#8f8474` and silver-white aluminum `#f0ede6`; module categories are reactor yellow-green, engine orange, weapon crimson, shield cyan, armor steel, and utility muted green; player is teal `#2e9a8c` and enemy crimson `#c94a4f`.
+- **Blue guardrail:** a token is blue-dominant when `blue > max(red, green) + 0.015`. Only `fx.shield` and `ship.module.shield` are whitelisted; the other 170 of 172 tokens (98.8%) are non-blue-dominant. `tests/smoke_test.gd` also rejects raw `Color(...)`, `Color.CONSTANT`, and hex literals in UI, combat, and ship-building scripts.
+- **No global post-process:** the UI theme covers styleboxes and fonts only. The orbital look is built from scene shaders (`shaders/orbital_sky.gdshader`, `shaders/orbital_planet.gdshader`, `shaders/orbital_atmosphere.gdshader`) using `drydock.*` palette tokens; there is no full-screen post-process, shader grade, or fog pass. The battle environment uses the same `scene.*` and `battle.*` tokens.
+- **Regenerating the resource:** the saved `themes/industrial_theme.tres` is generated from `data/palette.json` tokens by the local ignored helper `.userdata/build_theme.gd` (`Godot_v4.7.2-stable_win64_console.exe --headless --path . --script res://.userdata/build_theme.gd`). Runtime scripts load the saved resource and never construct styleboxes.
 
 ### Shipyard 3D Presentation and Dry Dock
 
-`ShipyardEditor` hosts a dedicated `SubViewport`, `WorldEnvironment`, key/fill directional lights, and a `ShipyardCamera` world-attached to the scene rather than the camera.
+`ShipyardEditor` hosts a dedicated `SubViewport` with a `_world_root`. Its persistent children are the instanced `OrbitalEnvironment` scene, `ShipyardCamera`, the ship `ShipVisualBuilder` root, the optional debug root, `DryDockHost` containing one persistent `OrbitalDryDock` instance (`res://scenes/drydock/dry_dock.tscn`), and a `PlacementPreview` root. The dock is instanced once and reused unchanged across hull switches.
 
-- **Default camera:** perspective, 40 degree FOV, 43 degree yaw, 20 degree pitch (`dry_dock.camera`). It reads the ship's bow, hull volume, and top/side plating as a 3/4 hero shot. The orbital backdrop is a warm procedural sky gradient, not pure black.
-- **Orbit controls:** right- or middle-mouse drag orbits, Shift + drag pans, wheel zooms, and `HERO`, `TOP`, `SIDE`, and `FRONT` switch between the perspective hero and orthographic presets. `F` or `FIT [F]` fits the ship and dock together so the cradle is never clipped; this also preserves capital-vs-corvette scale context.
-- **Dry dock structure:** `DryDockBuilder` emits a scale-aware keel cradle (longitudinal saddle plus V-arm stations), support gantry (rails, four pillars, overhead crossbeams, end X-braces, amber accents), three emissive overhead work-light rigs with `OmniLight3D`s, and a thin floor measurement grid with station markers. `D` or `DRY DOCK ON/OFF [D]` toggles the whole dock.
-- **Shared primitives and budget:** all boxes reuse one unit `BoxMesh` across grouped `MultiMeshInstance3D` nodes (`frame`, `frame_light`, `cradle`, `accent`, `light`); measurement lines use one `ImmediateMesh`. Shadows are disabled. At the stock Leviathan size the dock emits **57 primitives** (29 cradle, 17 gantry, 4 accents, 3 lights, 1 measurement), well below the data cap of **160**; the Kestrel emits 41. Generation is deterministic.
-- **Data schema (`data/dry_dock.json`):** `camera` (FOV, preset yaw/pitch, fit padding, orbit/zoom/pan sensitivities, distance/ortho bounds, fallback multipliers); `backdrop` (sky/ground/ambient palette refs, energy, sun angle); `lighting` (key/fill/work-light colors, energies, rotations, counts, ranges); `materials` (five groups with color, metallic, roughness, emission); `measurement` (color, alpha, grid divisions, marker/ratio values); `dimensions` (clearance, station, beam, cradle, gantry, and work-light ratios); `limits` (`min_primitives` 12, `max_primitives` 160). Scripts read every value through `DryDockBuilder.config_*` helpers; missing keys log schema errors.
+- **Orbital environment:** `scenes/drydock/orbital_environment.tscn` builds a `WorldEnvironment` with a realtime shader sky (deep-space gradient and procedural starfield, `shaders/orbital_sky.gdshader`), a large lit planet sphere at radius 32 with procedural surface/highland/cloud/terminator shading (`shaders/orbital_planet.gdshader`), and a slightly larger emissive atmosphere shell (`shaders/orbital_atmosphere.gdshader`). A warm directional sun key (`scene.sun`, energy 1.55, shadows enabled) provides rim light, and a cool directional fill (`scene.fill`, energy 0.38) keeps the shadow side readable. The planet rotates slowly at 0.12 degrees/second; no fog or post-process is used.
+- **Default camera and home/fit:** perspective, 40 degree FOV, 28 degree hero yaw, 16 degree hero pitch (`dry_dock.camera`). Right- or middle-mouse drag orbits, Shift + drag (or Alt + left drag) pans, the wheel zooms, and `HERO`, `TOP`, `SIDE`, and `FRONT` switch between perspective and orthographic presets. `FIT [F]` (or `F`) is the home / fit-to-design control: `ShipyardEditor.fit_camera_to_design()` frames the current ship plus the fixed dock rig using the data-driven `dock_fit_padding`. Design selection and `Reset` also re-fit. `D` or `DRY DOCK ON/OFF [D]` toggles dock presentation without changing the ship.
+- **Fixed rig (`orbital_dock_mk1`):** `scenes/drydock/dry_dock.tscn` builds one hull-independent rig from `dry_dock.json`'s `rig` block: a keel spine rail with hazard stripes, support blocks, and panel-line detail; paired side gantry rails with station markers; two end arches with posts, top/base beams, diagonal braces, and four emissive work lights with `OmniLight3D`s; and a station core, spine, and pylons connecting back to an off-frame station structure. Fixed rig bounds are `[-12.8, -8.0, -5.8]` to `[12.8, 4.6, 5.8]` (25.6 x 12.6 x 11.6). The 89 fixed-rig primitives share one unit `BoxMesh` and data-driven industrial materials (frame, rail, cradle, fixture, station, hazard, accent, emissive light, panel lines). No hull class swaps, rescales, or rebuilds this rig.
+- **Adaptive fixtures:** `DryDockBuilder.extract_ship_bounds(design, shipbuilding_config)` produces a deterministic ship AABB and keel spine (preferring `keel_beam` edges and falling back to the lowest node band). `DryDockBuilder.solve_fixtures(bounds, config, work_context)` is a pure deterministic solver over that AABB/spine: 2 to 5 keel cradles distribute evenly along the long axis, six two-link clamp arms reach in from the side rails at three stations per side, and two end braces bracket the bow and stern extents. Poses stay inside the keel rail limits, keep data-driven clearance from the hull, never overlap one another, and retract clear of small ships. Every plan carries a stable signature, so the same blueprint yields identical fixture positions across reloads.
+- **Smooth kinematic articulation:** `OrbitalDryDock.apply_plan()` interpolates fixture poses with smoothstep over `fixtures.work_area.animation_duration` (0.42 seconds). Fixtures are placed kinematically from the AABB/spine with no `RigidBody3D` nodes or physics simulation. While a placement preview is active, fixtures whose anchor falls within `retract_radius` (2.55) of the work point slide/retract clear; they animate back to their clamped poses when the preview clears on placement completion or cancellation.
+- **Placement preview:** active placement tools (`Place Node`, `Draw Edge`, `Plate Edge`, `Mount Module`) show an unshaded translucent ghost at the grid-snapped position and four snap dots. Colors come from `placement.colors` (`shipyard.preview.valid`, `.warning`, `.invalid`, and `.snap`). This is presentation only: grid snap, diagonal edges, material/girder assignment, validation, and placement rules are unchanged.
+- **Data schema (`data/dry_dock.json`):** `schema_version` and `model_id`; `dimensions` (fixed-rig flag and extents); `limits` (`min_primitives` 12, `max_primitives` 160); `camera` (FOV, near/far, preset yaw/pitch, fit padding, dock fit padding, orbit/zoom/pan sensitivities, distance/ortho bounds, fallbacks); `environment` (`tonemap_mode`, `exposure`, ambient/sky energy, and procedural `sky`, `planet`, and `atmosphere` blocks); `lighting` (key/fill/work-light colors, energies, rotations, shadow distance); `materials` (11 industrial groups with palette color, metallic, roughness, emission); `ship_bounds` (node/edge radii, minimum half extents, keel-band extraction ratios); `rig` (keel rail, side rails, arches, station/pylons); `fixtures` (work-area timing/retraction plus cradle, clamp, and end-brace geometry); `placement` (ghost/snap dimensions, invalid scale, and colors). Scripts read every value through `DryDockBuilder.config_*` helpers; missing keys log schema errors.
+- **Presentation only:** the dock and its fixtures never write to the blueprint, stats, validation, load solver, or combat state. Only fixture nodes move; the dock rig itself is fixed geometry shared by every hull class.
 
 ### Blueprint v2 Schema
 
@@ -639,7 +647,7 @@ data/
   fleets_stock.json           Read-only stock fleets for sizes 2/3/4 plus Quick Battle selection
   arenas.json                 Default arena, mode descriptions, and N-ship spawn layouts for 2v2/3v3/4v4
   palette.json                Single source of truth for UI, ship, combat, team, and environment color tokens
-  dry_dock.json               Shipyard camera, backdrop, lighting, material, measurement, dimension, and primitive-limit data
+  dry_dock.json               Dry-dock model id, camera, environment, lighting, materials, fixed rig, adaptive fixtures, placement preview, and limits
 scripts/core/
   ship_catalog.gd             Autoload: parses JSON and exposes catalog queries
   game_state.gd               Autoload: legacy v2 saved-design compatibility and pending trial design
@@ -655,9 +663,11 @@ scripts/shipbuilding/
   module_mount_system.gd      Node-mounted hardpoint orientation and thrust vectors
   blueprint_serializer.gd     Deterministic v2 serialization and v1-to-v2 migration
   ship_calculator.gd          Graph-driven derived stats, validation, mount metadata, facings
-  shipyard_editor.gd          3D grid editor, sky/key-fill lighting, tools, undo/redo, debug overlay, hover readout, dock host
+  shipyard_editor.gd          3D grid editor, orbital environment/dock host, placement ghost/snap dots, tools, undo/redo, debug overlay, hover readout
   shipyard_camera.gd          Orbit/pan/zoom, hero and orthographic presets, combined ship+dock fit
-  dry_dock_builder.gd         Deterministic scale-aware dry-dock generator and MultiMesh/ImmediateMesh builder
+  dry_dock_builder.gd         AABB/keel-spine extraction, deterministic adaptive fixture solver, dry-dock data helpers
+  dry_dock.gd                 OrbitalDryDock prefab: fixed rig geometry, adaptive fixture nodes, smoothstep pose animation
+  orbital_environment.gd      WorldEnvironment, shader sky, lit planet/atmosphere, sun key and cool fill lights
   ship_visual_builder.gd      Shared graph-to-visual builder: girders, panel slabs, modules, joints, silhouette, LOD
 scripts/combat/
   ship_controller.gd          Component orchestrator: orders, ROE, motion, weapons, structural impacts, visuals
@@ -692,15 +702,27 @@ scripts/ui/
   battle_screen.gd            Fixed-tick loop, fleet-roster spawn, orders, HUD, result overlay, effects
   floating_panel.gd           Reusable draggable, resizable, collapsible, clamped, state-persisted panel
   selection_box.gd            Drag selection rectangle
-  ui_theme.gd                 UiKit: Godot Theme builder backed by PaletteData tokens
-scenes/main.tscn              Root scene
+  ui_theme.gd                 UiKit: loads shared industrial Theme, palette accessors, type-variation and spacing helpers
+themes/
+  industrial_theme.tres       Single squared industrial Godot Theme (all screens, states, type variations)
+scenes/
+  main.tscn                   Root scene
+  drydock/
+    dry_dock.tscn             Persistent fixed orbital dry-dock prefab (model orbital_dock_mk1)
+    orbital_environment.tscn  Orbital sky, planet, atmosphere, sun key, and cool fill prefab
+shaders/
+  orbital_sky.gdshader        Procedural deep-space gradient and starfield
+  orbital_planet.gdshader     Lit planet surface, cloud mottling, and terminator
+  orbital_atmosphere.gdshader Rim/atmosphere glow shell
+assets/theme/                 Squared SVG theme icons (arrows, checkboxes, radios, spin arrows)
 tests/
-  smoke_test.gd               Data, formula, validation, structural, visual, palette, dry-dock, and roster checks (320)
-  runtime_smoke.gd / .tscn    Graph shipyard, camera/dock, floating panel, roster, deploy, tactical, and GUI-path scenarios (246)
+  smoke_test.gd               Data, formula, validation, structural, visual, palette, dry-dock, and roster checks (325)
+  runtime_smoke.gd / .tscn    Graph shipyard, camera/dock, fixture/placement, theme, floating panel, roster, deploy, tactical, and GUI-path scenarios (256)
   focus_fire_probe.gd / .tscn Scripted sustained heavy-weapon telemetry and single-vs-double-hull probe
   gui_verification.gd / .tscn Rendered GUI playthrough harness for shipyard and 2v2 verification captures
   fleet_gui_verification.gd / .tscn Interactive fleet-management click-through captures
   polish_gui_verification.gd / .tscn Interactive polish capture harness: palette, dry dock, camera presets, command card
+  drydock_gui_verification.gd / .tscn Interactive dry-dock/restyle capture harness (22 checks, 12 captures)
 CHANGELOG.md                  Milestone changelog
 ```
 
@@ -831,22 +853,24 @@ The prototype is a foundation, not the full game. The highest-leverage next step
 - Overstressed girders, net torque, and mass imbalance remain build-time warnings; overstress also reduces girder integrity in combat. Fatigue modifies effective integrity only and never causes failure by itself.
 - Stock skeletons are filled to their node budget; use `New Skeleton` or delete stock nodes before expanding a stock frame.
 - Ships use primitive procedural meshes and no audio.
-- The dry dock, gantry, and work-light rigs are deterministic procedural primitives rather than authored hero assets; a later Blender milestone can replace individual dock pieces without touching the shared ship render path.
+- The dry dock is a fixed, deterministic primitive rig shared by every hull class; only its kinematic cradles, clamp arms, and end braces move to fit the current ship AABB/spine. Fixture poses are pure solver outputs with no physics bodies and never alter the ship blueprint, stats, validation, or combat. Individual dock pieces remain primitive approximations rather than authored hero meshes.
 - `FloatingPanel` is currently applied only to the battle command card; the battle log and F3 telemetry panel remain fixed HUD elements.
 - Balance and pacing are initial values intended for iteration, not final tuning.
 - There is one arena (`Derelict Reach`) with data-driven spawn layouts for the supported mode sizes; there is no map selection.
 
 ## Tests
 
-The headless test suite runs two scripts:
+The headless test suite runs two scripts; a separate interactive GUI harness verifies the rendered surfaces and captures screenshots.
 
 ```powershell
 .\run.ps1 -Mode test
 ```
 
-- `tests/smoke_test.gd` — **320** data, formula, validation, structural, visual, palette, dry-dock, tuning, and roster checks: all prior 302 checks, plus palette schema/hex validity, the blue-dominance guardrail with documented shield exceptions, palette-reference resolution, no raw hex in JSON, no raw color literals in UI/combat/ship-building scripts, accent/team/material separation, deterministic scale-aware dry-dock generation within its primitive cap, and combined ship+dock camera-fit math.
-- `tests/runtime_smoke.gd` — **246** end-to-end checks: all prior 232 checks, plus runtime theme token application, fitted hero camera and world-attached dry dock, orthographic presets/orbit/pan/zoom/fit, `D` dry-dock toggle, command-card drag/resize/min-size/clamp/collapse/visibility/reset behavior, multi-viewport and mid-session resize safety, command-card persistence through `RosterStore` and fresh session reload, and the post-battle path.
+- `tests/smoke_test.gd` — **325** data, formula, validation, structural, visual, palette, dry-dock, tuning, and roster checks: all prior 320 checks, plus adaptive dry-dock checks for schema parse, AABB/keel-spine extraction, deterministic non-overlapping fixture placement inside rail limits with hull clearance, fixed model/rig constancy across small/medium/large hulls, and retracted fixture clearance.
+- `tests/runtime_smoke.gd` — **256** end-to-end checks: all prior 246 checks, plus squared theme/focus/state coverage, orbital environment composition, persistent dock instance and fixture re-articulation across hull switches, placement-preview validity colors and snap dots, work-area fixture retraction/re-clamp, and the existing camera, command-card, roster, deploy, battle, and post-battle scenarios.
+- `tests/drydock_gui_verification.gd` / `.tscn` — interactive GUI harness run with `Godot_v4.7.2-stable_win64.exe`: **22 checks, 0 failed, 12 captures** under `.userdata/captures/drydock_*.png`, covering the restyled main menu, design library and compare overlay, fleet roster, deploy, Kestrel and Leviathan in the same persistent dock, placement preview, unsaved modal, battle HUD, F3 overlay, and post-battle screen. The harness also audits every visited surface for per-control stylebox overrides and rounded corners.
+- The existing GUI harnesses were re-run on the restyled build: `polish_gui_verification` passed **20 checks, 0 failed, 15 captures**; `fleet_gui_verification` passed **50 checks, 0 failed, 29 captures**; and the legacy `gui_verification` playthrough completed to a finished battle report with 11 detachment events.
 
 ## Changelog
 
-See `CHANGELOG.md`. Latest entry: visual polish milestone (de-blued palette and guardrail, floating battle command card, 3/4 shipyard camera with procedural dry dock and warm orbital backdrop, and extended formula/runtime/GUI verification).
+See `CHANGELOG.md`. Latest entry: 0.8.0 orbital dry-dock and squared industrial UI restyle milestone (single shared zero-radius theme, persistent fixed dry-dock rig with adaptive kinematic fixtures, orbital planet/starfield environment, placement preview and parts tray, and extended formula/runtime/GUI verification).

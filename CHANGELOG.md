@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.8.0] - 2026-12-17
+
+### Added
+
+- Single shared squared industrial UI `Theme` at `res://themes/industrial_theme.tres` (137 `StyleBoxFlat` resources, every corner radius 0, anti-aliasing off), loaded by `UiKit.make_theme()` and applied to the scene root and every screen. Theme type variations cover primary, destructive, small, data, and toolbar buttons; inset, card, compare, fleet-slot, banner, modal, HUD, telemetry, blueprint, and overlay panels; section, field, data, HUD, title, subtitle, status, and muted labels; and status badges.
+- Theme-owned state coverage for `Button`, `OptionButton`, `CheckBox`, `CheckButton`, `MenuButton`, `MenuBar`, `PopupMenu`, `ItemList`, `TabBar`, `TabContainer`, `Tree`, scrollbars, check boxes, and tooltips. Focus rings are squared, unfilled, 2 px amber borders; panel strokes are one pixel; selected/active cards use a 2 px accent border. Theme constants define `space_xs` 4 through `space_4xl` 18 plus `grid_gutter` 10, `panel_margin` 14, `button_pad_x` 12, `button_pad_y` 7, `stroke_width` 1, and `focus_width` 2. Body type uses the `Segoe UI` stack and data type uses the `Cascadia Mono` stack, both defined as `SystemFont` resources in the theme.
+- Persistent orbital dry-dock prefab (`scenes/drydock/dry_dock.tscn`, model id `orbital_dock_mk1`) instanced once by the shipyard and reused unchanged for every hull class. The fixed 89-primitive rig contains a keel spine rail, paired side gantry rails, two end arches with work lights, a station core/spine, and mounting pylons inside fixed bounds `[-12.8, -8.0, -5.8]` to `[12.8, 4.6, 5.8]`.
+- Orbital environment prefab (`scenes/drydock/orbital_environment.tscn`) with a shader starfield sky, radius-32 lit planet with surface/cloud/terminator shading, atmosphere rim shell, warm shadowed directional sun key, and cool directional fill. The planet rotates slowly at 0.12 degrees/second. All environment, camera, lighting, material, rig, fixture, and placement values live in `data/dry_dock.json`.
+- Pure deterministic adaptive fixture solver (`DryDockBuilder.extract_ship_bounds`, `DryDockBuilder.solve_fixtures`): extracts the ship AABB and keel spine, then places 2-5 keel cradles, six two-link clamp arms, and two end braces within rail limits with data-driven hull clearance. Fixtures animate with smoothstep over 0.42 seconds, are fully kinematic, and produce identical positions for the same blueprint across reloads.
+- Placement preview ghost and four snap dots colored green (valid), amber (warning), or red (invalid) from `data/dry_dock.json`. Dock fixtures near the work point retract while placing and re-clamp when the preview clears on completion or cancellation.
+- Parts tray for girder types, materials, and modules. Clicking a part selects it and activates the matching placement tool (module parts switch to `Mount Module`), then a viewport click places it. Click-to-select-then-click-to-place is the shipped interaction; drag-and-drop from the tray was not implemented.
+- Interactive GUI verification harness (`tests/drydock_gui_verification.gd` / `.tscn`) covering the restyled surfaces, orbital dock, hull switching, placement preview, modals, battle HUD, F3 overlay, and post-battle screen: 22 checks, 12 captures under `.userdata/captures/drydock_*.png`.
+
+### Changed
+
+- Replaced the UI's per-control styling with the single theme resource. `UiKit.make_box()` and per-control stylebox/corner-radius overrides were removed; scenes and scripts use theme type variations. `data/palette.json` now holds 172 tokens, with dark slate/steel UI chrome (`#101413`, `#161b1a`, `#202726`), steel borders (`#394442`, `#65736f`), amber accent (`#e0a43a` / `#b7852d` / `#f2c66d`), muted good/warn/danger status colors, and 170 of 172 tokens non-blue-dominant (the two shield cyan tokens remain the documented exceptions).
+- Every UI surface now inherits the squared industrial theme: main menu, design library, compare overlay, fleet roster and slot cards, deploy screen, post-battle screen, shipyard HUD (design picker, stat/validation panels, library drawer, hover readout, silhouette, parts tray), battle HUD (selection, orders, command card, battle log, telemetry), F3 overlay, and Save/Discard/Cancel and delete modals.
+- Shipyard fit-to-view (`FIT [F]` / `F`) acts as the home/fit-to-design control, framing the current ship together with the persistent fixed dock rig. `D` toggles dock presentation. Orbit, pan, zoom, and orthographic presets remain unchanged.
+- **The dock rig geometry is fixed; fixtures adapt.** There are no per-hull dock models or dock variants, and no hull switch rebuilds the rig. Fixture articulation is presentation-only: the dock never modifies the blueprint, stats, validation, load solver, placement rules, or combat state.
+- No audio pass landed in this milestone; ships and dock remain silent.
+
+### Tests
+
+- Formula suite extended from 320 to **325** checks: dry-dock data parse, AABB/keel-spine extraction for a known blueprint, deterministic non-overlapping fixture placement inside rail limits with hull clearance across small/medium/large blueprints, fixed model/rig constancy, and retracted fixture clearance.
+- Runtime suite extended from 246 to **256** checks: squared theme/focus/state coverage, orbital environment composition, persistent dock instance and fixture re-articulation across hull switches with identical return positions, placement-preview valid/warning/invalid colors and snap dots, and work-area fixture retraction/re-clamp.
+- Headless regression: **325 formula checks and 256 runtime checks passed**.
+- GUI regression: **22 checks, 0 failed, 12 captures** using `Godot_v4.7.2-stable_win64.exe`; the harness audited visited surfaces at 1,633 controls with 0 stylebox overrides and 0 rounded overrides.
+- Existing GUI harnesses re-run on the restyled build: `polish_gui_verification` passed **20 checks, 0 failed, 15 captures** (its dock-scale check now asserts the fixed rig plus adaptive cradle count), `fleet_gui_verification` passed **50 checks, 0 failed, 29 captures**, and the legacy `gui_verification` playthrough completed to a finished battle report with 11 detachment events.
+
+### Performance / Limits
+
+- Every measured surface (main menu, Kestrel shipyard, Leviathan shipyard) reported approximately 20 FPS in the GUI harness, including with vsync disabled. The 0.7.0 baseline reported the same 20 FPS cap on the main menu, so this is an environment presentation cap rather than a measurable dock regression; the 60/30 FPS targets were not independently proven on this host.
+- GUI verification drove scripted UI input events through the real GUI executable and captured rendered frames rather than using a physical mouse; GPU frame timing and physical-mouse-only paths were verified interactively/scripted rather than by automated assertion.
+
 ## [0.7.0] - 2026-12-17
 
 ### Added

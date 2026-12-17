@@ -36,19 +36,21 @@ func _ensure_ui() -> void:
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(center)
 	_panel = PanelContainer.new()
+	UiKit.apply_variation(_panel, "ModalPanel")
 	_panel.custom_minimum_size = Vector2(540, 0)
 	center.add_child(_panel)
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 12)
+	vbox.add_theme_constant_override("separation", UiKit.theme_constant("space_xl", 12))
 	_panel.add_child(vbox)
 	_title_label = Label.new()
-	_title_label.add_theme_font_size_override("font_size", 22)
-	_title_label.add_theme_color_override("font_color", UiKit.COL_ACCENT)
+	UiKit.apply_variation(_title_label, "SectionLabel")
+	_title_label.add_theme_font_size_override("font_size", 20)
 	vbox.add_child(_title_label)
 	_message_label = Label.new()
 	_message_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_message_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_message_label.add_theme_color_override("font_color", UiKit.COL_TEXT)
+	UiKit.apply_variation(_message_label, "MutedLabel")
+	_message_label.add_theme_font_size_override("font_size", 14)
 	vbox.add_child(_message_label)
 	_line_edit = LineEdit.new()
 	_line_edit.max_length = 80
@@ -60,7 +62,7 @@ func _ensure_ui() -> void:
 	vbox.add_child(_text_edit)
 	_button_row = HBoxContainer.new()
 	_button_row.alignment = BoxContainer.ALIGNMENT_END
-	_button_row.add_theme_constant_override("separation", 10)
+	_button_row.add_theme_constant_override("separation", UiKit.theme_constant("grid_gutter", 10))
 	vbox.add_child(_button_row)
 
 func is_open() -> bool:
@@ -124,6 +126,7 @@ func open_text(title: String, message: String, initial_text: String, multiline: 
 	_clear_buttons()
 	var cancel_button := Button.new()
 	cancel_button.text = "CANCEL"
+	UiKit.apply_variation(cancel_button, "ToolbarButton")
 	cancel_button.custom_minimum_size = Vector2(100, 38)
 	cancel_button.pressed.connect(_on_cancel_pressed)
 	_button_row.add_child(cancel_button)
@@ -201,11 +204,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 
 func _style_primary(button: Button) -> void:
-	button.add_theme_stylebox_override("normal", UiKit.make_box(UiKit.COL_ACCENT_DARK, UiKit.COL_ACCENT, 1, 8, 12, 8))
-	button.add_theme_stylebox_override("hover", UiKit.make_box(UiKit.COL_ACCENT_HOVER, UiKit.COL_ACCENT, 2, 8, 12, 8))
-	button.add_theme_color_override("font_color", UiKit.COL_TEXT_BRIGHT)
+	UiKit.apply_variation(button, "PrimaryButton")
 
 func _style_destructive(button: Button) -> void:
-	button.add_theme_stylebox_override("normal", UiKit.make_box(UiKit.token("ui.danger.bg"), UiKit.COL_DANGER, 1, 8, 12, 8))
-	button.add_theme_stylebox_override("hover", UiKit.make_box(UiKit.token("ui.danger.hover"), UiKit.COL_DANGER, 2, 8, 12, 8))
-	button.add_theme_color_override("font_color", UiKit.COL_TEXT_BRIGHT)
+	UiKit.apply_variation(button, "DestructiveButton")

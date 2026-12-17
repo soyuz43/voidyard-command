@@ -66,6 +66,9 @@ var _favorite_button: Button
 var _notes_button: Button
 var _tags_button: Button
 var _metadata_label: Label
+var _parts_tray: VBoxContainer
+var _parts_tray_buttons: Dictionary = {}
+var _parts_tray_groups: Dictionary = {}
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -87,18 +90,18 @@ func _build_ui() -> void:
 	_build_background()
 	var outer := MarginContainer.new()
 	outer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	outer.add_theme_constant_override("margin_left", 18)
-	outer.add_theme_constant_override("margin_right", 18)
-	outer.add_theme_constant_override("margin_top", 14)
-	outer.add_theme_constant_override("margin_bottom", 14)
+	outer.add_theme_constant_override("margin_left", UiKit.theme_constant("space_4xl", 18))
+	outer.add_theme_constant_override("margin_right", UiKit.theme_constant("space_4xl", 18))
+	outer.add_theme_constant_override("margin_top", UiKit.theme_constant("space_2xl", 14))
+	outer.add_theme_constant_override("margin_bottom", UiKit.theme_constant("space_2xl", 14))
 	add_child(outer)
 	var page := VBoxContainer.new()
-	page.add_theme_constant_override("separation", 10)
+	page.add_theme_constant_override("separation", UiKit.theme_constant("grid_gutter", 10))
 	outer.add_child(page)
 	_build_header(page)
 	var body := HBoxContainer.new()
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	body.add_theme_constant_override("separation", 10)
+	body.add_theme_constant_override("separation", UiKit.theme_constant("grid_gutter", 10))
 	page.add_child(body)
 	_build_left_panel(body)
 	_build_center_panel(body)
@@ -194,6 +197,17 @@ func _build_left_panel(body: HBoxContainer) -> void:
 	controls.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	controls.add_theme_constant_override("separation", 5)
 	scroll.add_child(controls)
+	controls.add_child(_make_section_label("PARTS TRAY"))
+	controls.add_child(_make_wrapped_label(
+		"Click a part, then click in the shipyard to place it. Drag-and-drop is not used.",
+		11, UiKit.COL_MUTED
+	))
+	_parts_tray = VBoxContainer.new()
+	_parts_tray.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_parts_tray.add_theme_constant_override("separation", 4)
+	controls.add_child(_parts_tray)
+	controls.add_child(HSeparator.new())
+	controls.add_child(_make_section_label("BUILDER CONTROLS"))
 	_material_option = OptionButton.new()
 	controls.add_child(_make_field_label("Girder Material"))
 	controls.add_child(_material_option)
@@ -283,6 +297,124 @@ func _populate_builder_options() -> void:
 	_sync_option_by_metadata(_normal_option, "+x")
 	if _module_option.item_count > 0:
 		_module_option.select(0)
+	_populate_parts_tray()
+	_sync_parts_tray_selection()
+
+func _populate_parts_tray() -> void:
+	if _parts_tray == null:
+		return
+	for child in _parts_tray.get_children():
+		child.queue_free()
+	_parts_tray_buttons.clear()
+	_parts_tray_groups.clear()
+	var config: Dictionary = Catalog.shipbuilding
+	var girders: Dictionary = MaterialLibrary.get_girder_types(config)
+	var girder_ids: Array[String] = []
+	for girder_id in girders.keys():
+		girder_ids.append(str(girder_id))
+	girder_ids.sort()
+	_add_parts_tray_group("girder", "GIRDER TYPES", girder_ids, func(part_id: String) -> String:
+		var girder: Dictionary = girders.get(part_id, {})
+		return str(girder.get("label", part_id)).to_upper()
+	)
+	var materials: Dictionary = MaterialLibrary.get_materials(config, false)
+	var material_ids: Array[String] = []
+	for material_id in materials.keys():
+		material_ids.append(str(material_id))
+	material_ids.sort()
+	_add_parts_tray_group("material", "MATERIALS", material_ids, func(part_id: String) -> String:
+		var material: Dictionary = materials.get(part_id, {})
+		return str(material.get("label", part_id)).to_upper()
+	)
+	var component_ids: Array[String] = []
+	for component_id in Catalog.components.keys():
+		component_ids.append(str(component_id))
+	component_ids.sort()
+	_add_parts_tray_group("module", "MODULES", component_ids, func(part_id: String) -> String:
+		var component: Dictionary = Catalog.get_component(part_id)
+		return str(component.get("name", part_id)).to_upper()
+	)
+
+func _add_parts_tray_group(
+	group_key: String,
+	label_text: String,
+	part_ids: Array[String],
+	labeler: Callable
+) -> void:
+	var group := ButtonGroup.new()
+	_parts_tray_groups[group_key] = group
+	_parts_tray.add_child(_make_field_label(label_text))
+	var flow := HFlowContainer.new()
+	flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	flow.add_theme_constant_override("h_separation", 4)
+	flow.add_theme_constant_override("v_separation", 4)
+	_parts_tray.add_child(flow)
+	for part_id in part_ids:
+		var button := Button.new()
+		button.text = str(labeler.call(part_id))
+		button.toggle_mode = true
+		button.button_group = group
+		button.clip_text = true
+		button.custom_minimum_size = Vector2(82.0, 28.0)
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.tooltip_text = "Select %s, then click in the shipyard to place it." % part_id
+		UiKit.apply_variation(button, "DataButton")
+		button.pressed.connect(_on_tray_part_pressed.bind(group_key, part_id))
+		flow.add_child(button)
+		_parts_tray_buttons["%s:%s" % [group_key, part_id]] = button
+
+func _sync_parts_tray_selection() -> void:
+	if _parts_tray_buttons.is_empty():
+		return
+	var current := {
+		"girder": _selected_metadata(_girder_option, ""),
+		"material": _selected_metadata(_material_option, ""),
+		"module": _selected_metadata(_module_option, "")
+	}
+	for raw_key in _parts_tray_buttons.keys():
+		var key := str(raw_key)
+		var separator := key.find(":")
+		if separator < 0:
+			continue
+		var group_key := key.substr(0, separator)
+		var part_id := key.substr(separator + 1)
+		var button: Button = _parts_tray_buttons[key]
+		button.set_pressed_no_signal(str(current.get(group_key, "")) == part_id)
+
+func _sync_tool_buttons() -> void:
+	if _editor == null:
+		return
+	for raw_tool in _tool_buttons.keys():
+		var button: Button = _tool_buttons[raw_tool]
+		if button != null:
+			button.set_pressed_no_signal(str(raw_tool) == _editor.active_tool)
+
+func _on_tray_part_pressed(group_key: String, part_id: String) -> void:
+	if _editor == null or _syncing_ui or _is_stock_design_active():
+		return
+	var next_tool := ShipyardEditor.TOOL_EDGE
+	match group_key:
+		"girder":
+			_sync_option_by_metadata(_girder_option, part_id)
+			_editor.selected_girder_type = part_id
+		"material":
+			_sync_option_by_metadata(_material_option, part_id)
+			_sync_option_by_metadata(_panel_material_option, part_id)
+			_editor.selected_material = part_id
+			_editor.selected_panel_material = part_id
+			if _editor.selection_type == "panel" or _editor.active_tool == ShipyardEditor.TOOL_PANEL:
+				next_tool = ShipyardEditor.TOOL_PANEL
+		"module":
+			_sync_option_by_metadata(_module_option, part_id)
+			_editor.selected_module_type = part_id
+			next_tool = ShipyardEditor.TOOL_MODULE
+			_update_module_summary()
+	_on_builder_controls_changed()
+	_editor.set_tool(next_tool)
+	_sync_tool_buttons()
+	_sync_parts_tray_selection()
+	_status_label.text = "Part selected: %s. Click in the shipyard to place." % part_id
+	_status_label.add_theme_color_override("font_color", UiKit.COL_ACCENT)
 
 func _build_center_panel(body: HBoxContainer) -> void:
 	var center := VBoxContainer.new()
@@ -291,7 +423,7 @@ func _build_center_panel(body: HBoxContainer) -> void:
 	center.add_theme_constant_override("separation", 8)
 	body.add_child(center)
 	_stock_banner = PanelContainer.new()
-	_stock_banner.add_theme_stylebox_override("panel", UiKit.make_box(UiKit.token("ui.badge.warn.bg"), UiKit.COL_WARN, 1, 8, 10, 6))
+	UiKit.apply_variation(_stock_banner, "BannerWarnPanel")
 	_stock_banner.visible = false
 	center.add_child(_stock_banner)
 	var stock_row := HBoxContainer.new()
@@ -533,6 +665,9 @@ func _apply_read_only_ui(is_stock: bool) -> void:
 	for tool in _tool_buttons.keys():
 		var button: Button = _tool_buttons[tool]
 		button.disabled = is_stock and str(tool) != ShipyardEditor.TOOL_SELECT
+	for raw_button in _parts_tray_buttons.values():
+		if raw_button is Button:
+			(raw_button as Button).disabled = is_stock
 	if is_stock and _tool_buttons.has(ShipyardEditor.TOOL_SELECT):
 		_tool_buttons[ShipyardEditor.TOOL_SELECT].button_pressed = true
 	_update_design_action_buttons()
@@ -682,6 +817,7 @@ func _on_selection_changed(object_type: String, object_id: String) -> void:
 					_editor.selected_mount_normal = normal_face
 				_update_module_summary()
 				break
+	_sync_parts_tray_selection()
 	_syncing_ui = false
 
 func _on_hover_changed(text: String) -> void:
@@ -707,6 +843,7 @@ func _on_builder_controls_changed(_index: int = 0) -> void:
 	_editor.selected_module_type = module_id
 	_editor.selected_mount_normal = normal_face
 	_update_module_summary()
+	_sync_parts_tray_selection()
 	if _editor.selection_type == "edge":
 		_editor.update_selected_edge(material_id, girder_type)
 	elif _editor.selection_type == "panel":
@@ -737,6 +874,8 @@ func _sync_editor_controls_from_ui() -> void:
 	_editor.selected_module_type = _selected_metadata(_module_option, "")
 	_editor.selected_mount_normal = _selected_metadata(_normal_option, "+x")
 	_update_module_summary()
+	_sync_parts_tray_selection()
+	_sync_tool_buttons()
 
 func _on_depth_changed(value: float) -> void:
 	if _editor != null:
@@ -1218,29 +1357,25 @@ func _set_stat(key: String, text: String, color: Color = UiKit.COL_TEXT) -> void
 	label.add_theme_color_override("font_color", color)
 
 func _style_primary_button(button: Button) -> void:
-	button.add_theme_stylebox_override("normal", UiKit.make_box(UiKit.COL_ACCENT_DARK, UiKit.COL_ACCENT, 1, 9, 14, 10))
-	button.add_theme_stylebox_override("hover", UiKit.make_box(UiKit.COL_ACCENT_HOVER, UiKit.COL_ACCENT, 2, 9, 14, 10))
-	button.add_theme_stylebox_override("pressed", UiKit.make_box(UiKit.COL_ACCENT_DARK, UiKit.COL_ACCENT, 1, 9, 14, 10))
-	button.add_theme_stylebox_override("focus", UiKit.make_box(UiKit.COL_TRANSPARENT, UiKit.COL_ACCENT, 2, 9, 14, 10))
-	button.add_theme_stylebox_override("disabled", UiKit.make_box(UiKit.COL_DISABLED_BG, UiKit.COL_DISABLED_BORDER, 1, 9, 14, 10))
-	button.add_theme_color_override("font_color", UiKit.COL_TEXT_BRIGHT)
-	button.add_theme_color_override("font_hover_color", UiKit.COL_TEXT_BRIGHT)
-	button.add_theme_color_override("font_pressed_color", UiKit.COL_TEXT_BRIGHT)
-	button.add_theme_color_override("font_disabled_color", UiKit.with_alpha(UiKit.COL_MUTED, 0.55))
+	UiKit.apply_variation(button, "PrimaryButton")
 
 func _make_section_label(text: String) -> Label:
-	return _make_label(text, 11, UiKit.COL_ACCENT)
+	var label := _make_label(text, 11, UiKit.COL_ACCENT)
+	label.theme_type_variation = &"SectionLabel"
+	return label
 
 func _make_small_button(text: String, callback: Callable) -> Button:
 	var button := Button.new()
 	button.text = text
-	button.add_theme_font_size_override("font_size", 11)
+	UiKit.apply_variation(button, "SmallButton")
 	button.custom_minimum_size.y = 30
 	button.pressed.connect(callback)
 	return button
 
 func _make_field_label(text: String) -> Label:
-	return _make_label(text, 11, UiKit.COL_MUTED)
+	var label := _make_label(text, 11, UiKit.COL_MUTED)
+	label.theme_type_variation = &"FieldLabel"
+	return label
 
 func _make_body_label(text: String) -> Label:
 	return _make_label(text, 13, UiKit.COL_TEXT)

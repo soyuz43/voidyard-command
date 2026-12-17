@@ -728,6 +728,175 @@ func _run_palette_and_dry_dock_checks(shipbuilding: Dictionary, components: Dict
 		and ortho_size * aspect >= combined_radius * 2.0 - 0.001,
 		"Camera fit math covers the combined bounds in both perspective and orthographic projections."
 	)
+	_run_adaptive_dry_dock_checks(dry_dock, shipbuilding)
+
+func _run_adaptive_dry_dock_checks(dry_dock: Dictionary, shipbuilding: Dictionary) -> void:
+	var environment: Dictionary = dry_dock.get("environment", {})
+	var planet: Dictionary = environment.get("planet", {})
+	var sky: Dictionary = environment.get("sky", {})
+	var fixtures: Dictionary = dry_dock.get("fixtures", {})
+	var work_area: Dictionary = fixtures.get("work_area", {})
+	var placement: Dictionary = dry_dock.get("placement", {})
+	var rig: Dictionary = dry_dock.get("rig", {})
+	var keel: Dictionary = rig.get("keel_rail", {})
+	var animation_duration := float(work_area.get("animation_duration", 0.0))
+	_check(
+		not str(dry_dock.get("model_id", "")).is_empty()
+		and float(planet.get("radius", 0.0)) > 0.0
+		and not sky.is_empty()
+		and not rig.is_empty() and not keel.is_empty()
+		and animation_duration >= 0.3 and animation_duration <= 0.5
+		and not placement.get("colors", {}).is_empty()
+		and not dry_dock.get("camera", {}).is_empty()
+		and not dry_dock.get("lighting", {}).is_empty(),
+		"Dry-dock data parses cleanly with environment, rig, fixture, placement, and camera fields."
+	)
+
+	var known_design := ShipDesignScript.from_dict({
+		"version": 2,
+		"design_id": "dock_probe",
+		"name": "Dock Probe",
+		"hull_class": "bastion_frigate",
+		"grid_unit": 0.5,
+		"nodes": [
+			{"id": "n000", "pos": [0.0, 0.0, 0.0]},
+			{"id": "n001", "pos": [3.0, 0.0, 0.0]},
+			{"id": "n002", "pos": [6.0, 0.0, 0.0]},
+			{"id": "n003", "pos": [3.0, 2.0, 1.0]}
+		],
+		"edges": [
+			{"id": "e001", "a": "n000", "b": "n001", "material": "steel", "girder_type": "keel_beam", "section_rating": 0.0},
+			{"id": "e002", "a": "n001", "b": "n002", "material": "steel", "girder_type": "keel_beam", "section_rating": 0.0}
+		],
+		"panels": [],
+		"modules": [],
+		"fatigue": {}
+	}, shipbuilding)
+	var extraction: Dictionary = DryDockBuilderScript.extract_ship_bounds(known_design, shipbuilding)
+	var extracted_bounds: AABB = extraction.get("bounds", AABB())
+	var spine: Dictionary = extraction.get("spine", {})
+	var spine_start: Vector3 = spine.get("start", Vector3.ZERO)
+	var spine_end: Vector3 = spine.get("end", Vector3.ZERO)
+	_check(
+		extracted_bounds.position.is_equal_approx(Vector3(-0.18, -0.18, -0.18))
+		and extracted_bounds.size.is_equal_approx(Vector3(6.36, 2.36, 1.36))
+		and int(spine.get("edge_count", 0)) == 2
+		and str(spine.get("source", "")) == "keel_beam"
+		and spine_start.is_equal_approx(Vector3(0.0, 0.0, 0.0))
+		and spine_end.is_equal_approx(Vector3(6.0, 0.0, 0.0)),
+		"Ship AABB and keel-spine extraction produce deterministic extents for a known blueprint."
+	)
+
+	var small_bounds := AABB(Vector3(-2.0, -0.5, -0.25), Vector3(4.0, 1.0, 0.5))
+	var medium_bounds := AABB(Vector3(-4.0, -1.0, -0.4), Vector3(8.0, 2.0, 0.8))
+	var large_bounds := AABB(Vector3(-7.0, -1.5, -0.5), Vector3(14.0, 3.0, 1.0))
+	var bounds_cases := [small_bounds, medium_bounds, large_bounds]
+	var plans: Array[Dictionary] = []
+	var deterministic := true
+	var placement_valid := true
+	var inside_rail_limits := true
+	var model_constant := true
+	var rig_bounds_constant := true
+	var expected_model := str(dry_dock.get("model_id", ""))
+	var expected_rig_bounds: AABB = DryDockBuilderScript.get_rig_bounds()
+	var rail_center := DryDockBuilderScript.config_vector3(keel, "center", "dry_dock.rig.keel_rail")
+	var rail_size := DryDockBuilderScript.config_vector3(keel, "size", "dry_dock.rig.keel_rail")
+	var rail_min_x := rail_center.x - rail_size.x * 0.5
+	var rail_max_x := rail_center.x + rail_size.x * 0.5
+	var cradle_counts: Array[int] = []
+	for bounds_value in bounds_cases:
+		var bounds: AABB = bounds_value
+		var first: Dictionary = DryDockBuilderScript.solve_fixtures(bounds)
+		var second: Dictionary = DryDockBuilderScript.solve_fixtures(bounds)
+		plans.append(first)
+		cradle_counts.append(int(first.get("counts", {}).get("cradle", 0)))
+		deterministic = deterministic \
+			and str(first.get("signature", "")) == str(second.get("signature", "")) \
+			and int(first.get("primitive_count", -1)) == int(second.get("primitive_count", -2))
+		model_constant = model_constant \
+			and str(first.get("model_id", "")) == expected_model \
+			and str(second.get("model_id", "")) == expected_model
+		var plan_rig: AABB = first.get("rig_bounds", AABB())
+		rig_bounds_constant = rig_bounds_constant \
+			and plan_rig.position.is_equal_approx(expected_rig_bounds.position) \
+			and plan_rig.size.is_equal_approx(expected_rig_bounds.size)
+		var all_fixtures: Array = first.get("fixtures", [])
+		var clamp_clearance := float(fixtures.get("clamps", {}).get("clearance", 0.0))
+		var cradle_clearance := float(fixtures.get("cradle", {}).get("clearance", 0.0))
+		for index_a in range(all_fixtures.size()):
+			var fixture_a: Dictionary = all_fixtures[index_a]
+			var rail_x := float(fixture_a.get("rail_x", INF))
+			inside_rail_limits = inside_rail_limits and rail_x >= rail_min_x - 0.001 and rail_x <= rail_max_x + 0.001
+			var pose_a: Dictionary = fixture_a.get("pose", {})
+			var kind := str(fixture_a.get("kind", ""))
+			if kind == "cradle":
+				var pad_center: Vector3 = pose_a.get("pad_center", Vector3.ZERO)
+				placement_valid = placement_valid and pad_center.y < bounds.position.y - cradle_clearance
+			elif kind == "clamp":
+				var grip: Vector3 = pose_a.get("grip", Vector3.ZERO)
+				placement_valid = placement_valid and absf(grip.z) >= maxf(absf(bounds.position.z), absf(bounds.end.z)) + clamp_clearance
+			elif kind == "end_brace":
+				var plate_center: Vector3 = pose_a.get("plate_center", Vector3.ZERO)
+				placement_valid = placement_valid and (
+					plate_center.x < bounds.position.x - 0.1 or plate_center.x > bounds.end.x + 0.1
+				)
+			for index_b in range(index_a + 1, all_fixtures.size()):
+				var fixture_b: Dictionary = all_fixtures[index_b]
+				if str(fixture_b.get("kind", "")) != kind or str(fixture_b.get("side", "")) != str(fixture_a.get("side", "")):
+					continue
+				var grip_a := _fixture_anchor(fixture_a)
+				var grip_b := _fixture_anchor(fixture_b)
+				placement_valid = placement_valid and grip_a.distance_to(grip_b) > 0.05
+	_check(
+		deterministic and model_constant and rig_bounds_constant,
+		"Fixture placement is deterministic and the same fixed dock model and rig bounds serve every ship size."
+	)
+	_check(
+		placement_valid and inside_rail_limits and cradle_counts[0] < cradle_counts[2],
+		"Adaptive cradles, clamps, and end stops stay non-overlapping, clear of the hull, and inside rail limits."
+	)
+
+	var retract_config := dry_dock.duplicate(true)
+	(retract_config.get("fixtures", {}).get("work_area", {}) as Dictionary)["retract_radius"] = 100.0
+	var retracted_plan: Dictionary = DryDockBuilderScript.solve_fixtures(
+		large_bounds, retract_config, {"active": true, "point": Vector3.ZERO}
+	)
+	var retracted_clear := true
+	var retracted_all := true
+	var retracted_fixtures: Array = retracted_plan.get("fixtures", [])
+	for raw_fixture in retracted_fixtures:
+		var fixture: Dictionary = raw_fixture
+		retracted_all = retracted_all and bool(fixture.get("is_retracted", false))
+		var retracted_pose: Dictionary = fixture.get("pose", {})
+		var kind := str(fixture.get("kind", ""))
+		if kind == "cradle":
+			var pad_center: Vector3 = retracted_pose.get("pad_center", Vector3.ZERO)
+			retracted_clear = retracted_clear and pad_center.y < large_bounds.position.y - 0.5
+		elif kind == "clamp":
+			var grip: Vector3 = retracted_pose.get("grip", Vector3.ZERO)
+			retracted_clear = retracted_clear and absf(grip.z) > large_bounds.end.z + 0.5
+		elif kind == "end_brace":
+			var plate_center: Vector3 = retracted_pose.get("plate_center", Vector3.ZERO)
+			retracted_clear = retracted_clear and (
+				plate_center.x < large_bounds.position.x - 0.5 or plate_center.x > large_bounds.end.x + 0.5
+			)
+		var rail_x := float(retracted_pose.get("rail_point", Vector3(INF, 0.0, 0.0)).x if kind != "clamp" else retracted_pose.get("base", Vector3(INF, 0.0, 0.0)).x)
+		inside_rail_limits = inside_rail_limits and rail_x >= rail_min_x - 0.001 and rail_x <= rail_max_x + 0.001
+	_check(
+		retracted_all and retracted_clear and inside_rail_limits,
+		"Retracted fixtures remain inside rail limits and move clear of the ship hull."
+	)
+
+func _fixture_anchor(fixture: Dictionary) -> Vector3:
+	var pose: Dictionary = fixture.get("pose", {})
+	match str(fixture.get("kind", "")):
+		"cradle":
+			return pose.get("pad_center", Vector3.ZERO)
+		"clamp":
+			return pose.get("grip", Vector3.ZERO)
+		"end_brace":
+			return pose.get("plate_center", Vector3.ZERO)
+	return Vector3.ZERO
 
 func _is_valid_hex_color(value: String) -> bool:
 	if not value.begins_with("#") or (value.length() != 7 and value.length() != 9):

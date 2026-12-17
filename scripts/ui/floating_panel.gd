@@ -195,6 +195,7 @@ func _ensure_built() -> void:
 	clip_contents = false
 	_frame = PanelContainer.new()
 	_frame.name = "Frame"
+	UiKit.apply_variation(_frame, "HudPanel")
 	_frame.mouse_filter = Control.MOUSE_FILTER_STOP
 	_frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(_frame)
@@ -207,7 +208,7 @@ func _ensure_built() -> void:
 	_header = PanelContainer.new()
 	_header.name = "Header"
 	_header.mouse_filter = Control.MOUSE_FILTER_STOP
-	_header.add_theme_stylebox_override("panel", UiKit.make_box(UiKit.COL_PANEL_ALT, UiKit.COL_BORDER, 1, 6, 8, 5))
+	UiKit.apply_variation(_header, "HudStripPanel")
 	_header.gui_input.connect(_on_header_gui_input)
 	_layout.add_child(_header)
 	var header_row := HBoxContainer.new()
@@ -217,20 +218,19 @@ func _ensure_built() -> void:
 	_title_label.text = _title
 	_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_title_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_title_label.add_theme_font_size_override("font_size", 12)
-	_title_label.add_theme_color_override("font_color", UiKit.COL_ACCENT)
+	UiKit.apply_variation(_title_label, "HudHeaderLabel")
 	header_row.add_child(_title_label)
 	_reset_button = Button.new()
 	_reset_button.text = "RESET"
 	_reset_button.tooltip_text = "Reset command card position, size, and collapsed state."
-	_reset_button.add_theme_font_size_override("font_size", 10)
+	UiKit.apply_variation(_reset_button, "SmallButton")
 	_reset_button.custom_minimum_size = Vector2(54.0, 24.0)
 	_reset_button.pressed.connect(reset_to_default)
 	header_row.add_child(_reset_button)
 	_collapse_button = Button.new()
 	_collapse_button.text = "-"
 	_collapse_button.tooltip_text = "Collapse or expand this panel."
-	_collapse_button.add_theme_font_size_override("font_size", 12)
+	UiKit.apply_variation(_collapse_button, "SmallButton")
 	_collapse_button.custom_minimum_size = Vector2(28.0, 24.0)
 	_collapse_button.pressed.connect(toggle_collapsed)
 	header_row.add_child(_collapse_button)
