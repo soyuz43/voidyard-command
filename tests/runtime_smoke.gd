@@ -57,6 +57,7 @@ func _run() -> void:
 	)
 	_run_theme_token_checks()
 	await _run_shipyard_presentation_checks(shipyard, editor)
+	await _run_dry_dock_runtime_checks(shipyard, editor)
 
 	shipyard._on_new_skeleton_pressed()
 	await get_tree().process_frame
@@ -285,6 +286,7 @@ func _run() -> void:
 		and not shipyard._test_button.disabled,
 		"Undoing an orphan node restores connectivity and battle readiness."
 	)
+	await _run_placement_preview_runtime_checks(shipyard, editor)
 
 	shipyard._design.fatigue[e1_id] = 0.125
 	shipyard._refresh_calculations()
@@ -529,6 +531,47 @@ func _run_theme_token_checks() -> void:
 		and ShipVisualBuilderScript.team_color(Catalog.shipbuilding, 1).is_equal_approx(PaletteData.color("ship.team.enemy")),
 		"Runtime theme, UI accent, text, and ship team colors resolve directly from palette tokens."
 	)
+	var stylebox_count := 0
+	var rounded_styleboxes := 0
+	for raw_type in theme.get_type_list():
+		var type_name := str(raw_type)
+		for raw_stylebox_name in theme.get_stylebox_list(type_name):
+			var stylebox: StyleBox = theme.get_stylebox(str(raw_stylebox_name), type_name)
+			if not (stylebox is StyleBoxFlat):
+				continue
+			stylebox_count += 1
+			var flat: StyleBoxFlat = stylebox
+			if flat.corner_radius_top_left > 0 or flat.corner_radius_top_right > 0 \
+					or flat.corner_radius_bottom_left > 0 or flat.corner_radius_bottom_right > 0:
+				rounded_styleboxes += 1
+	_check(
+		stylebox_count >= 40 and rounded_styleboxes == 0,
+		"Every Theme StyleBoxFlat uses squared corners (checked %d styleboxes, %d rounded)." % [stylebox_count, rounded_styleboxes]
+	)
+	var button_focus := theme.get_stylebox("focus", "Button") as StyleBoxFlat
+	var required_states := {
+		"Button": ["normal", "hover", "pressed", "disabled", "focus"],
+		"OptionButton": ["normal", "hover", "pressed", "disabled", "focus"],
+		"PopupMenu": ["panel", "hover"],
+		"ItemList": ["panel", "selected", "selected_focus", "hovered"],
+		"TabBar": ["tab_selected", "tab_unselected", "tab_hovered", "tab_focus"],
+		"TabContainer": ["tab_selected", "tab_focus", "panel"],
+		"PanelContainer": ["panel"]
+	}
+	var states_ok := true
+	for raw_type in required_states.keys():
+		var type_name := str(raw_type)
+		for raw_state in required_states[raw_type]:
+			states_ok = states_ok and theme.has_stylebox(str(raw_state), type_name)
+	_check(
+		states_ok
+		and button_focus != null
+		and button_focus.border_width_left == 2 and button_focus.border_width_top == 2
+		and button_focus.border_color.is_equal_approx(PaletteData.color("ui.accent"))
+		and not button_focus.draw_center
+		and get_tree().root.theme == theme,
+		"Theme defines squared 2px accent focus rings and full button/popup/list/tab/panel state coverage, applied at the tree root."
+	)
 
 func _run_shipyard_presentation_checks(shipyard, editor: ShipyardEditor) -> void:
 	var dock_config: Dictionary = DryDockBuilderScript.load_config()
@@ -603,6 +646,330 @@ func _run_shipyard_presentation_checks(shipyard, editor: ShipyardEditor) -> void
 		and shipyard._dry_dock_button.text.contains("ON"),
 		"Dry Dock hotkey D toggles the cradle off and back on while keeping the dock world-attached."
 	)
+
+func _run_dry_dock_runtime_checks(shipyard, editor: ShipyardEditor) -> void:
+	var dock_config: Dictionary = DryDockBuilderScript.load_config()
+	var expected_model := str(dock_config.get("model_id", ""))
+	var expected_rig: AABB = DryDockBuilderScript.get_rig_bounds(dock_config)
+	var animation_duration := DryDockBuilderScript.get_work_animation_duration(dock_config)
+	var dock_instance = editor.get_dry_dock_instance()
+	var dock_instance_id: int = int(dock_instance.get_instance_id()) if dock_instance != null else 0
+
+	shipyard._select_hull("kestrel_corvette")
+	var kestrel_animating: bool = editor._dry_dock_instance.is_animating()
+	editor.settle_dry_dock_animation()
+	await get_tree().process_frame
+	var kestrel_plan: Dictionary = editor.get_dry_dock_result().duplicate(true)
+	var kestrel_poses := _fixture_snapshot(editor)
+	var kestrel_extents: Vector3 = kestrel_plan.get("ship_extents", Vector3.ZERO)
+	var kestrel_count := int(kestrel_plan.get("counts", {}).get("cradle", 0))
+	var kestrel_span := _end_stop_span(kestrel_plan)
+	var kestrel_clamp_span := _clamp_x_span(kestrel_plan)
+	var kestrel_signature := str(kestrel_plan.get("signature", ""))
+	var kestrel_model := str(kestrel_plan.get("model_id", ""))
+	var kestrel_rig: AABB = kestrel_plan.get("rig_bounds", AABB())
+	var kestrel_same_instance: bool = editor.get_dry_dock_instance() != null \
+		and editor.get_dry_dock_instance().get_instance_id() == dock_instance_id
+	var kestrel_cradle_pose: Dictionary = {}
+	for raw_fixture in kestrel_plan.get("fixtures", []):
+		if raw_fixture is Dictionary and str((raw_fixture as Dictionary).get("id", "")) == "cradle_00":
+			kestrel_cradle_pose = (raw_fixture as Dictionary).get("pose", {})
+			break
+
+	shipyard._select_hull("leviathan_destroyer")
+	var leviathan_animating: bool = editor._dry_dock_instance.is_animating()
+	var leviathan_live_pose: Dictionary = editor.get_fixture_pose("cradle_00", false)
+	var leviathan_live_pad: Vector3 = leviathan_live_pose.get("pad_center", Vector3.ZERO)
+	var kestrel_cradle_pad: Vector3 = kestrel_cradle_pose.get("pad_center", Vector3.ZERO)
+	var leviathan_live_matches_start: bool = leviathan_live_pad.is_equal_approx(kestrel_cradle_pad)
+	editor.settle_dry_dock_animation()
+	await get_tree().process_frame
+	var leviathan_plan: Dictionary = editor.get_dry_dock_result().duplicate(true)
+	var leviathan_extents: Vector3 = leviathan_plan.get("ship_extents", Vector3.ZERO)
+	var leviathan_count := int(leviathan_plan.get("counts", {}).get("cradle", 0))
+	var leviathan_span := _end_stop_span(leviathan_plan)
+	var leviathan_clamp_span := _clamp_x_span(leviathan_plan)
+	var leviathan_rig: AABB = leviathan_plan.get("rig_bounds", AABB())
+	var leviathan_model := str(leviathan_plan.get("model_id", ""))
+	var leviathan_same_instance: bool = editor.get_dry_dock_instance() != null \
+		and editor.get_dry_dock_instance().get_instance_id() == dock_instance_id
+	var leviathan_target_pose: Dictionary = {}
+	for raw_fixture in leviathan_plan.get("fixtures", []):
+		if raw_fixture is Dictionary and str((raw_fixture as Dictionary).get("id", "")) == "cradle_00":
+			leviathan_target_pose = (raw_fixture as Dictionary).get("pose", {})
+			break
+	var leviathan_settled_pose: Dictionary = editor.get_fixture_pose("cradle_00", true)
+	var leviathan_settled_pad: Vector3 = leviathan_settled_pose.get("pad_center", Vector3.ZERO)
+	var leviathan_target_pad: Vector3 = leviathan_target_pose.get("pad_center", Vector3.ZERO)
+	var leviathan_moved: bool = leviathan_settled_pad.is_equal_approx(leviathan_target_pad) \
+		and not leviathan_settled_pad.is_equal_approx(kestrel_cradle_pad)
+	_check(
+		kestrel_animating and leviathan_animating
+		and animation_duration >= 0.3 and animation_duration <= 0.5
+		and leviathan_live_matches_start and leviathan_moved,
+		"Hull switch animates fixture poses over the configured 0.3-0.5 s window instead of jumping in one frame."
+	)
+
+	shipyard._select_hull("kestrel_corvette")
+	editor.settle_dry_dock_animation()
+	await get_tree().process_frame
+	var return_plan: Dictionary = editor.get_dry_dock_result().duplicate(true)
+	var return_poses := _fixture_snapshot(editor)
+	var return_same_instance: bool = editor.get_dry_dock_instance() != null \
+		and editor.get_dry_dock_instance().get_instance_id() == dock_instance_id
+	var return_signature := str(return_plan.get("signature", ""))
+	_check(
+		kestrel_same_instance and leviathan_same_instance and return_same_instance
+		and editor._dry_dock_host.get_child_count() == 1
+		and kestrel_model == expected_model and leviathan_model == expected_model
+		and str(return_plan.get("model_id", "")) == expected_model
+		and kestrel_rig.position.is_equal_approx(expected_rig.position)
+		and kestrel_rig.size.is_equal_approx(expected_rig.size)
+		and leviathan_rig.position.is_equal_approx(expected_rig.position)
+		and leviathan_rig.size.is_equal_approx(expected_rig.size),
+		"One persistent dry-dock prefab instance and fixed rig bounds serve Kestrel, Leviathan, and the return switch."
+	)
+	_check(
+		kestrel_extents.x < leviathan_extents.x
+		and leviathan_span > kestrel_span + 0.5
+		and leviathan_clamp_span > kestrel_clamp_span + 0.5
+		and leviathan_count > kestrel_count,
+		"Leviathan extends the clamps, end stops, and cradle count beyond Kestrel under the same rig."
+	)
+	_check(
+		return_signature == kestrel_signature
+		and _fixture_snapshots_equal(kestrel_poses, return_poses),
+		"Returning to Kestrel reproduces identical settled fixture positions and plan signature."
+	)
+
+	var orbital = editor.get_orbital_environment()
+	var world_env: WorldEnvironment = orbital.get_world_environment() if orbital != null else null
+	var planet: MeshInstance3D = orbital.get_planet() if orbital != null else null
+	var atmosphere: MeshInstance3D = orbital.get_atmosphere() if orbital != null else null
+	var key_light: DirectionalLight3D = orbital.get_key_light() if orbital != null else null
+	var fill_light: DirectionalLight3D = orbital.get_fill_light() if orbital != null else null
+	_check(
+		world_env != null and world_env.environment != null and world_env.environment.sky != null
+		and planet != null and planet.visible and planet.scale.x > 0.0
+		and atmosphere != null and atmosphere.visible
+		and key_light != null and fill_light != null
+		and key_light.light_energy > fill_light.light_energy
+		and key_light.shadow_enabled,
+		"Orbital environment supplies a star sky, lit planet, atmosphere shell, key sun, and cool fill."
+	)
+
+	shipyard._select_hull("bastion_frigate")
+	editor.settle_dry_dock_animation()
+	await get_tree().process_frame
+
+func _run_placement_preview_runtime_checks(shipyard, editor: ShipyardEditor) -> void:
+	if editor.read_only or editor.design == null:
+		_check(false, "Shipyard design is editable for placement-preview checks.")
+		return
+	var dock_config: Dictionary = DryDockBuilderScript.load_config()
+	var preview_config: Dictionary = DryDockBuilderScript.config_dictionary(dock_config, "placement", "dry_dock")
+	var colors: Dictionary = DryDockBuilderScript.config_dictionary(preview_config, "colors", "dry_dock.placement")
+	var valid_color := PaletteData.resolve_required(
+		DryDockBuilderScript.config_string(colors, "valid", "dry_dock.placement.colors"),
+		"dry_dock.placement.colors.valid"
+	)
+	var warning_color := PaletteData.resolve_required(
+		DryDockBuilderScript.config_string(colors, "warning", "dry_dock.placement.colors"),
+		"dry_dock.placement.colors.warning"
+	)
+	var invalid_color := PaletteData.resolve_required(
+		DryDockBuilderScript.config_string(colors, "invalid", "dry_dock.placement.colors"),
+		"dry_dock.placement.colors.invalid"
+	)
+	var ghost_alpha := editor._placement_ghost_alpha
+	var snap_dot_count := DryDockBuilderScript.config_int(preview_config, "snap_dot_count", "dry_dock.placement")
+
+	editor.set_tool(ShipyardEditor.TOOL_NODE)
+	var valid_preview: Dictionary = editor.preview_at_world_position(Vector3(9.5, 9.5, editor.depth_offset), {})
+	var preview_material: StandardMaterial3D = editor._placement_preview_material
+	var preview_mesh: MeshInstance3D = editor._placement_preview_mesh
+	var dots_visible := editor._placement_preview_dots.size() == snap_dot_count
+	for dot in editor._placement_preview_dots:
+		dots_visible = dots_visible and dot.visible
+	var valid_ok := (
+		str(valid_preview.get("validity", "")) == "valid"
+		and (valid_preview.get("color", Color.BLACK) as Color).is_equal_approx(valid_color)
+		and bool(valid_preview.get("visible", false))
+		and int(valid_preview.get("snap_dots", 0)) == snap_dot_count
+		and dots_visible and preview_mesh != null and preview_mesh.visible
+		and preview_material != null
+		and preview_material.albedo_color.is_equal_approx(PaletteData.with_alpha(valid_color, ghost_alpha))
+	)
+
+	var core_pos := SkeletonGraph.array_to_vector(editor._graph.get_node("core").get("pos", []))
+	var warning_preview: Dictionary = editor.preview_at_world_position(core_pos, {})
+	var warning_ok := (
+		str(warning_preview.get("validity", "")) == "warning"
+		and (warning_preview.get("color", Color.BLACK) as Color).is_equal_approx(warning_color)
+		and preview_material.albedo_color.is_equal_approx(PaletteData.with_alpha(warning_color, ghost_alpha))
+	)
+
+	editor.set_tool(ShipyardEditor.TOOL_PANEL)
+	var invalid_preview: Dictionary = editor.preview_at_world_position(Vector3.ZERO, {})
+	var invalid_ok := (
+		str(invalid_preview.get("validity", "")) == "invalid"
+		and (invalid_preview.get("color", Color.BLACK) as Color).is_equal_approx(invalid_color)
+		and preview_material.albedo_color.is_equal_approx(PaletteData.with_alpha(invalid_color, ghost_alpha))
+	)
+	_check(
+		valid_ok and warning_ok and invalid_ok,
+		"Placement preview ghost and snap dots render with valid, warning, and invalid palette colors."
+	)
+
+	var fixtures_cfg: Dictionary = DryDockBuilderScript.config_dictionary(dock_config, "fixtures", "dry_dock")
+	var work_cfg: Dictionary = DryDockBuilderScript.config_dictionary(fixtures_cfg, "work_area", "dry_dock.fixtures")
+	var retract_radius := DryDockBuilderScript.config_float(work_cfg, "retract_radius", "dry_dock.fixtures.work_area")
+	var plan: Dictionary = editor.get_dry_dock_result()
+	var work_node_id := ""
+	var work_node_pos := Vector3.ZERO
+	var work_fixture_id := ""
+	var best_distance := INF
+	for raw_node in editor._graph.nodes:
+		var node: Dictionary = raw_node
+		var node_id := str(node.get("id", ""))
+		var node_pos := SkeletonGraph.array_to_vector(node.get("pos", []))
+		for raw_fixture in plan.get("fixtures", []):
+			var fixture: Dictionary = raw_fixture
+			var kind := str(fixture.get("kind", ""))
+			var clamped_anchor := _fixture_anchor_for_pose(kind, fixture.get("clamped", {}))
+			var retracted_anchor := _fixture_anchor_for_pose(kind, fixture.get("retracted_pose", {}))
+			if clamped_anchor == Vector3.ZERO or retracted_anchor == Vector3.ZERO:
+				continue
+			var clamped_distance := Vector2(clamped_anchor.x - node_pos.x, clamped_anchor.y - node_pos.y).length()
+			var retracted_distance := Vector2(retracted_anchor.x - node_pos.x, retracted_anchor.y - node_pos.y).length()
+			if clamped_distance > retract_radius * 0.92 or retracted_distance > retract_radius * 0.92:
+				continue
+			if retracted_distance < best_distance:
+				best_distance = retracted_distance
+				work_node_id = node_id
+				work_node_pos = node_pos
+				work_fixture_id = str(fixture.get("id", ""))
+
+	editor.set_tool(ShipyardEditor.TOOL_MODULE)
+	editor.selected_module_type = "pulse_laser"
+	var mount_preview: Dictionary = editor.preview_at_world_position(
+		work_node_pos, {"type": "node", "id": work_node_id}
+	)
+	var retracted_ok: bool = (
+		not work_fixture_id.is_empty()
+		and str(mount_preview.get("validity", "")) == "valid"
+		and editor.is_placement_work_active()
+		and editor.is_fixture_retracted(work_fixture_id)
+		and editor.are_nearby_fixtures_retracted(work_node_pos)
+		and bool(editor._dry_dock_instance.is_animating())
+	)
+	var module_count_before := int(shipyard._stats.get("module_count", 0))
+	var mounted: Dictionary = editor.mount_module(work_node_id, "pulse_laser", "+x")
+	var new_plan: Dictionary = editor.get_dry_dock_result()
+	var clamped_after_mount := false
+	for raw_fixture in new_plan.get("fixtures", []):
+		if raw_fixture is Dictionary and str((raw_fixture as Dictionary).get("id", "")) == work_fixture_id:
+			clamped_after_mount = not bool((raw_fixture as Dictionary).get("is_retracted", true))
+			break
+	var re_clamp_animating: bool = editor._dry_dock_instance.is_animating()
+	editor.settle_dry_dock_animation()
+	var settled_after_mount: Dictionary = editor.get_fixture_pose(work_fixture_id, true)
+	var re_clamped_ok := (
+		not mounted.is_empty()
+		and int(shipyard._stats.get("module_count", 0)) == module_count_before + 1
+		and not editor.is_placement_work_active()
+		and editor.get_placement_preview_state().is_empty()
+		and clamped_after_mount and re_clamp_animating
+		and not bool(settled_after_mount.get("retracted", true))
+	)
+	_check(
+		retracted_ok and re_clamped_ok,
+		"Placement preview near a fixture retracts it, and completing the module mount re-clamps it with animation."
+	)
+	editor.undo()
+	await get_tree().process_frame
+	_check(
+		int(shipyard._stats.get("module_count", 0)) == module_count_before,
+		"Undoing the verification module restores the pre-placement design."
+	)
+
+func _fixture_snapshot(editor: ShipyardEditor) -> Dictionary:
+	var snapshot: Dictionary = {}
+	for fixture_id in editor.get_fixture_ids():
+		var pose: Dictionary = editor.get_fixture_pose(fixture_id, true)
+		if pose.is_empty():
+			continue
+		snapshot[fixture_id] = pose
+	return snapshot
+
+func _fixture_snapshots_equal(first: Dictionary, second: Dictionary) -> bool:
+	if first.is_empty() or first.size() != second.size():
+		return false
+	for raw_id in first.keys():
+		var fixture_id := str(raw_id)
+		if not second.has(fixture_id):
+			return false
+		var pose_a: Dictionary = first[raw_id]
+		var pose_b: Dictionary = second[fixture_id]
+		if pose_a.size() != pose_b.size():
+			return false
+		for raw_key in pose_a.keys():
+			var key := str(raw_key)
+			if not pose_b.has(key):
+				return false
+			var value_a = pose_a[key]
+			var value_b = pose_b[key]
+			if value_a is Vector3 and value_b is Vector3:
+				if not (value_a as Vector3).is_equal_approx(value_b as Vector3):
+					return false
+			elif value_a is float or value_a is int:
+				if absf(float(value_a) - float(value_b)) > 0.001:
+					return false
+			elif value_a != value_b:
+				return false
+	return true
+
+func _fixture_anchor_for_pose(kind: String, pose: Dictionary) -> Vector3:
+	match kind:
+		"cradle":
+			return pose.get("pad_center", Vector3.ZERO)
+		"clamp":
+			return pose.get("grip", Vector3.ZERO)
+		"end_brace":
+			return pose.get("plate_center", Vector3.ZERO)
+	return Vector3.ZERO
+
+func _end_stop_span(plan: Dictionary) -> float:
+	var minimum := INF
+	var maximum := -INF
+	for raw_fixture in plan.get("fixtures", []):
+		if not (raw_fixture is Dictionary):
+			continue
+		var fixture: Dictionary = raw_fixture
+		if str(fixture.get("kind", "")) != "end_brace":
+			continue
+		var center := _fixture_anchor_for_pose("end_brace", fixture.get("clamped", {}))
+		minimum = minf(minimum, center.x)
+		maximum = maxf(maximum, center.x)
+	if minimum == INF:
+		return 0.0
+	return maximum - minimum
+
+func _clamp_x_span(plan: Dictionary) -> float:
+	var minimum := INF
+	var maximum := -INF
+	for raw_fixture in plan.get("fixtures", []):
+		if not (raw_fixture is Dictionary):
+			continue
+		var fixture: Dictionary = raw_fixture
+		if str(fixture.get("kind", "")) != "clamp":
+			continue
+		var grip := _fixture_anchor_for_pose("clamp", fixture.get("clamped", {}))
+		minimum = minf(minimum, grip.x)
+		maximum = maxf(maximum, grip.x)
+	if minimum == INF:
+		return 0.0
+	return maximum - minimum
 
 func _run_command_card_runtime_checks(battle, session_path: String) -> void:
 	var panel: FloatingPanel = battle._command_panel

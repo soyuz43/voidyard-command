@@ -79,13 +79,13 @@ func _build_ui() -> void:
 	add_child(background)
 	var outer := MarginContainer.new()
 	outer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	outer.add_theme_constant_override("margin_left", 18)
-	outer.add_theme_constant_override("margin_right", 18)
-	outer.add_theme_constant_override("margin_top", 14)
-	outer.add_theme_constant_override("margin_bottom", 14)
+	outer.add_theme_constant_override("margin_left", UiKit.theme_constant("space_4xl", 18))
+	outer.add_theme_constant_override("margin_right", UiKit.theme_constant("space_4xl", 18))
+	outer.add_theme_constant_override("margin_top", UiKit.theme_constant("space_2xl", 14))
+	outer.add_theme_constant_override("margin_bottom", UiKit.theme_constant("space_2xl", 14))
 	add_child(outer)
 	var page := VBoxContainer.new()
-	page.add_theme_constant_override("separation", 10)
+	page.add_theme_constant_override("separation", UiKit.theme_constant("grid_gutter", 10))
 	outer.add_child(page)
 	var header := HBoxContainer.new()
 	header.custom_minimum_size.y = 48
@@ -107,7 +107,7 @@ func _build_ui() -> void:
 	header.add_child(_mode_label)
 	var body := HBoxContainer.new()
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	body.add_theme_constant_override("separation", 12)
+	body.add_theme_constant_override("separation", UiKit.theme_constant("space_xl", 12))
 	page.add_child(body)
 	_build_player_panel(body)
 	_build_enemy_panel(body)
@@ -459,13 +459,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 func _style_primary(button: Button) -> void:
-	button.add_theme_stylebox_override("normal", UiKit.make_box(UiKit.COL_ACCENT_DARK, UiKit.COL_ACCENT, 1, 9, 14, 10))
-	button.add_theme_stylebox_override("hover", UiKit.make_box(UiKit.COL_ACCENT_HOVER, UiKit.COL_ACCENT, 2, 9, 14, 10))
-	button.add_theme_stylebox_override("pressed", UiKit.make_box(UiKit.COL_ACCENT_DARK, UiKit.COL_ACCENT, 1, 9, 14, 10))
-	button.add_theme_stylebox_override("disabled", UiKit.make_box(UiKit.COL_DISABLED_BG, UiKit.COL_DISABLED_BORDER, 1, 9, 14, 10))
-	button.add_theme_color_override("font_color", UiKit.COL_TEXT_BRIGHT)
-	button.add_theme_color_override("font_hover_color", UiKit.COL_TEXT_BRIGHT)
-	button.add_theme_color_override("font_disabled_color", UiKit.with_alpha(UiKit.COL_MUTED, 0.55))
+	UiKit.apply_variation(button, "PrimaryButton")
 
 func _label(text: String, font_size: int, color: Color) -> Label:
 	var label := Label.new()

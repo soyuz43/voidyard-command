@@ -23,7 +23,7 @@ func _ready() -> void:
 	panel.custom_minimum_size = Vector2(660, 0)
 	center.add_child(panel)
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 12)
+	vbox.add_theme_constant_override("separation", UiKit.theme_constant("space_xl", 12))
 	panel.add_child(vbox)
 	var title := _label("VOIDYARD COMMAND", 40, UiKit.COL_TEXT)
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER

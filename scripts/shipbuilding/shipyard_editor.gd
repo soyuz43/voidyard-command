@@ -4,6 +4,8 @@ extends Control
 const ShipVisualBuilderScript = preload("res://scripts/shipbuilding/ship_visual_builder.gd")
 const DryDockBuilderScript = preload("res://scripts/shipbuilding/dry_dock_builder.gd")
 const ShipyardCameraScript = preload("res://scripts/shipbuilding/shipyard_camera.gd")
+const DryDockScene = preload("res://scenes/drydock/dry_dock.tscn")
+const OrbitalEnvironmentScene = preload("res://scenes/drydock/orbital_environment.tscn")
 
 signal graph_changed
 signal selection_changed(selection_type: String, selection_id: String)
@@ -55,11 +57,16 @@ var _viewport_container: SubViewportContainer
 var _viewport: SubViewport
 var _world_root: Node3D
 var _camera: ShipyardCamera
+var _orbital_environment
 var _visual_root: Node3D
 var _debug_root: Node3D
 var _dry_dock_host: Node3D
+var _dry_dock_instance
 var _dry_dock_result: Dictionary = {}
-var _dry_dock_bounds_key: String = ""
+var _dry_dock_plan_signature: String = ""
+var _dry_dock_bounds_input: Dictionary = {}
+var _dry_dock_work_active: bool = false
+var _dry_dock_work_point: Vector3 = Vector3.ZERO
 var _ship_bounds_min: Vector3 = Vector3(-1.0, -1.0, -0.5)
 var _ship_bounds_max: Vector3 = Vector3(1.0, 1.0, 0.5)
 var _dry_dock_bounds_min: Vector3 = Vector3.ZERO
@@ -73,6 +80,14 @@ var _last_mouse: Vector2 = Vector2.ZERO
 var _status_banner: Label
 var _last_debug_counts: Dictionary = {}
 var _last_visual_result: Dictionary = {}
+var _placement_preview_root: Node3D
+var _placement_preview_mesh: MeshInstance3D
+var _placement_preview_dots: Array[MeshInstance3D] = []
+var _placement_preview_material: StandardMaterial3D
+var _placement_dot_material: StandardMaterial3D
+var _placement_preview_state: Dictionary = {}
+var _placement_config: Dictionary = {}
+var _placement_ghost_alpha: float = 0.48
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_PASS
@@ -81,10 +96,6 @@ func _ready() -> void:
 
 func _build_viewport() -> void:
 	var dry_dock_config: Dictionary = DryDockBuilderScript.load_config()
-	var backdrop: Dictionary = DryDockBuilderScript.config_dictionary(dry_dock_config, "backdrop", "dry_dock")
-	var lighting: Dictionary = DryDockBuilderScript.config_dictionary(dry_dock_config, "lighting", "dry_dock")
-	var backdrop_path := "dry_dock.backdrop"
-	var lighting_path := "dry_dock.lighting"
 	_viewport_container = SubViewportContainer.new()
 	_viewport_container.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_viewport_container.stretch = true
@@ -99,49 +110,9 @@ func _build_viewport() -> void:
 	_viewport_container.add_child(_viewport)
 	_world_root = Node3D.new()
 	_viewport.add_child(_world_root)
-	var environment := WorldEnvironment.new()
-	var env := Environment.new()
-	var sky_material := ProceduralSkyMaterial.new()
-	sky_material.sky_top_color = PaletteData.resolve_required(
-		DryDockBuilderScript.config_string(backdrop, "sky_top", backdrop_path), "dry_dock.backdrop.sky_top"
-	)
-	sky_material.sky_horizon_color = PaletteData.resolve_required(
-		DryDockBuilderScript.config_string(backdrop, "sky_horizon", backdrop_path), "dry_dock.backdrop.sky_horizon"
-	)
-	sky_material.ground_bottom_color = PaletteData.resolve_required(
-		DryDockBuilderScript.config_string(backdrop, "ground_bottom", backdrop_path), "dry_dock.backdrop.ground_bottom"
-	)
-	sky_material.ground_horizon_color = PaletteData.resolve_required(
-		DryDockBuilderScript.config_string(backdrop, "ground_horizon", backdrop_path), "dry_dock.backdrop.ground_horizon"
-	)
-	sky_material.sun_angle_max = DryDockBuilderScript.config_float(backdrop, "sun_angle_max", backdrop_path)
-	var sky := Sky.new()
-	sky.sky_material = sky_material
-	env.background_mode = Environment.BG_SKY
-	env.sky = sky
-	env.background_energy_multiplier = DryDockBuilderScript.config_float(backdrop, "sky_energy", backdrop_path)
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = PaletteData.resolve_required(
-		DryDockBuilderScript.config_string(backdrop, "ambient_color", backdrop_path), "dry_dock.backdrop.ambient_color"
-	)
-	env.ambient_light_energy = DryDockBuilderScript.config_float(backdrop, "ambient_energy", backdrop_path)
-	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	environment.environment = env
-	_world_root.add_child(environment)
-	var key_light := _make_directional_light(
-		DryDockBuilderScript.config_string(lighting, "key_color", lighting_path),
-		DryDockBuilderScript.config_float(lighting, "key_energy", lighting_path),
-		DryDockBuilderScript.config_array(lighting, "key_rotation_deg", lighting_path)
-	)
-	key_light.name = "ShipyardKeyLight"
-	_world_root.add_child(key_light)
-	var fill_light := _make_directional_light(
-		DryDockBuilderScript.config_string(lighting, "fill_color", lighting_path),
-		DryDockBuilderScript.config_float(lighting, "fill_energy", lighting_path),
-		DryDockBuilderScript.config_array(lighting, "fill_rotation_deg", lighting_path)
-	)
-	fill_light.name = "ShipyardFillLight"
-	_world_root.add_child(fill_light)
+	_orbital_environment = OrbitalEnvironmentScene.instantiate()
+	_orbital_environment.name = "OrbitalEnvironment"
+	_world_root.add_child(_orbital_environment)
 	_camera = ShipyardCameraScript.new()
 	_camera.name = "ShipyardCamera"
 	_world_root.add_child(_camera)
@@ -154,6 +125,10 @@ func _build_viewport() -> void:
 	_dry_dock_host = Node3D.new()
 	_dry_dock_host.name = "DryDockHost"
 	_world_root.add_child(_dry_dock_host)
+	_dry_dock_instance = DryDockScene.instantiate()
+	_dry_dock_instance.name = "OrbitalDryDock"
+	_dry_dock_host.add_child(_dry_dock_instance)
+	_build_placement_preview()
 	_status_banner = Label.new()
 	_status_banner.position = Vector2(12.0, 10.0)
 	_status_banner.add_theme_font_size_override("font_size", 12)
@@ -161,18 +136,63 @@ func _build_viewport() -> void:
 	_status_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_status_banner)
 
-func _make_directional_light(color_token: String, energy: float, rotation_values) -> DirectionalLight3D:
-	var light := DirectionalLight3D.new()
-	var euler := Vector3.ZERO
-	if rotation_values is Array and (rotation_values as Array).size() >= 3:
-		euler = Vector3(float(rotation_values[0]), float(rotation_values[1]), float(rotation_values[2]))
-	light.rotation_degrees = euler
-	light.light_color = PaletteData.resolve_required(color_token, "dry_dock.lighting")
-	light.light_energy = energy
-	light.shadow_enabled = false
-	return light
+func _build_placement_preview() -> void:
+	_placement_config = DryDockBuilderScript.config_dictionary(
+		DryDockBuilderScript.load_config(), "placement", "dry_dock"
+	)
+	var colors: Dictionary = DryDockBuilderScript.config_dictionary(
+		_placement_config, "colors", "dry_dock.placement"
+	)
+	_placement_ghost_alpha = DryDockBuilderScript.config_float(
+		_placement_config, "ghost_alpha", "dry_dock.placement"
+	)
+	var valid_color := PaletteData.resolve_required(
+		DryDockBuilderScript.config_string(colors, "valid", "dry_dock.placement.colors"),
+		"dry_dock.placement.colors.valid"
+	)
+	var snap_color := PaletteData.resolve_required(
+		DryDockBuilderScript.config_string(colors, "snap", "dry_dock.placement.colors"),
+		"dry_dock.placement.colors.snap"
+	)
+	_placement_preview_material = _make_preview_material(valid_color, _placement_ghost_alpha)
+	_placement_dot_material = _make_preview_material(snap_color, 0.92)
+	_placement_preview_root = Node3D.new()
+	_placement_preview_root.name = "PlacementPreview"
+	_world_root.add_child(_placement_preview_root)
+	var unit_mesh := BoxMesh.new()
+	unit_mesh.size = Vector3.ONE
+	_placement_preview_mesh = MeshInstance3D.new()
+	_placement_preview_mesh.name = "Ghost"
+	_placement_preview_mesh.mesh = unit_mesh
+	_placement_preview_mesh.material_override = _placement_preview_material
+	_placement_preview_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_placement_preview_mesh.visible = false
+	_placement_preview_root.add_child(_placement_preview_mesh)
+	var dot_count := DryDockBuilderScript.config_int(
+		_placement_config, "snap_dot_count", "dry_dock.placement"
+	)
+	for index in range(dot_count):
+		var dot := MeshInstance3D.new()
+		dot.name = "SnapDot%02d" % index
+		dot.mesh = unit_mesh
+		dot.material_override = _placement_dot_material
+		dot.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		dot.visible = false
+		_placement_preview_root.add_child(dot)
+		_placement_preview_dots.append(dot)
+
+func _make_preview_material(color: Color, alpha: float) -> StandardMaterial3D:
+	var material := StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.albedo_color = PaletteData.with_alpha(color, alpha)
+	material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	material.no_depth_test = true
+	return material
 
 func set_design(p_design: ShipDesign) -> void:
+	_reset_placement_preview_state()
+	_dry_dock_plan_signature = ""
 	design = p_design
 	config = Catalog.shipbuilding if not Catalog.shipbuilding.is_empty() else MaterialLibrary.load_config()
 	grid_unit = maxf(float(design.grid_unit), MaterialLibrary.get_grid_unit(config)) if design != null else MaterialLibrary.get_grid_unit(config)
@@ -193,6 +213,7 @@ func set_read_only(value: bool) -> void:
 	if read_only:
 		active_tool = TOOL_SELECT
 		_edge_start_node = ""
+		_clear_placement_preview()
 	_update_status_banner()
 
 func set_stats(p_stats: Dictionary) -> void:
@@ -203,16 +224,19 @@ func set_tool(tool: String) -> void:
 	if read_only and tool != TOOL_SELECT:
 		active_tool = TOOL_SELECT
 		_edge_start_node = ""
+		_clear_placement_preview()
 		_update_status_banner()
 		return
 	if TOOL_LABELS.has(tool):
 		active_tool = tool
 		_edge_start_node = ""
+		_clear_placement_preview()
 		_update_status_banner()
 
 func set_depth_offset(value: float) -> void:
 	var precision := int(config.get("serialization_precision", 4))
 	depth_offset = SkeletonGraph.snap_position(Vector3(0.0, 0.0, value), grid_unit, precision).z
+	_reset_placement_preview_state()
 	_rebuild_visuals()
 
 func toggle_debug_overlay() -> void:
@@ -443,6 +467,68 @@ func is_dry_dock_enabled() -> bool:
 func get_dry_dock_result() -> Dictionary:
 	return _dry_dock_result
 
+func get_dry_dock_model_id() -> String:
+	if _dry_dock_instance == null:
+		return ""
+	return _dry_dock_instance.get_model_id()
+
+func get_dry_dock_instance():
+	return _dry_dock_instance
+
+func get_orbital_environment():
+	return _orbital_environment
+
+func get_fixture_ids() -> Array[String]:
+	if _dry_dock_instance == null:
+		return []
+	return _dry_dock_instance.get_fixture_ids()
+
+func get_fixture_pose(fixture_id: String, settled: bool = false) -> Dictionary:
+	if _dry_dock_instance == null:
+		return {}
+	return _dry_dock_instance.get_fixture_pose(fixture_id, settled)
+
+func is_fixture_retracted(fixture_id: String) -> bool:
+	for raw_fixture in _dry_dock_result.get("fixtures", []):
+		if raw_fixture is Dictionary and str((raw_fixture as Dictionary).get("id", "")) == fixture_id:
+			return bool((raw_fixture as Dictionary).get("is_retracted", false))
+	return false
+
+func are_nearby_fixtures_retracted(point: Vector3) -> bool:
+	var fixtures_cfg: Dictionary = DryDockBuilderScript.config_dictionary(
+		DryDockBuilderScript.load_config(), "fixtures", "dry_dock"
+	)
+	var work_cfg: Dictionary = DryDockBuilderScript.config_dictionary(
+		fixtures_cfg, "work_area", "dry_dock.fixtures"
+	)
+	var radius := DryDockBuilderScript.config_float(
+		work_cfg, "retract_radius", "dry_dock.fixtures.work_area"
+	)
+	var found := false
+	for raw_fixture in _dry_dock_result.get("fixtures", []):
+		if not (raw_fixture is Dictionary):
+			continue
+		var fixture: Dictionary = raw_fixture
+		var grip: Vector3 = fixture.get("grip_point", Vector3.ZERO)
+		if Vector2(grip.x, grip.y).distance_to(Vector2(point.x, point.y)) <= radius:
+			found = true
+			if not bool(fixture.get("is_retracted", false)):
+				return false
+	return found
+
+func get_placement_preview_state() -> Dictionary:
+	return _placement_preview_state.duplicate(true)
+
+func is_placement_work_active() -> bool:
+	return _dry_dock_work_active
+
+func end_placement_preview() -> void:
+	_clear_placement_preview(true)
+
+func settle_dry_dock_animation() -> void:
+	if _dry_dock_instance != null:
+		_dry_dock_instance.settle_immediately()
+
 func get_hover_text_for_edge(edge_id: String) -> String:
 	if edge_id.is_empty():
 		return ""
@@ -504,6 +590,7 @@ func _apply_snapshot(snapshot: Dictionary) -> void:
 	selection_changed.emit("", "")
 
 func _after_mutation(emit_signal: bool = true) -> void:
+	_reset_placement_preview_state()
 	_graph.sort_graph()
 	_graph.apply_to_design(design)
 	_rebuild_visuals()
@@ -709,6 +796,10 @@ func _update_hover(screen_position: Vector2) -> void:
 		hover_type = next_type
 		hover_id = next_id
 		_rebuild_visuals()
+	if _is_placement_tool(active_tool) and not read_only:
+		update_placement_preview_at_screen(screen_position, hit)
+	else:
+		_clear_placement_preview()
 
 func _hover_text_for_panel(panel_id: String) -> String:
 	for panel in _graph.panels:
@@ -804,24 +895,281 @@ func _update_ship_bounds_from_visuals() -> void:
 	_has_ship_bounds = true
 
 func _rebuild_dry_dock_if_needed() -> void:
-	if _dry_dock_host == null or not _has_ship_bounds:
+	if _dry_dock_host == null or _dry_dock_instance == null or not _has_ship_bounds:
 		return
-	var bounds_key := "%.4f|%.4f|%.4f|%.4f|%.4f|%.4f" % [
-		_ship_bounds_min.x, _ship_bounds_min.y, _ship_bounds_min.z,
-		_ship_bounds_max.x, _ship_bounds_max.y, _ship_bounds_max.z
-	]
-	if bounds_key == _dry_dock_bounds_key and _dry_dock_host.get_child_count() > 0:
-		_dry_dock_host.visible = dry_dock_enabled
+	var extraction: Dictionary = {}
+	if design != null:
+		extraction = DryDockBuilderScript.extract_ship_bounds(design, config)
+	var ship_min := _ship_bounds_min
+	var ship_max := _ship_bounds_max
+	if not extraction.is_empty():
+		ship_min = ship_min.min(extraction.get("min", ship_min))
+		ship_max = ship_max.max(extraction.get("max", ship_max))
+	var ship_aabb := AABB(ship_min, ship_max - ship_min)
+	var bounds_input: Dictionary = extraction.duplicate(true)
+	bounds_input["bounds"] = ship_aabb
+	bounds_input["min"] = ship_min
+	bounds_input["max"] = ship_max
+	bounds_input["center"] = (ship_min + ship_max) * 0.5
+	bounds_input["extents"] = ship_max - ship_min
+	_dry_dock_bounds_input = bounds_input
+	_refresh_dry_dock_plan(false)
+
+func _refresh_dry_dock_plan(immediate: bool = false) -> void:
+	if _dry_dock_instance == null or _dry_dock_bounds_input.is_empty():
 		return
-	_dry_dock_bounds_key = bounds_key
-	_clear_children(_dry_dock_host)
-	var ship_bounds := AABB(_ship_bounds_min, _ship_bounds_max - _ship_bounds_min)
-	_dry_dock_result = DryDockBuilderScript.build(_dry_dock_host, ship_bounds)
-	var dock_bounds: AABB = _dry_dock_result.get("dock_bounds", ship_bounds)
-	_dry_dock_bounds_min = dock_bounds.position
-	_dry_dock_bounds_max = dock_bounds.position + dock_bounds.size
+	var work_context := {"active": _dry_dock_work_active, "point": _dry_dock_work_point}
+	var plan: Dictionary = DryDockBuilderScript.solve_fixtures(_dry_dock_bounds_input, {}, work_context)
+	var signature := str(plan.get("signature", ""))
+	if immediate or signature != _dry_dock_plan_signature:
+		_dry_dock_plan_signature = signature
+		_dry_dock_instance.apply_plan(plan, immediate)
+	_dry_dock_result = plan
+	var rig_bounds: AABB = DryDockBuilderScript.get_rig_bounds()
+	_dry_dock_result["rig_bounds"] = rig_bounds
+	_dry_dock_result["dock_bounds"] = rig_bounds
+	_dry_dock_result["fixed_rig_bounds"] = rig_bounds
+	_dry_dock_bounds_min = rig_bounds.position
+	_dry_dock_bounds_max = rig_bounds.position + rig_bounds.size
 	_has_dry_dock_bounds = true
 	_dry_dock_host.visible = dry_dock_enabled
+
+func _is_placement_tool(tool: String) -> bool:
+	return tool == TOOL_NODE or tool == TOOL_EDGE or tool == TOOL_PANEL or tool == TOOL_MODULE
+
+func update_placement_preview_at_screen(screen_position: Vector2, hit: Dictionary = {}) -> Dictionary:
+	if read_only or design == null or _graph == null or _camera == null or not _is_placement_tool(active_tool):
+		_clear_placement_preview()
+		return get_placement_preview_state()
+	var resolved_hit := hit if not hit.is_empty() else hit_test(screen_position)
+	return _update_placement_preview_from(snap_screen_position(screen_position), resolved_hit)
+
+func preview_at_world_position(world_point: Vector3, hit: Dictionary = {}) -> Dictionary:
+	if read_only or design == null or _graph == null or not _is_placement_tool(active_tool):
+		_clear_placement_preview()
+		return get_placement_preview_state()
+	return _update_placement_preview_from(world_point, hit)
+
+func _update_placement_preview_from(world_point: Vector3, hit: Dictionary) -> Dictionary:
+	var precision := int(config.get("serialization_precision", 4))
+	var snapped := SkeletonGraph.snap_position(
+		Vector3(world_point.x, world_point.y, depth_offset), grid_unit, precision
+	)
+	var position := snapped
+	var validity := "valid"
+	var target_type := ""
+	var target_id := ""
+	var mesh_mode := "cube"
+	var mesh_size := DryDockBuilderScript.config_vector3(
+		_placement_config, "ghost_node_size", "dry_dock.placement"
+	)
+	var segment_start := Vector3.ZERO
+	var segment_end := Vector3.ZERO
+	var has_segment := false
+	var hit_type := str(hit.get("type", ""))
+	var hit_id := str(hit.get("id", ""))
+	match active_tool:
+		TOOL_NODE:
+			var threshold := grid_unit * DryDockBuilderScript.config_float(
+				_placement_config, "invalid_node_distance_scale", "dry_dock.placement"
+			)
+			for raw_node in _graph.nodes:
+				var node_position := SkeletonGraph.array_to_vector((raw_node as Dictionary).get("pos", []))
+				if node_position.distance_to(position) <= threshold:
+					validity = "warning"
+					target_type = "node"
+					target_id = str((raw_node as Dictionary).get("id", ""))
+					break
+		TOOL_EDGE:
+			mesh_mode = "segment"
+			var edge_thickness := DryDockBuilderScript.config_float(
+				_placement_config, "ghost_edge_thickness", "dry_dock.placement"
+			)
+			mesh_size = Vector3.ONE * edge_thickness
+			var target_is_node := hit_type == "node" and not hit_id.is_empty()
+			if target_is_node:
+				var hit_node := _graph.get_node(hit_id)
+				if hit_node.is_empty():
+					target_is_node = false
+				else:
+					position = SkeletonGraph.array_to_vector(hit_node.get("pos", []))
+					target_type = "node"
+					target_id = hit_id
+			if _edge_start_node.is_empty():
+				validity = "warning"
+			else:
+				var start_node := _graph.get_node(_edge_start_node)
+				if start_node.is_empty():
+					_edge_start_node = ""
+					validity = "warning"
+				else:
+					segment_start = SkeletonGraph.array_to_vector(start_node.get("pos", []))
+					segment_end = position
+					if not target_is_node:
+						validity = "warning"
+					elif target_id == _edge_start_node:
+						validity = "invalid"
+					else:
+						var edge_length := segment_start.distance_to(segment_end)
+						var limits: Dictionary = config.get("limits", {})
+						if edge_length < float(limits.get("min_edge_length", 0.0)) \
+								or edge_length > float(limits.get("max_edge_length", INF)):
+							validity = "invalid"
+						elif _has_edge_between(_edge_start_node, target_id):
+							validity = "warning"
+						else:
+							validity = "valid"
+					if segment_start.distance_to(segment_end) > 0.001:
+						has_segment = true
+						mesh_size = Vector3(edge_thickness, edge_thickness, segment_start.distance_to(segment_end))
+		TOOL_PANEL:
+			var edge_id := hit_id if hit_type == "edge" else ""
+			mesh_mode = "plate"
+			if edge_id.is_empty():
+				validity = "invalid"
+				mesh_mode = "cube"
+			else:
+				var edge := _graph.get_edge(edge_id)
+				var first := _graph.get_node(str(edge.get("a", "")))
+				var second := _graph.get_node(str(edge.get("b", "")))
+				if edge.is_empty() or first.is_empty() or second.is_empty():
+					validity = "invalid"
+					mesh_mode = "cube"
+				else:
+					segment_start = SkeletonGraph.array_to_vector(first.get("pos", []))
+					segment_end = SkeletonGraph.array_to_vector(second.get("pos", []))
+					position = (segment_start + segment_end) * 0.5
+					has_segment = true
+					var panel_width := DryDockBuilderScript.config_float(
+						_placement_config, "ghost_panel_width", "dry_dock.placement"
+					)
+					var panel_thickness := DryDockBuilderScript.config_float(
+						_placement_config, "ghost_panel_thickness", "dry_dock.placement"
+					)
+					mesh_size = Vector3(panel_width, panel_thickness, maxf(segment_start.distance_to(segment_end), 0.001))
+					validity = "valid"
+					for raw_panel in _graph.panels:
+						var panel: Dictionary = raw_panel
+						if str(panel.get("edge", "")) == edge_id \
+								and str(panel.get("face", "")) == selected_panel_face:
+							validity = "warning"
+							break
+		TOOL_MODULE:
+			mesh_mode = "cube"
+			mesh_size = DryDockBuilderScript.config_vector3(
+				_placement_config, "ghost_module_size", "dry_dock.placement"
+			)
+			var component_ok := not selected_module_type.is_empty() \
+				and not Catalog.get_component(selected_module_type).is_empty()
+			if hit_type == "node" and not hit_id.is_empty():
+				var module_node := _graph.get_node(hit_id)
+				if not module_node.is_empty():
+					position = SkeletonGraph.array_to_vector(module_node.get("pos", []))
+					target_type = "node"
+					target_id = hit_id
+			validity = "valid" if component_ok and not target_id.is_empty() else "invalid"
+		_:
+			validity = "invalid"
+	var color := _placement_color_for(validity)
+	_placement_preview_material.albedo_color = PaletteData.with_alpha(color, _placement_ghost_alpha)
+	_apply_placement_preview_visuals(
+		mesh_mode, mesh_size, position, segment_start, segment_end, has_segment
+	)
+	var was_active := _dry_dock_work_active
+	var previous_position := _dry_dock_work_point
+	_placement_preview_state = {
+		"visible": true,
+		"tool": active_tool,
+		"position": position,
+		"validity": validity,
+		"valid": validity == "valid",
+		"color": color,
+		"target_type": target_type,
+		"target_id": target_id,
+		"snap_dots": _placement_preview_dots.size()
+	}
+	_dry_dock_work_active = true
+	_dry_dock_work_point = position
+	if not was_active or not previous_position.is_equal_approx(position):
+		_refresh_dry_dock_plan(false)
+	return _placement_preview_state.duplicate(true)
+
+func _apply_placement_preview_visuals(
+	mesh_mode: String,
+	mesh_size: Vector3,
+	position: Vector3,
+	segment_start: Vector3,
+	segment_end: Vector3,
+	has_segment: bool
+) -> void:
+	if _placement_preview_mesh == null or _placement_preview_root == null:
+		return
+	_placement_preview_root.visible = true
+	_placement_preview_mesh.visible = true
+	var display_size := mesh_size
+	if not has_segment and mesh_mode != "cube":
+		display_size = DryDockBuilderScript.config_vector3(
+			_placement_config, "ghost_node_size", "dry_dock.placement"
+		)
+	if has_segment and segment_start.distance_to(segment_end) > 0.001:
+		var direction := (segment_end - segment_start).normalized()
+		var up := Vector3.BACK if mesh_mode == "plate" else Vector3.UP
+		var basis := Basis.looking_at(direction, up)
+		_placement_preview_mesh.transform = Transform3D(
+			basis * Basis.from_scale(display_size), (segment_start + segment_end) * 0.5
+		)
+	else:
+		_placement_preview_mesh.transform = Transform3D(Basis.from_scale(display_size), position)
+	var dot_size := DryDockBuilderScript.config_float(
+		_placement_config, "snap_dot_size", "dry_dock.placement"
+	)
+	var spacing := DryDockBuilderScript.config_float(
+		_placement_config, "snap_dot_spacing", "dry_dock.placement"
+	)
+	var dot_count := maxi(_placement_preview_dots.size(), 1)
+	for index in range(_placement_preview_dots.size()):
+		var angle := TAU * float(index) / float(dot_count)
+		var offset := Vector3(cos(angle), sin(angle), 0.0) * spacing
+		var dot: MeshInstance3D = _placement_preview_dots[index]
+		dot.transform = Transform3D(Basis.from_scale(Vector3.ONE * dot_size), position + offset)
+		dot.visible = true
+
+func _placement_color_for(validity: String) -> Color:
+	var colors: Dictionary = DryDockBuilderScript.config_dictionary(
+		_placement_config, "colors", "dry_dock.placement"
+	)
+	var key := validity if colors.has(validity) else "invalid"
+	return PaletteData.resolve_required(
+		DryDockBuilderScript.config_string(colors, key, "dry_dock.placement.colors"),
+		"dry_dock.placement.colors." + key
+	)
+
+func _reset_placement_preview_state() -> bool:
+	var had_state := not _placement_preview_state.is_empty() or _dry_dock_work_active
+	if _placement_preview_root != null:
+		_placement_preview_root.visible = false
+	if _placement_preview_mesh != null:
+		_placement_preview_mesh.visible = false
+	for dot in _placement_preview_dots:
+		if dot != null:
+			dot.visible = false
+	_placement_preview_state = {}
+	_dry_dock_work_active = false
+	return had_state
+
+func _clear_placement_preview(update_dock: bool = true) -> void:
+	var had_state := _reset_placement_preview_state()
+	if update_dock and had_state and _dry_dock_instance != null and not _dry_dock_bounds_input.is_empty():
+		_refresh_dry_dock_plan(false)
+
+func _has_edge_between(node_a: String, node_b: String) -> bool:
+	for raw_edge in _graph.edges:
+		var edge: Dictionary = raw_edge
+		var first := str(edge.get("a", ""))
+		var second := str(edge.get("b", ""))
+		if (first == node_a and second == node_b) or (first == node_b and second == node_a):
+			return true
+	return false
 
 func _update_camera_bounds() -> void:
 	if _camera == null or not _has_ship_bounds:

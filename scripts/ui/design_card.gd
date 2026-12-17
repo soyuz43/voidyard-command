@@ -14,9 +14,6 @@ var record: Dictionary = {}
 var compact: bool = false
 var compare_selected: bool = false
 var active: bool = false
-var _style_normal: StyleBoxFlat
-var _style_active: StyleBoxFlat
-var _style_compare: StyleBoxFlat
 var _compare_button: Button
 
 func configure(p_record: Dictionary, p_compact: bool = false, p_compare_selected: bool = false, p_active: bool = false) -> void:
@@ -29,19 +26,16 @@ func configure(p_record: Dictionary, p_compact: bool = false, p_compare_selected
 	mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	custom_minimum_size = Vector2(270, 96) if compact else Vector2(285, 316)
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_style_normal = UiKit.make_box(UiKit.COL_PANEL, UiKit.COL_BORDER, 1, 10, 10, 8)
-	_style_active = UiKit.make_box(UiKit.COL_PANEL_ALT, UiKit.COL_ACCENT, 2, 10, 10, 8)
-	_style_compare = UiKit.make_box(UiKit.token("ui.compare.bg"), UiKit.COL_GOOD, 2, 10, 10, 8)
-	add_theme_stylebox_override("panel", _current_style())
+	UiKit.apply_variation(self, _current_variation())
 	if not gui_input.is_connected(_on_gui_input):
 		gui_input.connect(_on_gui_input)
 	_build()
 
-func _current_style() -> StyleBoxFlat:
-	return _style_compare if compare_selected else (_style_active if active else _style_normal)
+func _current_variation() -> String:
+	return "CardComparePanel" if compare_selected else ("CardActivePanel" if active else "CardPanel")
 
 func _refresh_style() -> void:
-	add_theme_stylebox_override("panel", _current_style())
+	UiKit.apply_variation(self, _current_variation())
 	if _compare_button != null:
 		_compare_button.set_pressed_no_signal(compare_selected)
 		_compare_button.text = "COMPARING" if compare_selected else "COMPARE"
@@ -185,14 +179,14 @@ func _on_gui_input(event: InputEvent) -> void:
 func _small_button(text: String) -> Button:
 	var button := Button.new()
 	button.text = text
-	button.add_theme_font_size_override("font_size", 10)
+	UiKit.apply_variation(button, "SmallButton")
 	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	button.custom_minimum_size.y = 28
 	return button
 
 func _badge_label(text: String, color: Color, bg: Color) -> Label:
 	var label := _label(text, 10, color)
-	label.add_theme_stylebox_override("normal", UiKit.make_box(bg, color, 1, 5, 6, 2))
+	UiKit.apply_variation(label, UiKit.badge_variation(color))
 	return label
 
 func _label(text: String, font_size: int, color: Color) -> Label:

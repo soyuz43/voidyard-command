@@ -51,7 +51,7 @@ func _run() -> void:
 	await _frames(10)
 
 	_record_check("Main menu appears", _main._menu_screen != null and _main._menu_screen.visible)
-	_record_step("Launch", "Main menu at 1600x900 with warm charcoal chrome and amber highlights.")
+	_record_step("Launch", "Main menu at 1600x900 with squared slate industrial chrome and amber highlights.")
 	await _capture("polish_01_main_menu.png")
 	_metrics["main_menu_fps_baseline"] = await _measure_fps(60)
 
@@ -108,7 +108,7 @@ func _flow_shipyard() -> bool:
 		and int(dock_result.get("primitive_count", 0)) <= int(dock_config.get("limits", {}).get("max_primitives", 0)),
 		"camera=%s dock_primitives=%d" % [str(camera_state), int(dock_result.get("primitive_count", 0))]
 	)
-	_record_step("Observed shipyard hero shot", "Leviathan held in the procedural dry dock with warm key/fill lighting and readable hull depth.")
+	_record_step("Observed shipyard hero shot", "Leviathan held in the persistent orbital dry dock with planet, starfield, and sun key / cool fill lighting.")
 	await _capture("polish_02_shipyard_hero_dock.png")
 
 	_metrics["shipyard_fps_leviathan"] = await _measure_fps(90)
@@ -123,7 +123,7 @@ func _flow_shipyard() -> bool:
 		not editor.is_dry_dock_enabled() and not editor._dry_dock_host.visible,
 		"button=%s" % shipyard._dry_dock_button.text
 	)
-	_record_step("Toggled dry dock off", "Pressed D; clean hull presentation without cradle geometry.")
+	_record_step("Toggled dry dock off", "Pressed D; clean hull presentation without dock geometry.")
 	await _capture("polish_03_shipyard_hero_no_dock.png")
 	_metrics["shipyard_fps_no_dock"] = await _measure_fps(60)
 	shipyard._unhandled_key_input(dry_key)
@@ -163,17 +163,21 @@ func _flow_shipyard() -> bool:
 	var kestrel_dock: Dictionary = shipyard._editor.get_dry_dock_result()
 	var kestrel_dock_size: Vector3 = kestrel_dock.get("dock_bounds", AABB()).size
 	var leviathan_dock_size: Vector3 = (dock_result.get("dock_bounds", AABB()) as AABB).size
+	var kestrel_cradle_count := int(kestrel_dock.get("counts", {}).get("cradle", 0))
+	var leviathan_cradle_count := int(dock_result.get("counts", {}).get("cradle", 0))
 	_metrics["dry_dock_kestrel"] = {
 		"primitive_count": int(kestrel_dock.get("primitive_count", 0)),
 		"counts": kestrel_dock.get("counts", {}),
 		"dock_bounds_size": kestrel_dock_size
 	}
 	_record_check(
-		"Dry dock scales down for a corvette",
-		kestrel_dock_size.x < leviathan_dock_size.x and kestrel_dock_size.y < leviathan_dock_size.y,
-		"kestrel=%s leviathan=%s" % [str(kestrel_dock_size), str(leviathan_dock_size)]
+		"Fixed dry dock rig holds a corvette with fewer cradles",
+		kestrel_dock_size.is_equal_approx(leviathan_dock_size)
+		and kestrel_cradle_count < leviathan_cradle_count
+		and str(kestrel_dock.get("model_id", "")) == str(dock_result.get("model_id", "")),
+		"kestrel=%s leviathan=%s cradles=%d/%d" % [str(kestrel_dock_size), str(leviathan_dock_size), kestrel_cradle_count, leviathan_cradle_count]
 	)
-	_record_step("Observed corvette scale", "Kestrel corvette receives a compact cradle; Leviathan receives a capital-scale gantry.")
+	_record_step("Observed corvette fit", "Kestrel corvette is held by the same fixed rig with a compact set of adaptive cradles.")
 	await _capture("polish_07_shipyard_kestrel_scale.png")
 
 	if not _press_button(shipyard, "< MENU", "shipyard header", true):
@@ -200,7 +204,7 @@ func _flow_fleet_and_deploy() -> bool:
 	await _frames(8)
 	var roster = _main._current_screen
 	_record_check("Fleet Roster opens", roster != null and roster.has_method("_on_deploy_pressed"))
-	_record_step("Observed fleet roster", "Stock fleet slots, validation state, and warm neutral chrome.")
+	_record_step("Observed fleet roster", "Stock fleet slots, validation state, and squared industrial chrome.")
 	await _capture("polish_09_fleet_roster.png")
 	if not _press_button(roster, "DEPLOY TO BATTLE", "fleet roster", true):
 		return false
@@ -319,7 +323,7 @@ func _flow_battle() -> bool:
 			enemy.apply_damage(999999.0)
 	await _frames(6)
 	_record_check("Post-battle overlay appears", battle._finished and battle._result_overlay.visible)
-	_record_step("Observed post-battle screen", "Victory overlay and action buttons use the warm overlay, amber accent, and muted text palette.")
+	_record_step("Observed post-battle screen", "Victory overlay and action buttons use the squared industrial overlay, amber accent, and muted text palette.")
 	await _capture("polish_15_post_battle.png")
 	return true
 
