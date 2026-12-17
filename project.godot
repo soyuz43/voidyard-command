@@ -16,6 +16,7 @@ boot_splash/show_image=false
 
 Catalog="*res://scripts/core/ship_catalog.gd"
 GameState="*res://scripts/core/game_state.gd"
+RosterStore="*res://scripts/core/roster_store.gd"
 
 [display]
 

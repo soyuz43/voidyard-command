@@ -2,6 +2,9 @@ extends Control
 
 signal shipyard_requested
 signal restart_requested(design: ShipDesign)
+signal rematch_requested(battle_config: Dictionary)
+signal change_enemy_requested(player_fleet_id: String)
+signal menu_requested
 
 const TacticalDebugOverlayScript = preload("res://scripts/combat/tactical_debug_overlay.gd")
 const SectionDetacherScript = preload("res://scripts/combat/section_detacher.gd")
@@ -80,6 +83,23 @@ var _hover_label: Label
 var _hover_panel: PanelContainer
 var _battle_log: Array[String] = []
 var _hover_text: String = ""
+var _battle_config: Dictionary = {}
+var _mode_size: int = 0
+var _arena_data: Dictionary = {}
+var _player_fleet_name: String = "Player Fleet"
+var _enemy_fleet_name: String = "Enemy Fleet"
+var _player_slot_records: Array[Dictionary] = []
+var _enemy_slot_records: Array[Dictionary] = []
+var _player_losses: Array[String] = []
+var _enemy_losses: Array[String] = []
+var _result_log_label: Label
+var _result_log_button: Button
+var _result_log_scroll: ScrollContainer
+var _match_label: Label
+var _back_button: Button
+
+func configure_battle(config: Dictionary) -> void:
+	_battle_config = config.duplicate(true)
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
@@ -98,15 +118,8 @@ func _ready() -> void:
 	_parse_obstacles()
 	var formations_config: Dictionary = _combat_config.get("formations", {})
 	_formation_template_id = str(formations_config.get("default_template", ""))
-	_player_design = GameState.get_battle_design()
-	_hull = Catalog.get_hull(_player_design.hull_id)
-	_player_stats = ShipCalculator.calculate_design(_hull, _player_design, Catalog.components, _combat_config, Catalog.shipbuilding)
-	var validation := ShipCalculator.validate_graph(_hull, _player_stats, _player_design, Catalog.shipbuilding)
-	if not bool(validation.get("valid", false)):
-		_player_design = Catalog.make_default_design(_player_design.hull_id)
-		_player_stats = ShipCalculator.calculate_design(_hull, _player_design, Catalog.components, _combat_config, Catalog.shipbuilding)
-	_enemy_design = Catalog.make_default_design(_player_design.hull_id)
-	_enemy_stats = ShipCalculator.calculate_design(_hull, _enemy_design, Catalog.components, _combat_config, Catalog.shipbuilding)
+	_resolve_battle_config()
+	_prepare_lead_designs()
 	_build_world()
 	_spawn_fleets()
 	_build_hud()
@@ -114,6 +127,51 @@ func _ready() -> void:
 
 func _exit_tree() -> void:
 	get_tree().paused = false
+
+func _resolve_battle_config() -> void:
+	if _battle_config.is_empty() or not bool(_battle_config.get("ok", false)):
+		_battle_config = RosterStore.build_legacy_trial_config(GameState.get_battle_design())
+	if not bool(_battle_config.get("ok", false)):
+		_battle_config = RosterStore.get_quick_battle_config()
+	if not bool(_battle_config.get("ok", false)):
+		_battle_config = {}
+	_mode_size = int(_battle_config.get("mode_size", 0))
+	_player_fleet_name = str(_battle_config.get("player_fleet_name", "Player Fleet"))
+	_enemy_fleet_name = str(_battle_config.get("enemy_fleet_name", "Enemy Fleet"))
+	_arena_data = _battle_config.get("arena", {}) if _battle_config.get("arena", {}) is Dictionary else {}
+	if _arena_data.is_empty():
+		_arena_data = RosterStore.get_arena(str(_battle_config.get("arena_id", "")))
+	_player_slot_records = _collect_slot_records(_battle_config.get("player_slots", []))
+	_enemy_slot_records = _collect_slot_records(_battle_config.get("enemy_slots", []))
+
+func _collect_slot_records(raw_slots) -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	if raw_slots is Array:
+		for raw in raw_slots:
+			if raw is Dictionary:
+				result.append((raw as Dictionary).duplicate(true))
+	return result
+
+func _record_to_model(record: Dictionary) -> ShipDesign:
+	if record.is_empty():
+		return null
+	return RosterStore.blueprint_record_to_model(record, Catalog.shipbuilding)
+
+func _prepare_lead_designs() -> void:
+	_player_design = _record_to_model(_player_slot_records[0]) if not _player_slot_records.is_empty() else null
+	if _player_design == null:
+		_player_design = GameState.get_battle_design()
+	_hull = Catalog.get_hull(_player_design.hull_id)
+	_player_stats = ShipCalculator.calculate_design(_hull, _player_design, Catalog.components, _combat_config, Catalog.shipbuilding)
+	var validation := ShipCalculator.validate_graph(_hull, _player_stats, _player_design, Catalog.shipbuilding)
+	if not bool(validation.get("valid", false)):
+		_player_design = Catalog.make_default_design(_player_design.hull_id)
+		_player_stats = ShipCalculator.calculate_design(_hull, _player_design, Catalog.components, _combat_config, Catalog.shipbuilding)
+	_enemy_design = _record_to_model(_enemy_slot_records[0]) if not _enemy_slot_records.is_empty() else null
+	if _enemy_design == null:
+		_enemy_design = Catalog.make_default_design(_player_design.hull_id)
+	var enemy_hull: Dictionary = Catalog.get_hull(_enemy_design.hull_id)
+	_enemy_stats = ShipCalculator.calculate_design(enemy_hull, _enemy_design, Catalog.components, _combat_config, Catalog.shipbuilding)
 
 func _process(delta: float) -> void:
 	if not get_tree().paused and not _finished:
@@ -276,25 +334,40 @@ func _setup_starfield() -> void:
 	_world.add_child(planet)
 
 func _spawn_fleets() -> void:
-	var stock_design := Catalog.make_default_design(_player_design.hull_id)
-	_enemy_stats = ShipCalculator.calculate_design(_hull, stock_design, Catalog.components, _combat_config, Catalog.shipbuilding)
-	var scenario: Dictionary = _simulation_config.get("scenario", {})
-	var player_positions := _parse_spawn_points(scenario.get("player_spawns", []))
-	var enemy_positions := _parse_spawn_points(scenario.get("enemy_spawns", []))
-	var player_yaw := deg_to_rad(float(scenario.get("player_yaw_deg", 0.0)))
-	var enemy_yaw := deg_to_rad(float(scenario.get("enemy_yaw_deg", 0.0)))
-	for index in range(2):
+	var layout := RosterStore.extract_spawn_layout(_arena_data, _mode_size)
+	var player_positions: Array[Vector3] = []
+	var enemy_positions: Array[Vector3] = []
+	if layout.get("blue", []) is Array:
+		player_positions.assign(layout.get("blue", []))
+	if layout.get("red", []) is Array:
+		enemy_positions.assign(layout.get("red", []))
+	var player_yaw := deg_to_rad(float(layout.get("blue_yaw_deg", 0.0)))
+	var enemy_yaw := deg_to_rad(float(layout.get("red_yaw_deg", 180.0)))
+	var count := maxi(_player_slot_records.size(), _enemy_slot_records.size())
+	for index in range(count):
 		var player_position: Vector3 = player_positions[index] if index < player_positions.size() else Vector3.ZERO
 		var enemy_position: Vector3 = enemy_positions[index] if index < enemy_positions.size() else Vector3.ZERO
-		_spawn_ship(TEAM_PLAYER, _player_design, _player_stats, player_position, player_yaw, "%s %d" % [_player_design.name, index + 1])
-		_spawn_ship(TEAM_ENEMY, stock_design, _enemy_stats, enemy_position, enemy_yaw, "Stock %s %d" % [stock_design.name, index + 1])
+		if index < _player_slot_records.size():
+			_spawn_ship_from_record(TEAM_PLAYER, _player_slot_records[index], player_position, player_yaw, index)
+		if index < _enemy_slot_records.size():
+			_spawn_ship_from_record(TEAM_ENEMY, _enemy_slot_records[index], enemy_position, enemy_yaw, index)
+
+func _spawn_ship_from_record(team: int, record: Dictionary, spawn_position: Vector3, yaw: float, index: int) -> void:
+	var model := _record_to_model(record)
+	if model == null:
+		return
+	var ship_hull: Dictionary = Catalog.get_hull(model.hull_id)
+	var stats := ShipCalculator.calculate_design(ship_hull, model, Catalog.components, _combat_config, Catalog.shipbuilding)
+	var label := "%s %d" % [str(record.get("name", model.name)), index + 1]
+	_spawn_ship(team, model, stats, spawn_position, yaw, label)
 
 func _spawn_ship(team: int, design: ShipDesign, stats: Dictionary, spawn_position: Vector3, yaw: float, label: String) -> void:
 	var ship := ShipController.new()
 	ship.position = spawn_position
 	ship.rotation.y = yaw
 	_world.add_child(ship)
-	ship.setup(team, design, stats, _hull, self, label, _combat_config)
+	var ship_hull: Dictionary = Catalog.get_hull(design.hull_id)
+	ship.setup(team, design, stats, ship_hull, self, label, _combat_config)
 	ship.set_section_detacher(_section_detacher)
 	ship.add_to_group("combat_ships")
 	if team == TEAM_PLAYER:
@@ -346,28 +419,29 @@ func _build_top_bar() -> void:
 	row.add_theme_constant_override("separation", 12)
 	panel.add_child(row)
 
-	var back_button := Button.new()
-	back_button.text = "< SHIPYARD"
-	back_button.custom_minimum_size.x = 114
-	back_button.pressed.connect(_on_back_pressed)
-	row.add_child(back_button)
+	_back_button = Button.new()
+	_back_button.text = "< SHIPYARD" if bool(_battle_config.get("legacy_trial", false)) else "< MENU"
+	_back_button.custom_minimum_size.x = 114
+	_back_button.pressed.connect(_on_back_pressed)
+	row.add_child(_back_button)
 
 	var match_box := VBoxContainer.new()
 	match_box.add_theme_constant_override("separation", 0)
 	row.add_child(match_box)
-	match_box.add_child(_make_label("BLUEPRINT TRIAL", 12, UiKit.COL_ACCENT))
-	var matchup := "%s  vs  Stock %s" % [_player_design.name, str(_hull.get("name", "Hull"))]
-	match_box.add_child(_make_label(matchup, 15, UiKit.COL_TEXT))
+	match_box.add_child(_make_label("BLUEPRINT TRIAL" if bool(_battle_config.get("legacy_trial", false)) else "FLEET ENGAGEMENT", 12, UiKit.COL_ACCENT))
+	_match_label = _make_label("%s  vs  %s" % [_player_fleet_name, _enemy_fleet_name], 15, UiKit.COL_TEXT)
+	match_box.add_child(_match_label)
 
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(spacer)
 
 	var visuals: Dictionary = Catalog.shipbuilding.get("visuals", {})
-	_allies_label = _make_label("ALLIES 2", 14, ShipVisualBuilderScript.team_label_color(visuals, TEAM_PLAYER))
+	var spawn_count := maxi(_mode_size, maxi(_player_slot_records.size(), _enemy_slot_records.size()))
+	_allies_label = _make_label("ALLIES %d" % spawn_count, 14, ShipVisualBuilderScript.team_label_color(visuals, TEAM_PLAYER))
 	_allies_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	row.add_child(_allies_label)
-	_hostiles_label = _make_label("HOSTILES 2", 14, ShipVisualBuilderScript.team_label_color(visuals, TEAM_ENEMY))
+	_hostiles_label = _make_label("HOSTILES %d" % spawn_count, 14, ShipVisualBuilderScript.team_label_color(visuals, TEAM_ENEMY))
 	_hostiles_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	row.add_child(_hostiles_label)
 
@@ -614,7 +688,7 @@ func _build_result_overlay() -> void:
 	_result_overlay.add_child(center)
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(520, 0)
+	panel.custom_minimum_size = Vector2(660, 0)
 	center.add_child(panel)
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 14)
@@ -625,20 +699,38 @@ func _build_result_overlay() -> void:
 	_result_summary = _make_wrapped_label("", 15, UiKit.COL_TEXT)
 	_result_summary.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	vbox.add_child(_result_summary)
+	_result_log_scroll = ScrollContainer.new()
+	_result_log_scroll.custom_minimum_size = Vector2(0, 132)
+	_result_log_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_result_log_scroll.visible = false
+	vbox.add_child(_result_log_scroll)
+	_result_log_label = _make_wrapped_label("", 11, UiKit.COL_TEXT)
+	_result_log_label.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_result_log_scroll.add_child(_result_log_label)
 	var button_row := HBoxContainer.new()
 	button_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	button_row.add_theme_constant_override("separation", 10)
 	vbox.add_child(button_row)
 	var again_button := Button.new()
-	again_button.text = "RUN AGAIN"
-	again_button.custom_minimum_size = Vector2(150, 42)
+	again_button.text = "REMATCH"
+	again_button.custom_minimum_size = Vector2(120, 42)
 	again_button.pressed.connect(_on_restart_pressed)
 	button_row.add_child(again_button)
-	var yard_button := Button.new()
-	yard_button.text = "BACK TO SHIPYARD"
-	yard_button.custom_minimum_size = Vector2(180, 42)
-	yard_button.pressed.connect(_on_back_pressed)
-	button_row.add_child(yard_button)
+	var enemy_button := Button.new()
+	enemy_button.text = "CHANGE ENEMY"
+	enemy_button.custom_minimum_size = Vector2(150, 42)
+	enemy_button.pressed.connect(_on_change_enemy_pressed)
+	button_row.add_child(enemy_button)
+	_result_log_button = Button.new()
+	_result_log_button.text = "BATTLE LOG"
+	_result_log_button.custom_minimum_size = Vector2(130, 42)
+	_result_log_button.pressed.connect(_toggle_result_log)
+	button_row.add_child(_result_log_button)
+	var menu_button := Button.new()
+	menu_button.text = "RETURN TO MENU"
+	menu_button.custom_minimum_size = Vector2(170, 42)
+	menu_button.pressed.connect(_on_menu_pressed)
+	button_row.add_child(menu_button)
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey:
@@ -980,6 +1072,7 @@ func get_telemetry_report_text() -> String:
 func _telemetry_hud_text() -> String:
 	var report: Dictionary = telemetry.report()
 	var lines := PackedStringArray()
+	lines.append("FLEET %s [%dv%d] vs %s" % [_player_fleet_name, _mode_size, _mode_size, _enemy_fleet_name])
 	lines.append("heavy threshold >= %.0f" % float(report.get("heavy_damage_threshold", 0.0)))
 	for raw_record in report.get("engagements", []):
 		var record: Dictionary = raw_record
@@ -1156,13 +1249,44 @@ func _toggle_pause() -> void:
 
 func _on_back_pressed() -> void:
 	get_tree().paused = false
-	shipyard_requested.emit()
+	if bool(_battle_config.get("legacy_trial", false)) or str(_battle_config.get("return_target", "")) == "shipyard":
+		shipyard_requested.emit()
+	else:
+		menu_requested.emit()
 
 func _on_restart_pressed() -> void:
 	get_tree().paused = false
-	restart_requested.emit(_player_design.duplicate_design())
+	if bool(_battle_config.get("legacy_trial", false)):
+		restart_requested.emit(_player_design.duplicate_design())
+	else:
+		rematch_requested.emit(_battle_config.duplicate(true))
+
+func _on_change_enemy_pressed() -> void:
+	get_tree().paused = false
+	change_enemy_requested.emit(str(_battle_config.get("player_fleet_id", "")))
+
+func _on_menu_pressed() -> void:
+	get_tree().paused = false
+	menu_requested.emit()
+
+func _toggle_result_log() -> void:
+	if _result_log_scroll == null:
+		return
+	_result_log_scroll.visible = not _result_log_scroll.visible
+	if _result_log_button != null:
+		_result_log_button.text = "HIDE LOG" if _result_log_scroll.visible else "BATTLE LOG"
 
 func _on_ship_destroyed(ship: ShipController) -> void:
+	if ship != null:
+		var lost_name := str(ship.design.name) if ship.design != null else ""
+		if lost_name.is_empty():
+			lost_name = str(ship.display_name)
+		if lost_name.is_empty():
+			lost_name = "Unknown Ship"
+		if int(ship.team) == TEAM_PLAYER:
+			_player_losses.append(lost_name)
+		else:
+			_enemy_losses.append(lost_name)
 	if ship != null and ship.formation != null:
 		if ship.formation.group != null:
 			ship.formation.group.remove_member(ship)
@@ -1198,19 +1322,56 @@ func _finish_battle(victory: bool, draw: bool = false) -> void:
 		get_tree().paused = false
 		_pause_overlay.visible = false
 		_pause_button.text = "PAUSE [P]"
+	var loss_lines := "Ships lost - %s: %s\nShips lost - %s: %s" % [
+		_player_fleet_name, _format_loss_list(_player_losses),
+		_enemy_fleet_name, _format_loss_list(_enemy_losses)
+	]
 	if draw:
 		_result_title.text = "DRAW"
 		_result_title.add_theme_color_override("font_color", UiKit.COL_WARN)
-		_result_summary.text = "Both squadrons were destroyed. Adjust the blueprint and run another trial."
+		_result_summary.text = "Both fleets were destroyed.\n\n%s" % loss_lines
 	elif victory:
 		_result_title.text = "VICTORY"
 		_result_title.add_theme_color_override("font_color", UiKit.COL_GOOD)
-		_result_summary.text = "Your %s squadron defeated the stock design. Refine the blueprint and test another tradeoff." % _player_design.name
+		_result_summary.text = "Your fleet '%s' defeated '%s'.\n\n%s" % [_player_fleet_name, _enemy_fleet_name, loss_lines]
 	else:
 		_result_title.text = "DEFEAT"
 		_result_title.add_theme_color_override("font_color", UiKit.COL_DANGER)
-		_result_summary.text = "The stock %s won this exchange. Revisit power, shields, armor, and weapons, then try again." % str(_hull.get("name", "hull"))
+		_result_summary.text = "Enemy fleet '%s' defeated '%s'.\n\n%s" % [_enemy_fleet_name, _player_fleet_name, loss_lines]
+	if _result_log_label != null:
+		_result_log_label.text = "\n".join(_battle_log) if not _battle_log.is_empty() else "NO STRUCTURAL LOSSES RECORDED"
+	if _result_log_scroll != null:
+		_result_log_scroll.visible = false
+	if _result_log_button != null:
+		_result_log_button.text = "BATTLE LOG"
 	_result_overlay.visible = true
+
+func _format_loss_list(losses: Array[String]) -> String:
+	if losses.is_empty():
+		return "none"
+	var counts: Dictionary = {}
+	var order: Array[String] = []
+	for ship_name in losses:
+		if not counts.has(ship_name):
+			counts[ship_name] = 0
+			order.append(ship_name)
+		counts[ship_name] = int(counts[ship_name]) + 1
+	var parts := PackedStringArray()
+	for ship_name in order:
+		var count := int(counts[ship_name])
+		if count > 1:
+			parts.append("%s x%d" % [ship_name, count])
+		else:
+			parts.append(ship_name)
+	return ", ".join(parts)
+
+func get_loss_report() -> Dictionary:
+	return {
+		"player": _player_losses.duplicate(),
+		"enemy": _enemy_losses.duplicate(),
+		"player_text": _format_loss_list(_player_losses),
+		"enemy_text": _format_loss_list(_enemy_losses)
+	}
 
 func _refresh_hud() -> void:
 	if _allies_label == null or _hostiles_label == null:
@@ -1252,7 +1413,7 @@ func _refresh_hud() -> void:
 	if count == 1:
 		label = _selected_ships[0].display_name
 	else:
-		label = "%d x %s" % [count, label]
+		label = "%d SHIPS" % count
 	_selection_label.text = "SELECTED: %s  |  SHIELD %d/%d  |  HULL %d/%d" % [
 		label,
 		roundi(total_shield), roundi(total_shield_max),
