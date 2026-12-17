@@ -83,8 +83,12 @@ func _spawn_section(parent_ship, event: Dictionary, island_index: int):
 		event,
 		motion
 	)
-	_build_shapes(body, design, pivot_local)
-	_build_visuals(body, design, pivot_local, int(parent_ship.team))
+	var compiled: Dictionary = event.get("compiled", {}) if event.get("compiled", {}) is Dictionary else {}
+	var geometry: Dictionary = event.get("geometry", {}) if event.get("geometry", {}) is Dictionary else {}
+	if geometry.is_empty() and not compiled.is_empty():
+		geometry = compiled.get("geometry", {}) if compiled.get("geometry", {}) is Dictionary else {}
+	_build_shapes(body, design, pivot_local, geometry)
+	_build_visuals(body, design, pivot_local, int(parent_ship.team), geometry)
 	body.linear_velocity = motion.get("linear_velocity", Vector3.ZERO)
 	body.angular_velocity = motion.get("angular_velocity", Vector3.ZERO)
 	body.add_to_group("detached_sections")
@@ -93,10 +97,12 @@ func _spawn_section(parent_ship, event: Dictionary, island_index: int):
 	section_detached.emit(parent_ship, body, event, pivot_world)
 	return body
 
-func _build_shapes(body: RigidBody3D, design, pivot_local: Vector3) -> void:
+func _build_shapes(body: RigidBody3D, design, pivot_local: Vector3, compiled_geometry: Dictionary = {}) -> void:
 	if design == null:
 		return
-	var metrics := StructuralGeometryScript.build_metrics(design, MaterialLibraryScript.load_config(_shipbuilding_config), _combat_config)
+	var metrics: Dictionary = compiled_geometry
+	if metrics.is_empty():
+		metrics = StructuralGeometryScript.build_metrics(design, MaterialLibraryScript.load_config(_shipbuilding_config), _combat_config)
 	var edge_metrics: Dictionary = metrics.get("edge_metrics", {})
 	var panel_metrics: Dictionary = metrics.get("panel_metrics", {})
 	var shape_count := 0
@@ -133,7 +139,7 @@ func _build_shapes(body: RigidBody3D, design, pivot_local: Vector3) -> void:
 		collision.shape = fallback_shape
 		body.add_child(collision)
 
-func _build_visuals(body: RigidBody3D, design, pivot_local: Vector3, team: int) -> void:
+func _build_visuals(body: RigidBody3D, design, pivot_local: Vector3, team: int, compiled_geometry: Dictionary = {}) -> void:
 	if design == null:
 		return
 	var team_color := ShipVisualBuilderScript.team_color(_shipbuilding_config, team)
@@ -147,7 +153,8 @@ func _build_visuals(body: RigidBody3D, design, pivot_local: Vector3, team: int) 
 		"detail": ShipVisualBuilderScript.DETAIL_FULL,
 		"team_color": team_color,
 		"offset": pivot_local,
-		"name": "SectionVisuals"
+		"name": "SectionVisuals",
+		"metrics": compiled_geometry
 	})
 
 func _on_section_destroyed(section) -> void:

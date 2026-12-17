@@ -287,6 +287,7 @@ func _run() -> void:
 		"Undoing an orphan node restores connectivity and battle readiness."
 	)
 	await _run_placement_preview_runtime_checks(shipyard, editor)
+	_run_shipyard_foundation_runtime_checks(shipyard, editor)
 
 	shipyard._design.fatigue[e1_id] = 0.125
 	shipyard._refresh_calculations()
@@ -307,10 +308,10 @@ func _run() -> void:
 	var expected_blueprint: Dictionary = BlueprintSerializer.to_dict(shipyard._design, Catalog.shipbuilding)
 	var expected_json: String = BlueprintSerializer.stringify(shipyard._design, false, Catalog.shipbuilding)
 	var required_keys := ["version", "hull_class", "grid_unit", "nodes", "edges", "panels", "modules", "fatigue"]
-	var schema_ok := int(expected_blueprint.get("version", 0)) == 2 and expected_blueprint.size() == required_keys.size()
+	var schema_ok := int(expected_blueprint.get("version", 0)) == 3 and expected_blueprint.size() == required_keys.size()
 	for key in required_keys:
 		schema_ok = schema_ok and expected_blueprint.has(key)
-	_check(schema_ok, "Blueprint v2 exposes the required top-level schema fields.")
+	_check(schema_ok, "Blueprint v3 exposes the required top-level schema fields.")
 	var saved_payload = JSON.parse_string(FileAccess.get_file_as_string(test_save_path))
 	var storage_wrapper_ok := false
 	if saved_payload is Dictionary:
@@ -334,8 +335,8 @@ func _run() -> void:
 		Catalog.shipbuilding
 	)
 	_check(
-		loaded_design.name == "Smoke Graph Bastion" and loaded_json == expected_json and int(loaded_design.version) == 2,
-		"Blueprint v2 survives a save/load round trip deterministically."
+		loaded_design.name == "Smoke Graph Bastion" and loaded_json == expected_json and int(loaded_design.version) == 3,
+		"Blueprint v3 survives a save/load round trip deterministically."
 	)
 	_check(
 		absf(float(loaded_stats.get("mass", 0.0)) - float(expected_stats.get("mass", 0.0))) < 0.001
@@ -353,7 +354,7 @@ func _run() -> void:
 	for module in migrated_design.modules:
 		migrated_types[str(module.get("type", ""))] = true
 	_check(
-		int(migrated_design.version) == 2 and migrated_design.name == "Legacy Bastion"
+		int(migrated_design.version) == 3 and migrated_design.name == "Legacy Bastion"
 		and migrated_design.nodes.size() > 1 and migrated_design.edges.size() > 0,
 		"Legacy v1 blueprint loads by migrating onto a default graph skeleton."
 	)
@@ -785,7 +786,7 @@ func _run_placement_preview_runtime_checks(shipyard, editor: ShipyardEditor) -> 
 	var snap_dot_count := DryDockBuilderScript.config_int(preview_config, "snap_dot_count", "dry_dock.placement")
 
 	editor.set_tool(ShipyardEditor.TOOL_NODE)
-	var valid_preview: Dictionary = editor.preview_at_world_position(Vector3(9.5, 9.5, editor.depth_offset), {})
+	var valid_preview: Dictionary = editor.preview_at_world_position(Vector3(3.5, 1.5, editor.depth_offset), {})
 	var preview_material: StandardMaterial3D = editor._placement_preview_material
 	var preview_mesh: MeshInstance3D = editor._placement_preview_mesh
 	var dots_visible := editor._placement_preview_dots.size() == snap_dot_count
@@ -802,12 +803,13 @@ func _run_placement_preview_runtime_checks(shipyard, editor: ShipyardEditor) -> 
 	)
 
 	var core_pos := SkeletonGraph.array_to_vector(editor._graph.get_node("core").get("pos", []))
-	var warning_preview: Dictionary = editor.preview_at_world_position(core_pos, {})
-	var warning_ok := (
-		str(warning_preview.get("validity", "")) == "warning"
-		and (warning_preview.get("color", Color.BLACK) as Color).is_equal_approx(warning_color)
-		and preview_material.albedo_color.is_equal_approx(PaletteData.with_alpha(warning_color, ghost_alpha))
+	var blocked_preview: Dictionary = editor.preview_at_world_position(core_pos, {})
+	var blocked_ok := (
+		str(blocked_preview.get("validity", "")) == "invalid"
+		and (blocked_preview.get("color", Color.BLACK) as Color).is_equal_approx(invalid_color)
+		and preview_material.albedo_color.is_equal_approx(PaletteData.with_alpha(invalid_color, ghost_alpha))
 	)
+	var warning_color_ok: bool = editor._placement_color_for("warning").is_equal_approx(warning_color)
 
 	editor.set_tool(ShipyardEditor.TOOL_PANEL)
 	var invalid_preview: Dictionary = editor.preview_at_world_position(Vector3.ZERO, {})
@@ -817,8 +819,8 @@ func _run_placement_preview_runtime_checks(shipyard, editor: ShipyardEditor) -> 
 		and preview_material.albedo_color.is_equal_approx(PaletteData.with_alpha(invalid_color, ghost_alpha))
 	)
 	_check(
-		valid_ok and warning_ok and invalid_ok,
-		"Placement preview ghost and snap dots render with valid, warning, and invalid palette colors."
+		valid_ok and blocked_ok and invalid_ok and warning_color_ok,
+		"Placement preview ghost and snap dots render with valid and blocked palette colors, with warning mapping preserved."
 	)
 
 	var fixtures_cfg: Dictionary = DryDockBuilderScript.config_dictionary(dock_config, "fixtures", "dry_dock")
@@ -892,6 +894,362 @@ func _run_placement_preview_runtime_checks(shipyard, editor: ShipyardEditor) -> 
 		int(shipyard._stats.get("module_count", 0)) == module_count_before,
 		"Undoing the verification module restores the pre-placement design."
 	)
+
+func _run_shipyard_foundation_runtime_checks(shipyard, editor: ShipyardEditor) -> void:
+	if editor.read_only or editor.design == null:
+		_check(false, "Shipyard design is editable for foundation runtime checks.")
+		return
+	editor.cancel_placement()
+	editor.set_tool(ShipyardEditor.TOOL_SELECT)
+	var core_id := MaterialLibrary.get_core_node_id(Catalog.shipbuilding)
+	editor.select_object("node", core_id)
+	var selection_type_before := editor.selection_type
+	var selection_id_before := editor.selection_id
+	var fingerprint_before := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding)
+	var revision_before := editor.get_document_revision()
+	var undo_before := editor._command_stack.undo_depth()
+
+	var catalog_entries: Array[PartDefinition] = Catalog.get_part_definitions(false)
+	var tray_keys_ok: bool = shipyard._parts_tray_buttons.size() == catalog_entries.size() and catalog_entries.size() == 26
+	var catalog_selection_ok := true
+	var selection_cancel_ok := true
+	var catalog_errors: Array[String] = []
+	for definition in catalog_entries:
+		var group_key := "module"
+		var expected_tool := ShipyardEditor.TOOL_MODULE
+		if definition.category == "girder":
+			group_key = "girder"
+			expected_tool = ShipyardEditor.TOOL_EDGE
+		elif definition.category == "panel":
+			group_key = "material"
+			expected_tool = ShipyardEditor.TOOL_PANEL
+		var key := "%s:%s" % [group_key, definition.source_id]
+		var button = shipyard._parts_tray_buttons.get(key, null)
+		if not (button is Button) or (button as Button).disabled:
+			tray_keys_ok = false
+			catalog_errors.append("missing tray button %s" % key)
+			continue
+		shipyard._on_tray_part_pressed(group_key, definition.source_id)
+		var preview: Dictionary = editor.get_placement_preview_state()
+		var preview_meshes: Array[Node] = editor._part_preview_root.find_children("*", "MeshInstance3D", true, false)
+		if (
+			editor.active_tool != expected_tool
+			or str(preview.get("part_id", "")) != definition.id
+			or not bool(preview.get("has_part_preview", false))
+			or preview_meshes.is_empty()
+			or not bool(preview.get("visible", false))
+		):
+			catalog_selection_ok = false
+			catalog_errors.append("%s tool=%s part=%s preview=%s meshes=%d" % [
+				definition.id, editor.active_tool, str(preview.get("part_id", "")),
+				str(preview.get("has_part_preview", false)), preview_meshes.size()
+			])
+		var cancelled: bool = editor.cancel_placement()
+		if (
+			not cancelled or editor.active_tool != ShipyardEditor.TOOL_SELECT
+			or not editor.get_placement_preview_state().is_empty()
+			or editor.selection_type != selection_type_before or editor.selection_id != selection_id_before
+		):
+			selection_cancel_ok = false
+	_check(tray_keys_ok and catalog_selection_ok, "Every catalog choice resolves to its real part preview and expected placement tool: %s" % str(catalog_errors))
+	_check(
+		selection_cancel_ok
+		and BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) == fingerprint_before
+		and editor.get_document_revision() == revision_before
+		and editor._command_stack.undo_depth() == undo_before,
+		"Escape/cancel returns to selection mode, preserves selection, and leaves blueprint and undo history untouched."
+	)
+
+	editor.set_tool(ShipyardEditor.TOOL_NODE)
+	shipyard._depth_spin.value = 0.5
+	editor.set_depth_offset(0.5)
+	var plane_ok := true
+	var plane_details: Array[String] = []
+	for plane_name in [ShipyardEditor.WORK_PLANE_FRONT, ShipyardEditor.WORK_PLANE_FLOOR, ShipyardEditor.WORK_PLANE_SIDE]:
+		var index := _option_index_by_metadata(shipyard._work_plane_option, plane_name)
+		if index < 0:
+			plane_ok = false
+			plane_details.append("missing option %s" % plane_name)
+			continue
+		shipyard._on_work_plane_selected(index)
+		var preview: Dictionary = editor.preview_at_world_position(Vector3(1.2, 1.2, 1.2), {})
+		var position: Vector3 = preview.get("position", Vector3.ZERO)
+		var axis_label_ok := false
+		var plane_value_ok := false
+		match plane_name:
+			ShipyardEditor.WORK_PLANE_FLOOR:
+				axis_label_ok = shipyard._depth_label.text.contains("(Y)")
+				plane_value_ok = absf(position.y - 0.5) < 0.001
+			ShipyardEditor.WORK_PLANE_SIDE:
+				axis_label_ok = shipyard._depth_label.text.contains("(X)")
+				plane_value_ok = absf(position.x - 0.5) < 0.001
+			_:
+				axis_label_ok = shipyard._depth_label.text.contains("(Z)")
+				plane_value_ok = absf(position.z - 0.5) < 0.001
+		if editor.work_plane != plane_name or not bool(preview.get("visible", false)) or not axis_label_ok or not plane_value_ok:
+			plane_ok = false
+			plane_details.append("%s pos=%s label=%s" % [plane_name, str(position), shipyard._depth_label.text])
+	editor.cancel_placement()
+	var front_index := _option_index_by_metadata(shipyard._work_plane_option, ShipyardEditor.WORK_PLANE_FRONT)
+	shipyard._depth_spin.value = 0.0
+	if front_index >= 0:
+		shipyard._on_work_plane_selected(front_index)
+	editor.set_depth_offset(0.0)
+	_check(plane_ok, "Construction work planes switch the depth axis, label, and snapped preview plane: %s" % str(plane_details))
+	# Transactional edits: preview, selection, and camera never touch undo or dirty state.
+	editor.set_tool(ShipyardEditor.TOOL_SELECT)
+	editor.mark_saved()
+	shipyard._update_dirty_state()
+	var saved_fingerprint := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding)
+	var saved_revision := editor.get_document_revision()
+	var saved_undo_depth := editor._command_stack.undo_depth()
+	var screen_dirty_baseline := bool(shipyard._dirty)
+	var non_mutating_ok: bool = not editor.is_document_dirty() and bool(shipyard._dirty) == screen_dirty_baseline
+	editor.set_tool(ShipyardEditor.TOOL_NODE)
+	editor.preview_at_world_position(Vector3(1.0, 1.0, 0.0), {})
+	editor.preview_at_world_position(Vector3(2.0, 1.0, 0.0), {})
+	editor.cancel_placement()
+	editor.select_object("node", core_id)
+	editor.orbit_camera(18.0, -6.0)
+	editor.pan_camera(30.0, 8.0)
+	editor.zoom_camera(0.6)
+	editor.set_camera_preset("hero")
+	editor.fit_camera_to_design()
+	shipyard._update_dirty_state()
+	non_mutating_ok = (
+		non_mutating_ok
+		and editor.get_document_revision() == saved_revision
+		and editor._command_stack.undo_depth() == saved_undo_depth
+		and not editor.is_document_dirty() and bool(shipyard._dirty) == screen_dirty_baseline
+		and BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) == saved_fingerprint
+	)
+	_check(non_mutating_ok, "Preview movement, selection, camera moves, and saving markers do not create undo entries or dirty the document.")
+
+	var first_edge_id := str(editor._graph.edges[0].get("id", "")) if not editor._graph.edges.is_empty() else ""
+	var invalid_panel_def: PartDefinition = Catalog.get_part_definition("panel:steel")
+	var invalid_panel_result: PlacementResult = editor.commit_placement_context(invalid_panel_def, {
+		"action": "add_panel",
+		"edge_id": first_edge_id,
+		"face": "sideways",
+		"material_id": "steel",
+		"thickness": 0.1
+	})
+	shipyard._update_dirty_state()
+	_check(
+		not invalid_panel_result.ok
+		and invalid_panel_result.error_codes().has(PlacementRuleEngine.ERR_INVALID_FACE)
+		and not invalid_panel_result.message.is_empty()
+		and editor.get_document_revision() == saved_revision
+		and editor._command_stack.undo_depth() == saved_undo_depth
+		and not editor.is_document_dirty() and bool(shipyard._dirty) == screen_dirty_baseline
+		and BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) == saved_fingerprint,
+		"Blocked editor commits explain the rule, mutate nothing, and create no undo entry."
+	)
+
+	var module_def: PartDefinition = Catalog.get_part_definition("module:targeting_uplink")
+	var modules_before := editor.design.modules.size()
+	var visual_before_commit: Dictionary = editor.get_visual_result()
+	var visual_root_before: Node = visual_before_commit.get("root", null)
+	var commit_revision_before := editor.get_document_revision()
+	var commit_undo_before := editor._command_stack.undo_depth()
+	var module_result: PlacementResult = editor.commit_placement_context(module_def, {
+		"action": "add_module",
+		"node_id": core_id,
+		"component_id": "targeting_uplink",
+		"normal": "+z"
+	})
+	var visual_after_commit: Dictionary = editor.get_visual_result()
+	var visual_counts_after: Dictionary = visual_after_commit.get("counts", {})
+	shipyard._update_dirty_state()
+	_check(
+		module_result.ok and editor.design.modules.size() == modules_before + 1
+		and editor.get_document_revision() == commit_revision_before + 1
+		and editor._command_stack.undo_depth() == commit_undo_before + 1
+		and editor.is_document_dirty() and bool(shipyard._dirty),
+		"A valid placement commits one undoable command and marks the document dirty."
+	)
+	_check(
+		visual_after_commit.get("root", null) == visual_root_before
+		and int(visual_after_commit.get("reused", 0)) > 0
+		and int(visual_after_commit.get("rebuilt", 0)) >= 1
+		and int(visual_counts_after.get("girders", -1)) == editor.design.edges.size()
+		and int(visual_counts_after.get("panels", -1)) == editor.design.panels.size()
+		and int(visual_counts_after.get("modules", -1)) == editor.design.modules.size()
+		and int(visual_counts_after.get("joints", -1)) == editor.design.nodes.size(),
+		"Incremental commit updates only affected meshes while preserving the existing visual tree and exact part counts."
+	)
+
+	var runtime_compiled: Dictionary = shipyard._compiled
+	var runtime_stats: Dictionary = runtime_compiled.get("stats", {})
+	var direct_stats: Dictionary = ShipCalculator.calculate_design(
+		Catalog.get_hull(editor.design.hull_class),
+		editor.design,
+		Catalog.components,
+		Catalog.get_combat_config(),
+		Catalog.shipbuilding
+	)
+	var runtime_geometry: Dictionary = runtime_compiled.get("geometry", {})
+	var expected_runtime_geometry: Dictionary = StructuralGeometry.build_metrics(
+		editor.design, Catalog.shipbuilding, Catalog.get_combat_config()
+	)
+	var runtime_document: Dictionary = runtime_compiled.get("document", {})
+	_check(
+		bool(runtime_compiled.get("ok", false))
+		and int(runtime_document.get("version", 0)) == BlueprintSerializer.CURRENT_VERSION
+		and absf(float(runtime_stats.get("mass", -1.0)) - float(direct_stats.get("mass", 0.0))) < 0.001
+		and absf(float(runtime_stats.get("thrust", -1.0)) - float(direct_stats.get("thrust", 0.0))) < 0.001
+		and int(runtime_stats.get("cost", -1)) == int(direct_stats.get("cost", 0))
+		and absf(float(runtime_stats.get("max_speed", -1.0)) - float(direct_stats.get("max_speed", 0.0))) < 0.001
+		and absf(float(shipyard._stats.get("mass", -1.0)) - float(direct_stats.get("mass", 0.0))) < 0.001
+		and str(runtime_geometry) == str(expected_runtime_geometry),
+		"Editor compilation, live stats, and structural geometry share the same calculator and geometry stage as combat."
+	)
+
+	var undo_ok: bool = editor.undo()
+	var visual_after_undo: Dictionary = editor.get_visual_result()
+	shipyard._update_dirty_state()
+	_check(
+		undo_ok and editor.design.modules.size() == modules_before
+		and int(visual_after_undo.get("counts", {}).get("modules", -1)) == modules_before
+		and BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) == saved_fingerprint
+		and not editor.is_document_dirty() and bool(shipyard._dirty) == screen_dirty_baseline
+		and editor.can_redo(),
+		"Undo restores the committed module, visual count, fingerprint, and clean saved state."
+	)
+	var redo_ok: bool = editor.redo()
+	shipyard._update_dirty_state()
+	_check(
+		redo_ok and editor.design.modules.size() == modules_before + 1
+		and editor.is_document_dirty() and bool(shipyard._dirty) and not editor.can_redo(),
+		"Redo reapplies the one module command and returns the document to a dirty state."
+	)
+	editor.undo()
+	shipyard._update_dirty_state()
+
+	var nodes_before_girder := editor.design.nodes.size()
+	var edges_before_girder := editor.design.edges.size()
+	var girder_undo_before := editor._command_stack.undo_depth()
+	var girder_revision_before := editor.get_document_revision()
+	var girder_def: PartDefinition = Catalog.get_part_definition("girder:truss_strut")
+	var girder_result: PlacementResult = editor.commit_placement_context(girder_def, {
+		"action": "add_edge",
+		"anchor_id": core_id,
+		"position": Vector3(0.0, 0.0, 0.5),
+		"material_id": "steel",
+		"girder_type": "truss_strut"
+	})
+	var girder_visual: Dictionary = editor.get_visual_result()
+	shipyard._update_dirty_state()
+	_check(
+		girder_result.ok and girder_result.changed_ids.size() == 2
+		and editor.design.nodes.size() == nodes_before_girder + 1
+		and editor.design.edges.size() == edges_before_girder + 1
+		and editor._command_stack.undo_depth() == girder_undo_before + 1
+		and editor.get_document_revision() == girder_revision_before + 1
+		and int(girder_visual.get("reused", 0)) > 0
+		and int(girder_visual.get("counts", {}).get("girders", -1)) == editor.design.edges.size()
+		and bool(shipyard._dirty),
+		"A girder plus its new endpoint is committed as one transactional undo entry and one incremental visual refresh."
+	)
+	editor.undo()
+	shipyard._update_dirty_state()
+	_check(
+		editor.design.nodes.size() == nodes_before_girder and editor.design.edges.size() == edges_before_girder
+		and BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) == saved_fingerprint
+		and not editor.is_document_dirty() and bool(shipyard._dirty) == screen_dirty_baseline,
+		"Undoing a grouped girder placement removes the endpoint and edge together."
+	)
+
+	# Incremental refresh: selection changes rebuild only affected holders; silhouette toggles in place.
+	var base_visual: Dictionary = editor.get_visual_result()
+	var total_holders := 0
+	for count_key in ["girders", "panels", "modules", "joints"]:
+		total_holders += int(base_visual.get("counts", {}).get(count_key, 0))
+	editor.select_object("node", core_id)
+	var selected_visual: Dictionary = editor.get_visual_result()
+	_check(
+		selected_visual.get("root", null) == visual_root_before
+		and int(selected_visual.get("rebuilt", -1)) == 1
+		and int(selected_visual.get("reused", -1)) == total_holders - 1,
+		"Selection highlight refresh rebuilds only the selected part and reuses every other holder."
+	)
+	editor.select_object("", "")
+	var cleared_visual: Dictionary = editor.get_visual_result()
+	editor.set_silhouette_enabled(true)
+	var silhouette_on_visual: Dictionary = editor.get_visual_result()
+	var silhouette_on_node = editor._visual_root.get_node_or_null("ShipGraphVisuals/ShipVisuals/HullSilhouette")
+	editor.set_silhouette_enabled(false)
+	var silhouette_off_visual: Dictionary = editor.get_visual_result()
+	_check(
+		int(cleared_visual.get("rebuilt", -1)) == 1
+		and int(silhouette_on_visual.get("rebuilt", -1)) == 1
+		and int(silhouette_on_visual.get("reused", -1)) == total_holders
+		and int(silhouette_on_visual.get("counts", {}).get("silhouette", 0)) == 1
+		and silhouette_on_node != null
+		and int(silhouette_off_visual.get("rebuilt", -1)) == 0
+		and int(silhouette_off_visual.get("reused", -1)) == total_holders
+		and int(silhouette_off_visual.get("counts", {}).get("silhouette", -1)) == 0
+		and editor._visual_root.get_node_or_null("ShipGraphVisuals/ShipVisuals/HullSilhouette") == null,
+		"Silhouette toggles add and remove only the guide mesh without rebuilding the authored ship."
+	)
+	# Load-error state is visible and read-only while preserving the current blueprint.
+	editor.set_tool(ShipyardEditor.TOOL_SELECT)
+	editor.clear_selection()
+	editor.mark_saved()
+	shipyard._update_dirty_state()
+	var design_reference: ShipDesign = editor.design
+	var error_fingerprint := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding)
+	var error_revision := editor.get_document_revision()
+	shipyard._show_load_error("Malformed blueprint data.")
+	var blocked_attempt: Dictionary = editor.add_node_at_grid(Vector3(1.0, 1.0, 0.0))
+	shipyard._on_tray_part_pressed("girder", "i_beam")
+	_check(
+		bool(shipyard._load_error_active) and shipyard._load_error_banner.visible
+		and shipyard._load_error_label.text.contains("current blueprint was not modified")
+		and editor.read_only and editor.active_tool == ShipyardEditor.TOOL_SELECT
+		and editor.design == design_reference and blocked_attempt.is_empty()
+		and editor.get_document_revision() == error_revision
+		and BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) == error_fingerprint,
+		"A malformed load shows a visible read-only error state and leaves the current design untouched."
+	)
+	shipyard._clear_load_error()
+	editor.set_read_only(false)
+	shipyard._apply_read_only_ui(false)
+	shipyard._update_dirty_state()
+	_check(
+		not bool(shipyard._load_error_active) and not shipyard._load_error_banner.visible
+		and not editor.read_only
+		and not editor.is_document_dirty() and bool(shipyard._dirty) == screen_dirty_baseline
+		and BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) == error_fingerprint,
+		"Clearing a load error restores editing without mutating or dirtying the preserved blueprint."
+	)
+
+	var leviathan_hull: Dictionary = Catalog.get_hull("leviathan_destroyer")
+	var leviathan_blueprint: Dictionary = BlueprintSerializer.create_default_blueprint(
+		"leviathan_destroyer", leviathan_hull, Catalog.components, Catalog.shipbuilding
+	)
+	var compile_start := Time.get_ticks_msec()
+	var leviathan_compiled: Dictionary = BlueprintCompiler.compile(leviathan_blueprint, {
+		"config": Catalog.shipbuilding,
+		"components": Catalog.components,
+		"combat_config": Catalog.get_combat_config(),
+		"hulls": Catalog.hulls
+	})
+	var compile_elapsed := Time.get_ticks_msec() - compile_start
+	_check(
+		bool(leviathan_compiled.get("ok", false))
+		and (leviathan_compiled.get("design", null) as ShipDesign).edges.size() == (leviathan_blueprint.get("edges", []) as Array).size()
+		and compile_elapsed < 2000,
+		"Largest hull compiles through the shared compiler within a practical interactive budget (%d ms)." % compile_elapsed
+	)
+
+func _option_index_by_metadata(option: OptionButton, value: String) -> int:
+	if option == null:
+		return -1
+	for index in range(option.item_count):
+		if str(option.get_item_metadata(index)) == value:
+			return index
+	return -1
 
 func _fixture_snapshot(editor: ShipyardEditor) -> Dictionary:
 	var snapshot: Dictionary = {}

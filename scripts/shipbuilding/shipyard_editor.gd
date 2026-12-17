@@ -4,12 +4,17 @@ extends Control
 const ShipVisualBuilderScript = preload("res://scripts/shipbuilding/ship_visual_builder.gd")
 const DryDockBuilderScript = preload("res://scripts/shipbuilding/dry_dock_builder.gd")
 const ShipyardCameraScript = preload("res://scripts/shipbuilding/shipyard_camera.gd")
+const PlacementRuleEngineScript = preload("res://scripts/shipbuilding/placement_rule_engine.gd")
+const PartCatalogScript = preload("res://scripts/shipbuilding/part_catalog.gd")
+const BlueprintCommandStackScript = preload("res://scripts/shipbuilding/blueprint_command_stack.gd")
 const DryDockScene = preload("res://scenes/drydock/dry_dock.tscn")
 const OrbitalEnvironmentScene = preload("res://scenes/drydock/orbital_environment.tscn")
 
 signal graph_changed
 signal selection_changed(selection_type: String, selection_id: String)
 signal hover_changed(text: String)
+signal placement_feedback(message: String, valid: bool)
+signal document_revision_changed(revision: int)
 
 const TOOL_SELECT := "select"
 const TOOL_NODE := "node"
@@ -17,6 +22,14 @@ const TOOL_EDGE := "edge"
 const TOOL_PANEL := "panel"
 const TOOL_MODULE := "module"
 const TOOL_DELETE := "delete"
+const WORK_PLANE_FRONT := "front"
+const WORK_PLANE_FLOOR := "floor"
+const WORK_PLANE_SIDE := "side"
+const WORK_PLANE_LABELS := {
+	WORK_PLANE_FRONT: "Front (XY)",
+	WORK_PLANE_FLOOR: "Floor (XZ)",
+	WORK_PLANE_SIDE: "Side (YZ)"
+}
 const TOOL_LABELS := {
 	TOOL_SELECT: "Select",
 	TOOL_NODE: "Place Node",
@@ -32,6 +45,7 @@ var config: Dictionary = {}
 var grid_unit: float = 0.5
 var depth_offset: float = 0.0
 var active_tool: String = TOOL_SELECT
+var work_plane: String = WORK_PLANE_FRONT
 var selected_material: String = "steel"
 var selected_girder_type: String = "i_beam"
 var selected_panel_face: String = "+z"
@@ -50,8 +64,14 @@ var hover_type: String = ""
 var hover_id: String = ""
 
 var _graph: SkeletonGraph
-var _undo_stack: Array[Dictionary] = []
-var _redo_stack: Array[Dictionary] = []
+var _command_stack: BlueprintCommandStack = BlueprintCommandStackScript.new()
+var _pending_before_snapshot: Dictionary = {}
+var _pending_command_label: String = ""
+var _last_placement_result: Dictionary = {}
+var _placement_candidate: PlacementCandidate = null
+var _part_preview_root: Node3D
+var _port_indicator_root: Node3D
+var _port_targets: Array[Dictionary] = []
 var _edge_start_node: String = ""
 var _viewport_container: SubViewportContainer
 var _viewport: SubViewport
@@ -88,6 +108,7 @@ var _placement_dot_material: StandardMaterial3D
 var _placement_preview_state: Dictionary = {}
 var _placement_config: Dictionary = {}
 var _placement_ghost_alpha: float = 0.48
+var _last_preview_feedback: String = ""
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_PASS
@@ -168,6 +189,12 @@ func _build_placement_preview() -> void:
 	_placement_preview_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_placement_preview_mesh.visible = false
 	_placement_preview_root.add_child(_placement_preview_mesh)
+	_part_preview_root = Node3D.new()
+	_part_preview_root.name = "ActualPartPreviewRoot"
+	_placement_preview_root.add_child(_part_preview_root)
+	_port_indicator_root = Node3D.new()
+	_port_indicator_root.name = "MountingPorts"
+	_world_root.add_child(_port_indicator_root)
 	var dot_count := DryDockBuilderScript.config_int(
 		_placement_config, "snap_dot_count", "dry_dock.placement"
 	)
@@ -200,13 +227,19 @@ func set_design(p_design: ShipDesign) -> void:
 	selected_panel_face = str(config.get("panel", {}).get("default_face", selected_panel_face))
 	_graph = SkeletonGraph.new(config)
 	_graph.load_design(design)
-	_undo_stack.clear()
-	_redo_stack.clear()
+	_command_stack.reset(_document_fingerprint())
+	_pending_before_snapshot = {}
+	_pending_command_label = ""
 	_edge_start_node = ""
+	_last_placement_result = {}
+	_placement_candidate = null
+	_last_preview_feedback = ""
 	selection_type = ""
 	selection_id = ""
 	_rebuild_visuals()
+	_rebuild_port_indicators()
 	_fit_camera_to_design()
+	document_revision_changed.emit(_command_stack.revision)
 
 func set_read_only(value: bool) -> void:
 	read_only = value
@@ -214,11 +247,14 @@ func set_read_only(value: bool) -> void:
 		active_tool = TOOL_SELECT
 		_edge_start_node = ""
 		_clear_placement_preview()
+		_placement_candidate = null
+		_rebuild_port_indicators()
 	_update_status_banner()
 
 func set_stats(p_stats: Dictionary) -> void:
 	stats = p_stats
-	_rebuild_visuals()
+	if debug_enabled:
+		_rebuild_visuals()
 
 func set_tool(tool: String) -> void:
 	if read_only and tool != TOOL_SELECT:
@@ -230,14 +266,50 @@ func set_tool(tool: String) -> void:
 	if TOOL_LABELS.has(tool):
 		active_tool = tool
 		_edge_start_node = ""
+		_placement_candidate = null
+		_last_placement_result = {}
 		_clear_placement_preview()
 		_update_status_banner()
+		_rebuild_port_indicators()
+		placement_feedback.emit(_contextual_instruction(), true)
+		show_selected_part_preview()
+
+func cancel_placement() -> bool:
+	if active_tool == TOOL_SELECT and _edge_start_node.is_empty():
+		return false
+	_edge_start_node = ""
+	_placement_candidate = null
+	_last_placement_result = {}
+	active_tool = TOOL_SELECT
+	_clear_placement_preview()
+	_update_status_banner()
+	_rebuild_port_indicators()
+	placement_feedback.emit("Placement cancelled. Selection mode restored.", true)
+	return true
+
+func is_placement_active() -> bool:
+	return _is_placement_tool(active_tool)
 
 func set_depth_offset(value: float) -> void:
 	var precision := int(config.get("serialization_precision", 4))
-	depth_offset = SkeletonGraph.snap_position(Vector3(0.0, 0.0, value), grid_unit, precision).z
+	depth_offset = SkeletonGraph.fixed_float(roundf(value / maxf(grid_unit, 0.0001)) * grid_unit, precision)
 	_reset_placement_preview_state()
 	_rebuild_visuals()
+
+func set_work_plane(plane_name: String) -> void:
+	var normalized := plane_name.to_lower()
+	if not WORK_PLANE_LABELS.has(normalized) or normalized == work_plane:
+		return
+	work_plane = normalized
+	_edge_start_node = ""
+	_placement_candidate = null
+	_reset_placement_preview_state()
+	_rebuild_visuals()
+	placement_feedback.emit(_contextual_instruction(), true)
+	show_selected_part_preview()
+
+func get_work_plane() -> String:
+	return work_plane
 
 func toggle_debug_overlay() -> void:
 	debug_enabled = not debug_enabled
@@ -251,8 +323,21 @@ func set_debug_enabled(value: bool) -> void:
 func select_object(object_type: String, object_id: String) -> void:
 	selection_type = object_type if not object_id.is_empty() else ""
 	selection_id = object_id if not object_id.is_empty() else ""
-	_rebuild_visuals()
+	if not _refresh_ship_visuals():
+		_rebuild_visuals()
 	selection_changed.emit(selection_type, selection_id)
+
+func show_selected_part_preview(screen_position: Vector2 = Vector2(-1.0, -1.0)) -> Dictionary:
+	if design == null or read_only or not _is_placement_tool(active_tool):
+		_clear_placement_preview()
+		return get_placement_preview_state()
+	if screen_position.x >= 0.0:
+		return update_placement_preview_at_screen(screen_position, {})
+	if _last_mouse != Vector2.ZERO and _viewport_container != null and _viewport_container.size.x > 1.0:
+		return update_placement_preview_at_screen(_last_mouse, {})
+	if _viewport_container != null and _viewport_container.size.x > 1.0:
+		return update_placement_preview_at_screen(_viewport_container.size * 0.5, {})
+	return preview_at_world_position(_grid_point(0.0, 0.0), {})
 
 func clear_selection() -> void:
 	select_object("", "")
@@ -260,57 +345,139 @@ func clear_selection() -> void:
 func add_node_at_grid(position: Vector3) -> Dictionary:
 	if design == null or read_only:
 		return {}
-	_push_undo()
-	var node := _graph.add_node(position)
-	if node.is_empty():
-		_undo_stack.pop_back()
+	var part := PartCatalogScript.make_node_definition(config)
+	var result := commit_placement_context(part, {
+		"action": "add_node",
+		"position": position,
+		"orientation": _orientation_for_work_plane()
+	})
+	if not result.ok:
 		return {}
-	_after_mutation()
-	select_object("node", str(node.get("id", "")))
-	return node
+	return _graph.get_node(str(result.operation.get("node_id", result.changed_ids.back() if not result.changed_ids.is_empty() else "")))
 
 func add_edge_between(node_a: String, node_b: String, material_id: String = "", girder_type: String = "") -> Dictionary:
 	if design == null or read_only:
 		return {}
-	_push_undo()
 	var material := material_id if not material_id.is_empty() else selected_material
 	var girder := girder_type if not girder_type.is_empty() else selected_girder_type
-	var edge := _graph.add_edge(node_a, node_b, material, girder)
-	if edge.is_empty():
-		_undo_stack.pop_back()
+	var part := PartCatalogScript.get_part("girder:%s" % girder, config, Catalog.components)
+	var result := commit_placement_context(part, {
+		"action": "add_edge",
+		"anchor_id": node_a,
+		"end_node_id": node_b,
+		"material_id": material,
+		"girder_type": girder
+	})
+	if not result.ok:
 		return {}
-	_after_mutation()
-	select_object("edge", str(edge.get("id", "")))
-	return edge
+	return _graph.get_edge(str(result.operation.get("edge_id", "")))
 
 func plate_edge(edge_id: String, face: String = "", material_id: String = "", thickness: float = -1.0) -> Dictionary:
 	if design == null or read_only:
 		return {}
-	_push_undo()
 	var resolved_face := face if not face.is_empty() else selected_panel_face
 	var resolved_material := material_id if not material_id.is_empty() else selected_panel_material
 	var resolved_thickness := thickness if thickness >= 0.0 else selected_panel_thickness
-	var panel := _graph.add_panel(edge_id, resolved_face, resolved_material, resolved_thickness)
-	if panel.is_empty():
-		_undo_stack.pop_back()
+	var part := PartCatalogScript.get_part("panel:%s" % resolved_material, config, Catalog.components)
+	var result := commit_placement_context(part, {
+		"action": "add_panel",
+		"edge_id": edge_id,
+		"face": resolved_face,
+		"material_id": resolved_material,
+		"thickness": resolved_thickness
+	})
+	if not result.ok:
 		return {}
-	_after_mutation()
-	select_object("panel", str(panel.get("id", "")))
-	return panel
+	return _panel_from_graph(str(result.operation.get("panel_id", "")))
 
 func mount_module(node_id: String, component_id: String = "", normal_face: String = "") -> Dictionary:
 	if design == null or read_only:
 		return {}
-	_push_undo()
 	var component := component_id if not component_id.is_empty() else selected_module_type
 	var face := normal_face if not normal_face.is_empty() else selected_mount_normal
-	var module := _graph.add_module(node_id, component, SkeletonGraph.face_normal(face))
-	if module.is_empty():
-		_undo_stack.pop_back()
+	var part := PartCatalogScript.get_part("module:%s" % component, config, Catalog.components)
+	var result := commit_placement_context(part, {
+		"action": "add_module",
+		"node_id": node_id,
+		"component_id": component,
+		"normal": face
+	})
+	if not result.ok:
 		return {}
-	_after_mutation()
-	select_object("module", str(module.get("id", "")))
-	return module
+	return _module_from_graph(str(result.operation.get("module_id", "")))
+
+func commit_placement_context(part: PartDefinition, context: Dictionary) -> PlacementResult:
+	if design == null or read_only or part == null:
+		var blocked := PlacementResult.new()
+		blocked.add_reason("READ_ONLY", "The blueprint cannot be edited in its current state.")
+		blocked.message = "The blueprint cannot be edited in its current state."
+		return blocked
+	var candidate := PlacementRuleEngineScript.evaluate(_graph, part, context, config, Catalog.components)
+	return commit_placement_candidate(candidate)
+
+func commit_placement_candidate(candidate: PlacementCandidate) -> PlacementResult:
+	if candidate == null or design == null or read_only:
+		var blocked := PlacementResult.new()
+		blocked.add_reason("TARGET_REQUIRED", "Select a part and a valid construction target.")
+		blocked.message = "Select a part and a valid construction target."
+		_present_placement_result(blocked)
+		return blocked
+	var before := _snapshot()
+	var result := PlacementRuleEngineScript.commit(_graph, candidate, config, Catalog.components)
+	_last_placement_result = result.to_dict()
+	if not result.ok:
+		_present_placement_result(result)
+		return result
+	_placement_candidate = null
+	_edge_start_node = ""
+	selection_type = ""
+	selection_id = ""
+	if not result.changed_ids.is_empty():
+		var changed_id := str(result.changed_ids[result.changed_ids.size() - 1])
+		match str(result.operation.get("type", "")):
+			"add_node":
+				selection_type = "node"
+				selection_id = changed_id
+			"add_edge":
+				selection_type = "edge"
+				selection_id = changed_id
+			"add_panel":
+				selection_type = "panel"
+				selection_id = changed_id
+			"add_module":
+				selection_type = "module"
+				selection_id = changed_id
+	_graph.sort_graph()
+	_graph.apply_to_design(design)
+	_command_stack.record(before, _snapshot(), _command_label_for_candidate(candidate))
+	_after_mutation(true)
+	selection_changed.emit(selection_type, selection_id)
+	document_revision_changed.emit(_command_stack.revision)
+	_present_placement_result(result)
+	return result
+
+func evaluate_placement_at_screen(screen_position: Vector2, hit: Dictionary = {}) -> PlacementCandidate:
+	if design == null or read_only or not _is_placement_tool(active_tool):
+		return null
+	var resolved_hit := hit if not hit.is_empty() else hit_test(screen_position)
+	return _evaluate_placement_from(snap_screen_position(screen_position), resolved_hit)
+
+func preview_placement_context(part: PartDefinition, context: Dictionary) -> PlacementCandidate:
+	if design == null or part == null or read_only:
+		return null
+	return PlacementRuleEngineScript.evaluate(_graph, part, context, config, Catalog.components)
+
+func _panel_from_graph(panel_id: String) -> Dictionary:
+	for raw_panel in _graph.panels:
+		if str((raw_panel as Dictionary).get("id", "")) == panel_id:
+			return raw_panel
+	return {}
+
+func _module_from_graph(module_id: String) -> Dictionary:
+	for raw_module in _graph.modules:
+		if str((raw_module as Dictionary).get("id", "")) == module_id:
+			return raw_module
+	return {}
 
 func update_selected_edge(material_id: String, girder_type: String) -> bool:
 	if read_only:
@@ -322,7 +489,7 @@ func update_selected_edge(material_id: String, girder_type: String) -> bool:
 	var edge := _graph.get_edge(selection_id)
 	if edge.is_empty():
 		return false
-	_push_undo()
+	_push_undo("Change girder")
 	var effective := MaterialLibrary.effective_girder(girder_type, material_id, config)
 	edge["material"] = material_id
 	edge["girder_type"] = girder_type
@@ -342,8 +509,29 @@ func update_selected_panel(face: String, material_id: String, thickness: float) 
 			break
 	if panel_index < 0:
 		return false
-	_push_undo()
-	_graph.panels[panel_index]["face"] = SkeletonGraph.canonical_face_name(face)
+	var canonical_face := SkeletonGraph.canonical_face_name(face)
+	var normal := SkeletonGraph.face_normal(canonical_face)
+	if normal.length_squared() <= 0.000001 or MaterialLibrary.get_material(material_id, config).is_empty():
+		_emit_placement_feedback("Choose a valid panel material and face normal.", false)
+		return false
+	var edge := _graph.get_edge(str(_graph.panels[panel_index].get("edge", "")))
+	var first := _graph.get_node(str(edge.get("a", "")))
+	var second := _graph.get_node(str(edge.get("b", "")))
+	if first.is_empty() or second.is_empty():
+		return false
+	var edge_dir := (SkeletonGraph.array_to_vector(second.get("pos", [])) - SkeletonGraph.array_to_vector(first.get("pos", []))).normalized()
+	if absf(normal.dot(edge_dir)) > 0.92:
+		_emit_placement_feedback("Panel normal %s is parallel to the selected girder. Choose a perpendicular face." % canonical_face, false)
+		return false
+	for index in range(_graph.panels.size()):
+		if index == panel_index:
+			continue
+		if str(_graph.panels[index].get("edge", "")) == str(_graph.panels[panel_index].get("edge", "")) \
+				and SkeletonGraph.canonical_face_name(str(_graph.panels[index].get("face", ""))) == canonical_face:
+			_emit_placement_feedback("A panel already covers this edge on face %s." % canonical_face, false)
+			return false
+	_push_undo("Change panel")
+	_graph.panels[panel_index]["face"] = canonical_face
 	_graph.panels[panel_index]["material"] = material_id
 	var panel_config: Dictionary = config.get("panel", {})
 	_graph.panels[panel_index]["thickness"] = clampf(thickness, float(panel_config.get("min_thickness", thickness)), float(panel_config.get("max_thickness", thickness)))
@@ -358,6 +546,9 @@ func update_selected_module(component_id: String, normal_face: String) -> bool:
 	var normal := SkeletonGraph.face_normal(normal_face)
 	if normal.length_squared() <= 0.000001:
 		return false
+	if Catalog.get_component(component_id).is_empty():
+		_emit_placement_feedback("Component '%s' is not in the catalog." % component_id, false)
+		return false
 	var module_index := -1
 	for index in range(_graph.modules.size()):
 		if str(_graph.modules[index].get("id", "")) == selection_id:
@@ -365,7 +556,7 @@ func update_selected_module(component_id: String, normal_face: String) -> bool:
 			break
 	if module_index < 0:
 		return false
-	_push_undo()
+	_push_undo("Change module")
 	_graph.modules[module_index]["type"] = component_id
 	_graph.modules[module_index]["normal"] = SkeletonGraph.vector_to_array(normal)
 	_after_mutation()
@@ -376,7 +567,7 @@ func delete_selection() -> bool:
 		return false
 	if selection_type.is_empty() or selection_id.is_empty():
 		return false
-	_push_undo()
+	_push_undo("Delete %s" % selection_type)
 	var removed := false
 	match selection_type:
 		"node":
@@ -388,7 +579,8 @@ func delete_selection() -> bool:
 		"module":
 			removed = _graph.delete_module(selection_id)
 	if not removed:
-		_undo_stack.pop_back()
+		_cancel_pending_command()
+		_emit_placement_feedback("The selected item could not be deleted.", false)
 		return false
 	selection_type = ""
 	selection_id = ""
@@ -396,38 +588,213 @@ func delete_selection() -> bool:
 	selection_changed.emit("", "")
 	return true
 
+func duplicate_selection() -> Dictionary:
+	if design == null or read_only or selection_type.is_empty() or selection_id.is_empty():
+		var blocked := PlacementResult.new()
+		blocked.add_reason("TARGET_REQUIRED", "Select a joint, girder, panel, or module to duplicate.")
+		blocked.message = "Select a joint, girder, panel, or module to duplicate."
+		_present_placement_result(blocked)
+		return {"ok": false, "message": blocked.message}
+	match selection_type:
+		"node":
+			var source_node := _graph.get_node(selection_id)
+			if source_node.is_empty():
+				return {"ok": false, "message": "Selected joint no longer exists."}
+			var position := _next_free_offset(SkeletonGraph.array_to_vector(source_node.get("pos", [])), [])
+			var part := PartCatalogScript.make_node_definition(config)
+			var result := commit_placement_context(part, {
+				"action": "add_node",
+				"position": position,
+				"orientation": source_node.get("orientation", [])
+			})
+			return result.to_dict()
+		"edge":
+			return _duplicate_edge_group(_graph.get_edge(selection_id))
+		"panel":
+			var panel := _panel_from_graph(selection_id)
+			if panel.is_empty():
+				return {"ok": false, "message": "Selected panel no longer exists."}
+			var face := _next_panel_face(str(panel.get("face", "+z")))
+			var part := PartCatalogScript.get_part("panel:%s" % str(panel.get("material", "steel")), config, Catalog.components)
+			var result := commit_placement_context(part, {
+				"action": "add_panel",
+				"edge_id": str(panel.get("edge", "")),
+				"face": face,
+				"material_id": str(panel.get("material", "steel")),
+				"thickness": float(panel.get("thickness", selected_panel_thickness))
+			})
+			return result.to_dict()
+		"module":
+			var module := _module_from_graph(selection_id)
+			if module.is_empty():
+				return {"ok": false, "message": "Selected module no longer exists."}
+			var part := PartCatalogScript.get_part("module:%s" % str(module.get("type", "")), config, Catalog.components)
+			var normal := ModuleMountSystem.parse_normal(module.get("normal", "+x"))
+			var result := commit_placement_context(part, {
+				"action": "add_module",
+				"node_id": str(module.get("node", "")),
+				"component_id": str(module.get("type", "")),
+				"normal": SkeletonGraph.normal_to_face(normal)
+			})
+			return result.to_dict()
+	return {"ok": false, "message": "This selection cannot be duplicated."}
+
+func _duplicate_edge_group(edge: Dictionary) -> Dictionary:
+	if edge.is_empty():
+		return {"ok": false, "message": "Selected girder no longer exists."}
+	var first := _graph.get_node(str(edge.get("a", "")))
+	var second := _graph.get_node(str(edge.get("b", "")))
+	if first.is_empty() or second.is_empty():
+		return {"ok": false, "message": "Selected girder references missing joints."}
+	var a := SkeletonGraph.array_to_vector(first.get("pos", []))
+	var b := SkeletonGraph.array_to_vector(second.get("pos", []))
+	var offset := _duplicate_offset_for_edge(a, b)
+	var before := _snapshot()
+	var new_a := _graph.add_node(a + offset)
+	var new_b := _graph.add_node(b + offset)
+	if new_a.is_empty() or new_b.is_empty():
+		_graph.load_design(design)
+		return {"ok": false, "message": "The duplicated girder could not find free endpoints."}
+	var new_edge := _graph.add_edge(str(new_a.get("id", "")), str(new_b.get("id", "")), str(edge.get("material", "steel")), str(edge.get("girder_type", "i_beam")))
+	if new_edge.is_empty():
+		_apply_snapshot(before)
+		return {"ok": false, "message": "The duplicated girder could not be created."}
+	var trial := design.duplicate_design()
+	_graph.apply_to_design(trial)
+	var compiled := BlueprintCompiler.compile(trial, {"config": config, "components": Catalog.components, "combat_config": Catalog.get_combat_config()})
+	if not bool(compiled.get("ok", false)):
+		_apply_snapshot(before)
+		var message := str(compiled.get("errors", ["Duplicate girder violates structural rules."])[0])
+		_emit_placement_feedback(message, false)
+		return {"ok": false, "message": message}
+	_graph.sort_graph()
+	_graph.apply_to_design(design)
+	_command_stack.record(before, _snapshot(), "Duplicate girder")
+	selection_type = "edge"
+	selection_id = str(new_edge.get("id", ""))
+	_after_mutation(true)
+	selection_changed.emit(selection_type, selection_id)
+	document_revision_changed.emit(_command_stack.revision)
+	_emit_placement_feedback("Girder duplicated.", true)
+	return {"ok": true, "message": "Girder duplicated.", "edge_id": selection_id}
+
+func _duplicate_offset_for_edge(a: Vector3, b: Vector3) -> Vector3:
+	var edge_dir := (b - a).normalized()
+	var directions: Array[Vector3] = [Vector3(0.0, grid_unit, 0.0), Vector3(0.0, 0.0, grid_unit), Vector3(grid_unit, 0.0, 0.0)]
+	for direction in directions:
+		if absf(direction.normalized().dot(edge_dir)) < 0.85:
+			return direction
+	return Vector3(0.0, grid_unit, 0.0)
+
+func _next_free_offset(position: Vector3, extra_points: Array[Vector3]) -> Vector3:
+	var offsets: Array[Vector3] = [Vector3(grid_unit, 0.0, 0.0), Vector3(0.0, grid_unit, 0.0), Vector3(0.0, 0.0, grid_unit)]
+	for offset in offsets:
+		var probe := position + offset
+		var free := true
+		for raw_node in _graph.nodes:
+			if SkeletonGraph.array_to_vector((raw_node as Dictionary).get("pos", [])).distance_to(probe) <= 0.0001:
+				free = false
+				break
+		if free:
+			for point in extra_points:
+				if point.distance_to(probe) <= 0.0001:
+					free = false
+					break
+		if free:
+			return probe
+	return position + offsets[0]
+
+func _next_panel_face(current_face: String) -> String:
+	var order := ["+z", "-z", "+y", "-y", "+x", "-x"]
+	var index := order.find(SkeletonGraph.canonical_face_name(current_face))
+	return order[(index + 1) % order.size()] if index >= 0 else "+z"
+
 func undo() -> bool:
-	if read_only or _undo_stack.is_empty() or design == null:
+	if read_only or not _command_stack.can_undo() or design == null:
 		return false
-	_redo_stack.append(_snapshot())
-	var snapshot: Dictionary = _undo_stack.pop_back()
-	_apply_snapshot(snapshot)
+	_pending_before_snapshot = {}
+	var entry := _command_stack.undo()
+	if entry.is_empty():
+		return false
+	_apply_snapshot(entry.get("snapshot", {}))
+	document_revision_changed.emit(_command_stack.revision)
 	return true
 
 func redo() -> bool:
-	if read_only or _redo_stack.is_empty() or design == null:
+	if read_only or not _command_stack.can_redo() or design == null:
 		return false
-	_undo_stack.append(_snapshot())
-	var snapshot: Dictionary = _redo_stack.pop_back()
-	_apply_snapshot(snapshot)
+	_pending_before_snapshot = {}
+	var entry := _command_stack.redo()
+	if entry.is_empty():
+		return false
+	_apply_snapshot(entry.get("snapshot", {}))
+	document_revision_changed.emit(_command_stack.revision)
 	return true
 
 func can_undo() -> bool:
-	return not _undo_stack.is_empty()
+	return _command_stack.can_undo()
 
 func can_redo() -> bool:
-	return not _redo_stack.is_empty()
+	return _command_stack.can_redo()
+
+func get_document_revision() -> int:
+	return _command_stack.revision
+
+func mark_saved() -> void:
+	_command_stack.mark_saved(_document_fingerprint())
+
+func is_document_dirty() -> bool:
+	return _command_stack.is_dirty(_document_fingerprint())
 
 func snap_screen_position(screen_position: Vector2) -> Vector3:
-	var plane := Plane(Vector3(0.0, 0.0, 1.0), depth_offset)
+	var plane := _work_plane_object()
 	var origin := _camera.project_ray_origin(screen_position)
 	var direction := _camera.project_ray_normal(screen_position)
 	var intersection = plane.intersects_ray(origin, direction)
 	if intersection == null:
-		return Vector3.ZERO
+		intersection = plane.project(_camera.target)
 	var point: Vector3 = intersection
-	point.z = depth_offset
-	return SkeletonGraph.snap_position(point, grid_unit, int(config.get("serialization_precision", 4)))
+	point = _constrain_to_work_plane(point)
+	return _snap_to_grid(point)
+
+func _work_plane_object() -> Plane:
+	match work_plane:
+		WORK_PLANE_FLOOR:
+			return Plane(Vector3.UP, depth_offset)
+		WORK_PLANE_SIDE:
+			return Plane(Vector3.RIGHT, depth_offset)
+	return Plane(Vector3.BACK, depth_offset)
+
+func _constrain_to_work_plane(point: Vector3) -> Vector3:
+	var result := point
+	match work_plane:
+		WORK_PLANE_FLOOR:
+			result.y = depth_offset
+		WORK_PLANE_SIDE:
+			result.x = depth_offset
+		_:
+			result.z = depth_offset
+	return result
+
+func _snap_to_grid(point: Vector3) -> Vector3:
+	var snapped := SkeletonGraph.snap_position(point, grid_unit, int(config.get("serialization_precision", 4)))
+	return _constrain_to_work_plane(snapped)
+
+func _orientation_for_work_plane() -> String:
+	match work_plane:
+		WORK_PLANE_FLOOR:
+			return "floor"
+		WORK_PLANE_SIDE:
+			return "side"
+	return "front"
+
+func _grid_point(u: float, v: float) -> Vector3:
+	match work_plane:
+		WORK_PLANE_FLOOR:
+			return Vector3(u, depth_offset, v)
+		WORK_PLANE_SIDE:
+			return Vector3(depth_offset, v, u)
+	return Vector3(u, v, depth_offset)
 
 func orbit_camera(delta_x: float, delta_y: float) -> void:
 	if _camera != null:
@@ -562,13 +929,20 @@ func _snapshot() -> Dictionary:
 		"blueprint": BlueprintSerializer.to_dict(design, config)
 	}
 
-func _push_undo() -> void:
+func _push_undo(label: String = "Edit") -> void:
 	if design == null:
 		return
-	_undo_stack.append(_snapshot())
-	if _undo_stack.size() > 100:
-		_undo_stack.pop_front()
-	_redo_stack.clear()
+	_pending_before_snapshot = _snapshot()
+	_pending_command_label = label
+
+func _cancel_pending_command() -> void:
+	_pending_before_snapshot = {}
+	_pending_command_label = ""
+
+func _document_fingerprint() -> String:
+	if design == null:
+		return ""
+	return JSON.stringify(BlueprintSerializer.to_dict(design, config)).sha256_text()
 
 func _apply_snapshot(snapshot: Dictionary) -> void:
 	var restored := ShipDesign.from_storage_dict(snapshot, config)
@@ -584,6 +958,7 @@ func _apply_snapshot(snapshot: Dictionary) -> void:
 	design.modules = restored.modules.duplicate(true)
 	design.fatigue = restored.fatigue.duplicate(true)
 	_graph.load_design(design)
+	_pending_before_snapshot = {}
 	selection_type = ""
 	selection_id = ""
 	_after_mutation(true)
@@ -593,7 +968,19 @@ func _after_mutation(emit_signal: bool = true) -> void:
 	_reset_placement_preview_state()
 	_graph.sort_graph()
 	_graph.apply_to_design(design)
-	_rebuild_visuals()
+	if not _pending_before_snapshot.is_empty():
+		_command_stack.record(_pending_before_snapshot, _snapshot(), _pending_command_label)
+		_pending_before_snapshot = {}
+		_pending_command_label = ""
+		document_revision_changed.emit(_command_stack.revision)
+	if debug_enabled or not _refresh_ship_visuals():
+		_rebuild_visuals()
+	else:
+		_update_status_banner()
+		_update_ship_bounds_from_visuals()
+		_rebuild_dry_dock_if_needed()
+		_update_camera_bounds()
+	_rebuild_port_indicators()
 	if emit_signal:
 		graph_changed.emit()
 
@@ -695,39 +1082,49 @@ func _handle_left_click(screen_position: Vector2) -> void:
 				select_object(str(hit.get("type", "")), str(hit.get("id", "")))
 				delete_selection()
 		TOOL_NODE:
-			if not hit.is_empty() and str(hit.get("type", "")) == "node":
-				select_object("node", str(hit.get("id", "")))
-			else:
-				add_node_at_grid(snap_screen_position(screen_position))
+			var candidate := _evaluate_placement_from(snap_screen_position(screen_position), hit)
+			commit_placement_candidate(candidate)
 		TOOL_EDGE:
-			if hit.is_empty() or str(hit.get("type", "")) != "node":
-				_edge_start_node = ""
-				_update_status_banner()
-				return
-			var node_id := str(hit.get("id", ""))
 			if _edge_start_node.is_empty():
-				_edge_start_node = node_id
-				select_object("node", node_id)
-			elif _edge_start_node == node_id:
-				_edge_start_node = ""
-			else:
-				var first_node := _edge_start_node
-				_edge_start_node = ""
-				add_edge_between(first_node, node_id)
-			_update_status_banner()
+				if not hit.is_empty() and str(hit.get("type", "")) == "node":
+					_edge_start_node = str(hit.get("id", ""))
+					_emit_placement_feedback("Anchor %s locked. Choose an endpoint joint or a grid position." % _edge_start_node, true)
+					update_placement_preview_at_screen(screen_position, hit)
+				else:
+					var invalid_girder := _evaluate_placement_from(snap_screen_position(screen_position), hit)
+					_present_candidate(invalid_girder)
+				return
+			var candidate := _evaluate_placement_from(snap_screen_position(screen_position), hit)
+			commit_placement_candidate(candidate)
 		TOOL_PANEL:
-			if not hit.is_empty() and str(hit.get("type", "")) == "edge":
-				plate_edge(str(hit.get("id", "")))
+			var candidate := _evaluate_placement_from(snap_screen_position(screen_position), hit)
+			commit_placement_candidate(candidate)
 		TOOL_MODULE:
-			if not hit.is_empty() and str(hit.get("type", "")) == "node":
-				if not selected_module_type.is_empty():
-					mount_module(str(hit.get("id", "")))
+			var candidate := _evaluate_placement_from(snap_screen_position(screen_position), hit)
+			commit_placement_candidate(candidate)
 		_:
 			pass
 
 func hit_test(screen_position: Vector2) -> Dictionary:
 	if _graph == null or _camera == null:
 		return {}
+	if active_tool == TOOL_MODULE:
+		var best_port := {}
+		var best_port_distance := 16.0
+		for target in _port_targets:
+			var projected := _camera.unproject_position(target.get("position", Vector3.ZERO))
+			var distance := projected.distance_to(screen_position)
+			if distance <= best_port_distance:
+				best_port_distance = distance
+				best_port = target
+		if not best_port.is_empty():
+			return {
+				"type": "port",
+				"id": str(best_port.get("id", "")),
+				"node_id": str(best_port.get("node_id", "")),
+				"face": str(best_port.get("face", "")),
+				"position": best_port.get("position", Vector3.ZERO)
+			}
 	var best_node := ""
 	var best_node_distance := 12.0
 	for node in _graph.nodes:
@@ -737,7 +1134,11 @@ func hit_test(screen_position: Vector2) -> Dictionary:
 		if distance <= best_node_distance:
 			best_node_distance = distance
 			best_node = str(node.get("id", ""))
-	if not best_node.is_empty():
+	if active_tool == TOOL_MODULE:
+		if not best_node.is_empty():
+			return {"type": "node", "id": best_node}
+		return {}
+	if not best_node.is_empty() and active_tool == TOOL_EDGE:
 		return {"type": "node", "id": best_node}
 	var best_edge := ""
 	var best_edge_distance := 9.0
@@ -752,6 +1153,31 @@ func hit_test(screen_position: Vector2) -> Dictionary:
 		if distance <= best_edge_distance:
 			best_edge_distance = distance
 			best_edge = str(edge.get("id", ""))
+	if not best_edge.is_empty() and (active_tool == TOOL_PANEL or active_tool == TOOL_EDGE):
+		return {"type": "edge", "id": best_edge}
+	if active_tool == TOOL_PANEL:
+		return {}
+	if not best_edge.is_empty() and active_tool == TOOL_SELECT:
+		var edge := _graph.get_edge(best_edge)
+		var edge_a := _graph.get_node(str(edge.get("a", "")))
+		var edge_b := _graph.get_node(str(edge.get("b", "")))
+		if not edge_a.is_empty() and not edge_b.is_empty():
+			var midpoint := (SkeletonGraph.array_to_vector(edge_a.get("pos", [])) + SkeletonGraph.array_to_vector(edge_b.get("pos", []))) * 0.5
+			if _camera.unproject_position(midpoint).distance_to(screen_position) <= 9.0:
+				return {"type": "edge", "id": best_edge}
+	var best_panel := ""
+	var best_panel_distance := 12.0
+	for raw_panel in _graph.panels:
+		var panel: Dictionary = raw_panel
+		var center := _panel_center(panel)
+		var distance := _camera.unproject_position(center).distance_to(screen_position)
+		if distance <= best_panel_distance:
+			best_panel_distance = distance
+			best_panel = str(panel.get("id", ""))
+	if not best_panel.is_empty():
+		return {"type": "panel", "id": best_panel}
+	if not best_node.is_empty():
+		return {"type": "node", "id": best_node}
 	if not best_edge.is_empty():
 		return {"type": "edge", "id": best_edge}
 	var best_module := ""
@@ -779,6 +1205,8 @@ func _update_hover(screen_position: Vector2) -> void:
 		next_type = str(hit.get("type", ""))
 		next_id = str(hit.get("id", ""))
 	match next_type:
+		"port":
+			next_text = "MOUNT PORT %s | node %s | face %s" % [next_id, str(hit.get("node_id", "")), str(hit.get("face", ""))]
 		"edge":
 			next_text = get_hover_text_for_edge(next_id)
 		"node":
@@ -792,9 +1220,11 @@ func _update_hover(screen_position: Vector2) -> void:
 	if next_text != hover_text:
 		hover_text = next_text
 		hover_changed.emit(hover_text)
+	var hover_target_changed := next_type != hover_type or next_id != hover_id
 	if next_type != hover_type or next_id != hover_id:
 		hover_type = next_type
 		hover_id = next_id
+	if hover_target_changed and design != null and not _refresh_ship_visuals():
 		_rebuild_visuals()
 	if _is_placement_tool(active_tool) and not read_only:
 		update_placement_preview_at_screen(screen_position, hit)
@@ -834,7 +1264,16 @@ func _update_status_banner() -> void:
 		suffix = " | edge start: %s" % _edge_start_node
 	if read_only:
 		suffix = " | READ-ONLY PREVIEW"
-	_status_banner.text = "%s | depth Z %.2f | grid %.2f%s" % [str(TOOL_LABELS.get(active_tool, active_tool)), depth_offset, grid_unit, suffix]
+	var depth_axis := "Z"
+	match work_plane:
+		WORK_PLANE_FLOOR:
+			depth_axis = "Y"
+		WORK_PLANE_SIDE:
+			depth_axis = "X"
+	_status_banner.text = "%s | %s | depth %s %.2f | grid %.2f%s" % [
+		str(TOOL_LABELS.get(active_tool, active_tool)),
+		str(WORK_PLANE_LABELS.get(work_plane, work_plane)),
+		depth_axis, depth_offset, grid_unit, suffix]
 
 func _rebuild_visuals() -> void:
 	if _visual_root == null:
@@ -950,176 +1389,227 @@ func preview_at_world_position(world_point: Vector3, hit: Dictionary = {}) -> Di
 		return get_placement_preview_state()
 	return _update_placement_preview_from(world_point, hit)
 
-func _update_placement_preview_from(world_point: Vector3, hit: Dictionary) -> Dictionary:
-	var precision := int(config.get("serialization_precision", 4))
-	var snapped := SkeletonGraph.snap_position(
-		Vector3(world_point.x, world_point.y, depth_offset), grid_unit, precision
-	)
-	var position := snapped
-	var validity := "valid"
-	var target_type := ""
-	var target_id := ""
-	var mesh_mode := "cube"
-	var mesh_size := DryDockBuilderScript.config_vector3(
-		_placement_config, "ghost_node_size", "dry_dock.placement"
-	)
-	var segment_start := Vector3.ZERO
-	var segment_end := Vector3.ZERO
-	var has_segment := false
+func _evaluate_placement_from(world_point: Vector3, hit: Dictionary) -> PlacementCandidate:
+	if design == null or _graph == null or not _is_placement_tool(active_tool):
+		return null
+	var snapped := _snap_to_grid(_constrain_to_work_plane(world_point))
 	var hit_type := str(hit.get("type", ""))
 	var hit_id := str(hit.get("id", ""))
+	var part: PartDefinition = null
+	var context: Dictionary = {}
 	match active_tool:
 		TOOL_NODE:
-			var threshold := grid_unit * DryDockBuilderScript.config_float(
-				_placement_config, "invalid_node_distance_scale", "dry_dock.placement"
-			)
-			for raw_node in _graph.nodes:
-				var node_position := SkeletonGraph.array_to_vector((raw_node as Dictionary).get("pos", []))
-				if node_position.distance_to(position) <= threshold:
-					validity = "warning"
-					target_type = "node"
-					target_id = str((raw_node as Dictionary).get("id", ""))
-					break
+			part = PartCatalogScript.make_node_definition(config)
+			context = {
+				"action": "add_node",
+				"position": snapped,
+				"orientation": _orientation_for_work_plane()
+			}
 		TOOL_EDGE:
-			mesh_mode = "segment"
-			var edge_thickness := DryDockBuilderScript.config_float(
-				_placement_config, "ghost_edge_thickness", "dry_dock.placement"
-			)
-			mesh_size = Vector3.ONE * edge_thickness
-			var target_is_node := hit_type == "node" and not hit_id.is_empty()
-			if target_is_node:
-				var hit_node := _graph.get_node(hit_id)
-				if hit_node.is_empty():
-					target_is_node = false
-				else:
-					position = SkeletonGraph.array_to_vector(hit_node.get("pos", []))
-					target_type = "node"
-					target_id = hit_id
-			if _edge_start_node.is_empty():
-				validity = "warning"
-			else:
-				var start_node := _graph.get_node(_edge_start_node)
-				if start_node.is_empty():
-					_edge_start_node = ""
-					validity = "warning"
-				else:
-					segment_start = SkeletonGraph.array_to_vector(start_node.get("pos", []))
-					segment_end = position
-					if not target_is_node:
-						validity = "warning"
-					elif target_id == _edge_start_node:
-						validity = "invalid"
-					else:
-						var edge_length := segment_start.distance_to(segment_end)
-						var limits: Dictionary = config.get("limits", {})
-						if edge_length < float(limits.get("min_edge_length", 0.0)) \
-								or edge_length > float(limits.get("max_edge_length", INF)):
-							validity = "invalid"
-						elif _has_edge_between(_edge_start_node, target_id):
-							validity = "warning"
-						else:
-							validity = "valid"
-					if segment_start.distance_to(segment_end) > 0.001:
-						has_segment = true
-						mesh_size = Vector3(edge_thickness, edge_thickness, segment_start.distance_to(segment_end))
+			part = PartCatalogScript.get_part("girder:%s" % selected_girder_type, config, Catalog.components)
+			var end_node_id := hit_id if hit_type == "node" else ""
+			context = {
+				"action": "add_edge",
+				"anchor_id": _edge_start_node,
+				"end_node_id": end_node_id,
+				"position": snapped,
+				"material_id": selected_material,
+				"girder_type": selected_girder_type
+			}
 		TOOL_PANEL:
-			var edge_id := hit_id if hit_type == "edge" else ""
-			mesh_mode = "plate"
-			if edge_id.is_empty():
-				validity = "invalid"
-				mesh_mode = "cube"
-			else:
-				var edge := _graph.get_edge(edge_id)
-				var first := _graph.get_node(str(edge.get("a", "")))
-				var second := _graph.get_node(str(edge.get("b", "")))
-				if edge.is_empty() or first.is_empty() or second.is_empty():
-					validity = "invalid"
-					mesh_mode = "cube"
-				else:
-					segment_start = SkeletonGraph.array_to_vector(first.get("pos", []))
-					segment_end = SkeletonGraph.array_to_vector(second.get("pos", []))
-					position = (segment_start + segment_end) * 0.5
-					has_segment = true
-					var panel_width := DryDockBuilderScript.config_float(
-						_placement_config, "ghost_panel_width", "dry_dock.placement"
-					)
-					var panel_thickness := DryDockBuilderScript.config_float(
-						_placement_config, "ghost_panel_thickness", "dry_dock.placement"
-					)
-					mesh_size = Vector3(panel_width, panel_thickness, maxf(segment_start.distance_to(segment_end), 0.001))
-					validity = "valid"
-					for raw_panel in _graph.panels:
-						var panel: Dictionary = raw_panel
-						if str(panel.get("edge", "")) == edge_id \
-								and str(panel.get("face", "")) == selected_panel_face:
-							validity = "warning"
-							break
+			part = PartCatalogScript.get_part("panel:%s" % selected_panel_material, config, Catalog.components)
+			context = {
+				"action": "add_panel",
+				"edge_id": hit_id if hit_type == "edge" else "",
+				"face": selected_panel_face,
+				"material_id": selected_panel_material,
+				"thickness": selected_panel_thickness
+			}
 		TOOL_MODULE:
-			mesh_mode = "cube"
-			mesh_size = DryDockBuilderScript.config_vector3(
-				_placement_config, "ghost_module_size", "dry_dock.placement"
-			)
-			var component_ok := not selected_module_type.is_empty() \
-				and not Catalog.get_component(selected_module_type).is_empty()
-			if hit_type == "node" and not hit_id.is_empty():
-				var module_node := _graph.get_node(hit_id)
-				if not module_node.is_empty():
-					position = SkeletonGraph.array_to_vector(module_node.get("pos", []))
-					target_type = "node"
-					target_id = hit_id
-			validity = "valid" if component_ok and not target_id.is_empty() else "invalid"
+			part = PartCatalogScript.get_part("module:%s" % selected_module_type, config, Catalog.components)
+			var node_id := ""
+			var face := selected_mount_normal
+			var port_id := ""
+			if hit_type == "port":
+				port_id = hit_id
+				node_id = str(hit.get("node_id", ""))
+				face = str(hit.get("face", face))
+			elif hit_type == "node":
+				node_id = hit_id
+			context = {
+				"action": "add_module",
+				"node_id": node_id,
+				"component_id": selected_module_type,
+				"normal": face,
+				"port_id": port_id
+			}
 		_:
-			validity = "invalid"
+			return null
+	return PlacementRuleEngineScript.evaluate(_graph, part, context, config, Catalog.components)
+
+func _update_placement_preview_from(world_point: Vector3, hit: Dictionary) -> Dictionary:
+	if design == null or _graph == null or not _is_placement_tool(active_tool):
+		_clear_placement_preview()
+		return get_placement_preview_state()
+	var snapped := _snap_to_grid(_constrain_to_work_plane(world_point))
+	var candidate := _evaluate_placement_from(snapped, hit)
+	if candidate == null:
+		_clear_placement_preview()
+		return get_placement_preview_state()
+	_placement_candidate = candidate
+	var validity := "valid"
+	if not candidate.valid:
+		validity = "invalid"
+	elif not candidate.reasons.is_empty():
+		validity = "warning"
 	var color := _placement_color_for(validity)
 	_placement_preview_material.albedo_color = PaletteData.with_alpha(color, _placement_ghost_alpha)
-	_apply_placement_preview_visuals(
-		mesh_mode, mesh_size, position, segment_start, segment_end, has_segment
-	)
+	var snap_position: Vector3 = snapped
+	if candidate.valid:
+		snap_position = candidate.target.get("position", candidate.transform.origin)
+	elif candidate.target.has("position"):
+		snap_position = candidate.target.get("position", snapped)
+	var display_candidate := _display_preview_candidate(candidate, snapped)
+	var has_part_preview := _apply_placement_preview_visuals(display_candidate, color, snap_position)
 	var was_active := _dry_dock_work_active
 	var previous_position := _dry_dock_work_point
 	_placement_preview_state = {
 		"visible": true,
 		"tool": active_tool,
-		"position": position,
+		"position": snap_position,
 		"validity": validity,
-		"valid": validity == "valid",
+		"valid": candidate.valid,
 		"color": color,
-		"target_type": target_type,
-		"target_id": target_id,
-		"snap_dots": _placement_preview_dots.size()
+		"target_type": str(candidate.target.get("type", "")),
+		"target_id": str(candidate.target.get("id", candidate.target.get("node_id", ""))),
+		"snap_dots": _placement_preview_dots.size(),
+		"part_id": candidate.part_id,
+		"action": candidate.action,
+		"message": candidate.message(),
+		"reasons": candidate.blocking_codes(),
+		"has_part_preview": has_part_preview
 	}
 	_dry_dock_work_active = true
-	_dry_dock_work_point = position
-	if not was_active or not previous_position.is_equal_approx(position):
+	_dry_dock_work_point = snap_position
+	if not was_active or not previous_position.is_equal_approx(snap_position):
 		_refresh_dry_dock_plan(false)
+	var feedback_message := _contextual_instruction() if candidate.valid else candidate.message()
+	if feedback_message != _last_preview_feedback:
+		_emit_placement_feedback(feedback_message, candidate.valid)
 	return _placement_preview_state.duplicate(true)
 
-func _apply_placement_preview_visuals(
-	mesh_mode: String,
-	mesh_size: Vector3,
-	position: Vector3,
-	segment_start: Vector3,
-	segment_end: Vector3,
-	has_segment: bool
-) -> void:
+func _display_preview_candidate(candidate: PlacementCandidate, snapped: Vector3) -> PlacementCandidate:
+	var display := PlacementCandidate.new()
+	display.part = candidate.part
+	display.part_id = candidate.part_id
+	display.action = candidate.action
+	display.target = candidate.target.duplicate(true)
+	display.transform = candidate.transform
+	display.occupied_ids = candidate.occupied_ids.duplicate()
+	display.valid = candidate.valid
+	display.reasons = candidate.reasons.duplicate(true)
+	display.parameters = candidate.parameters.duplicate(true)
+	display.context = candidate.context.duplicate(true)
+	display.preview = candidate.preview.duplicate(true)
+	if display.part == null:
+		return display
+	if not display.preview.is_empty():
+		return display
+	var origin := snapped
+	if display.part.placement_behavior == PartDefinition.PLACEMENT_MODULE and display.target.has("position"):
+		origin = display.target.get("position", snapped)
+	match display.part.placement_behavior:
+		PartDefinition.PLACEMENT_NODE:
+			display.preview = {"kind": "node", "position": origin}
+			display.transform = Transform3D(Basis.IDENTITY, origin)
+			display.target["position"] = origin
+		PartDefinition.PLACEMENT_GIRDER:
+			var girder_a := origin
+			var girder_b := origin + Vector3(grid_unit, 0.0, 0.0)
+			var anchor_id := str(candidate.context.get("anchor_id", ""))
+			var preview_material := str(candidate.context.get("material_id", selected_material))
+			var preview_girder := str(display.part.girder_type) if not display.part.girder_type.is_empty() else selected_girder_type
+			if not anchor_id.is_empty() and _graph.has_node(anchor_id):
+				girder_a = SkeletonGraph.array_to_vector(_graph.get_node(anchor_id).get("pos", []))
+				girder_b = snapped
+				if girder_a.distance_to(girder_b) <= 0.01:
+					girder_b = girder_a + Vector3(0.0, grid_unit, 0.0)
+			display.preview = {
+				"kind": "girder",
+				"a": girder_a,
+				"b": girder_b,
+				"girder_type": preview_girder,
+				"material_id": preview_material
+			}
+			display.transform = ShipVisualBuilderScript.segment_transform(girder_a, girder_b)
+		PartDefinition.PLACEMENT_PANEL:
+			var half_span := maxf(grid_unit * 1.5, 0.4)
+			var panel_a := origin - Vector3(half_span, 0.0, 0.0)
+			var panel_b := origin + Vector3(half_span, 0.0, 0.0)
+			var edge_id := str(candidate.context.get("edge_id", ""))
+			if not edge_id.is_empty() and _graph.has_edge(edge_id):
+				var edge := _graph.get_edge(edge_id)
+				var first := _graph.get_node(str(edge.get("a", "")))
+				var second := _graph.get_node(str(edge.get("b", "")))
+				if not first.is_empty() and not second.is_empty():
+					panel_a = SkeletonGraph.array_to_vector(first.get("pos", []))
+					panel_b = SkeletonGraph.array_to_vector(second.get("pos", []))
+			var preview_face := SkeletonGraph.canonical_face_name(str(candidate.context.get("face", selected_panel_face)))
+			if preview_face.is_empty():
+				preview_face = selected_panel_face
+			var preview_material := str(display.part.material_id) if not display.part.material_id.is_empty() else str(candidate.context.get("material_id", selected_panel_material))
+			var preview_thickness := float(candidate.context.get("thickness", display.part.parameters.get("default_thickness", selected_panel_thickness)))
+			display.preview = {
+				"kind": "panel",
+				"a": panel_a,
+				"b": panel_b,
+				"face": preview_face,
+				"material_id": preview_material,
+				"thickness": preview_thickness
+			}
+		PartDefinition.PLACEMENT_MODULE:
+			var normal_face := SkeletonGraph.canonical_face_name(str(candidate.context.get("normal", selected_mount_normal)))
+			if normal_face.is_empty():
+				normal_face = selected_mount_normal
+			var normal := SkeletonGraph.face_normal(normal_face)
+			if normal.length_squared() <= 0.000001:
+				normal = Vector3.RIGHT
+			var preview_component := str(display.part.component_id) if not display.part.component_id.is_empty() else str(candidate.context.get("component_id", selected_module_type))
+			display.preview = {
+				"kind": "module",
+				"component_id": preview_component,
+				"category": display.part.category,
+				"node_id": "preview",
+				"normal": normal,
+				"ordinal": 0
+			}
+			display.target["position"] = origin
+			display.transform = Transform3D(ModuleMountSystem.basis_for_forward(normal), origin)
+	return display
+
+func _apply_placement_preview_visuals(candidate: PlacementCandidate, color: Color, snap_position: Vector3) -> bool:
 	if _placement_preview_mesh == null or _placement_preview_root == null:
-		return
+		return false
 	_placement_preview_root.visible = true
 	_placement_preview_mesh.visible = true
-	var display_size := mesh_size
-	if not has_segment and mesh_mode != "cube":
-		display_size = DryDockBuilderScript.config_vector3(
+	_clear_children(_part_preview_root)
+	var holder: Node3D = null
+	if candidate != null:
+		holder = ShipVisualBuilderScript.build_part_preview(_part_preview_root, candidate, {
+			"config": config,
+			"combat_config": Catalog.get_combat_config(),
+			"components": Catalog.components,
+			"hull_id": design.hull_class if design != null else ""
+		})
+	var has_part_preview := holder != null
+	if has_part_preview:
+		ShipVisualBuilderScript.apply_preview_material(holder, color, _placement_ghost_alpha, 0.55)
+		_placement_preview_mesh.transform = Transform3D(Basis.from_scale(Vector3.ONE * 0.01), snap_position)
+	else:
+		var ghost_size := DryDockBuilderScript.config_vector3(
 			_placement_config, "ghost_node_size", "dry_dock.placement"
 		)
-	if has_segment and segment_start.distance_to(segment_end) > 0.001:
-		var direction := (segment_end - segment_start).normalized()
-		var up := Vector3.BACK if mesh_mode == "plate" else Vector3.UP
-		var basis := Basis.looking_at(direction, up)
-		_placement_preview_mesh.transform = Transform3D(
-			basis * Basis.from_scale(display_size), (segment_start + segment_end) * 0.5
-		)
-	else:
-		_placement_preview_mesh.transform = Transform3D(Basis.from_scale(display_size), position)
+		_placement_preview_mesh.transform = Transform3D(Basis.from_scale(ghost_size), snap_position)
 	var dot_size := DryDockBuilderScript.config_float(
 		_placement_config, "snap_dot_size", "dry_dock.placement"
 	)
@@ -1131,8 +1621,141 @@ func _apply_placement_preview_visuals(
 		var angle := TAU * float(index) / float(dot_count)
 		var offset := Vector3(cos(angle), sin(angle), 0.0) * spacing
 		var dot: MeshInstance3D = _placement_preview_dots[index]
-		dot.transform = Transform3D(Basis.from_scale(Vector3.ONE * dot_size), position + offset)
+		dot.transform = Transform3D(Basis.from_scale(Vector3.ONE * dot_size), snap_position + offset)
 		dot.visible = true
+	return has_part_preview
+
+func _present_candidate(candidate: PlacementCandidate) -> void:
+	_placement_candidate = candidate
+	if candidate == null:
+		_emit_placement_feedback("Select a valid target for placement.", false)
+		return
+	_emit_placement_feedback(candidate.message(), candidate.valid)
+	if not _placement_preview_state.is_empty():
+		_placement_preview_state["message"] = candidate.message()
+		_placement_preview_state["validity"] = "valid" if candidate.valid else "invalid"
+		_placement_preview_state["valid"] = candidate.valid
+
+func _present_placement_result(result: PlacementResult) -> void:
+	if result == null:
+		return
+	_last_placement_result = result.to_dict()
+	_emit_placement_feedback(result.message, result.ok)
+
+func _emit_placement_feedback(message: String, valid: bool) -> void:
+	_last_preview_feedback = message
+	placement_feedback.emit(message, valid)
+
+func _contextual_instruction() -> String:
+	if read_only:
+		return "Read-only preview. Duplicate this design to edit it."
+	match active_tool:
+		TOOL_NODE:
+			return "Place a structural joint on the %s work plane. Click to place; Escape cancels." % str(WORK_PLANE_LABELS.get(work_plane, work_plane))
+		TOOL_EDGE:
+			if _edge_start_node.is_empty():
+				return "Choose an anchor joint for the girder, then choose an endpoint."
+			return "Anchor %s locked. Choose an endpoint joint or grid position; Escape cancels." % _edge_start_node
+		TOOL_PANEL:
+			return "Choose a girder edge to plate on face %s; Escape cancels." % selected_panel_face
+		TOOL_MODULE:
+			if selected_module_type.is_empty():
+				return "Select a module from the catalog, then choose a highlighted mounting port."
+			return "Choose a highlighted mounting port for %s; Escape cancels." % selected_module_type
+		TOOL_DELETE:
+			return "Click a joint, girder, panel, or module to delete it; Escape returns to selection."
+	return "Select a part to inspect it, or choose a catalog part or builder tool to construct."
+
+func _command_label_for_candidate(candidate: PlacementCandidate) -> String:
+	if candidate == null:
+		return "Place part"
+	match candidate.action:
+		"add_node":
+			return "Place joint"
+		"add_edge":
+			return "Draw girder"
+		"add_panel":
+			return "Attach panel"
+		"add_module":
+			return "Mount module"
+	return "Place part"
+
+func _rebuild_port_indicators() -> void:
+	if _port_indicator_root == null:
+		return
+	_clear_children(_port_indicator_root)
+	_port_targets.clear()
+	if _graph == null or active_tool != TOOL_MODULE or read_only:
+		return
+	var faces: Array = config.get("mount_normal_options", ["+x", "-x", "+y", "-y", "+z", "-z"])
+	var module_height := 0.24
+	if not selected_module_type.is_empty():
+		var selected_part := PartCatalogScript.get_part("module:%s" % selected_module_type, config, Catalog.components)
+		if selected_part != null:
+			module_height = maxf(selected_part.footprint.y, 0.02)
+	var marker_mesh := SphereMesh.new()
+	marker_mesh.radius = 0.055
+	marker_mesh.height = 0.11
+	marker_mesh.radial_segments = 10
+	marker_mesh.rings = 5
+	var marker_color := PaletteData.color("ship.selection")
+	marker_color.a = 0.92
+	var marker_material := _make_unshaded_material(marker_color)
+	for raw_node in _graph.nodes:
+		var node: Dictionary = raw_node
+		var node_id := str(node.get("id", ""))
+		var node_position := SkeletonGraph.array_to_vector(node.get("pos", []))
+		for raw_face in faces:
+			var face := SkeletonGraph.canonical_face_name(str(raw_face))
+			var normal := SkeletonGraph.face_normal(face)
+			if normal.length_squared() <= 0.000001:
+				continue
+			var used: Dictionary = {}
+			for raw_module in _graph.modules:
+				var module: Dictionary = raw_module
+				if str(module.get("node", "")) != node_id:
+					continue
+				var module_normal := ModuleMountSystem.parse_normal(module.get("normal", "+x"))
+				if module_normal.dot(normal) > 0.999:
+					used[int(module.get("port_ordinal", 0))] = true
+			var ordinal := 0
+			while used.has(ordinal):
+				ordinal += 1
+			var port_id := "%s:%s:%d" % [node_id, face, ordinal]
+			var marker_position := node_position + normal * (module_height * 0.5 + float(ordinal) * (module_height + 0.06))
+			var marker := MeshInstance3D.new()
+			marker.name = "Port_%s_%s_%d" % [node_id, face.replace("+", "p").replace("-", "n"), ordinal]
+			marker.mesh = marker_mesh
+			marker.material_override = marker_material
+			marker.position = marker_position
+			marker.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_port_indicator_root.add_child(marker)
+			_port_targets.append({
+				"id": port_id,
+				"node_id": node_id,
+				"face": face,
+				"normal": normal,
+				"ordinal": ordinal,
+				"position": marker_position
+			})
+
+func refresh_port_indicators() -> void:
+	_rebuild_port_indicators()
+
+func _panel_center(panel: Dictionary) -> Vector3:
+	if _graph == null:
+		return Vector3.ZERO
+	var edge := _graph.get_edge(str(panel.get("edge", "")))
+	if edge.is_empty():
+		return Vector3.ZERO
+	var first := _graph.get_node(str(edge.get("a", "")))
+	var second := _graph.get_node(str(edge.get("b", "")))
+	if first.is_empty() or second.is_empty():
+		return Vector3.ZERO
+	var center := (SkeletonGraph.array_to_vector(first.get("pos", [])) + SkeletonGraph.array_to_vector(second.get("pos", []))) * 0.5
+	var normal := SkeletonGraph.face_normal(SkeletonGraph.canonical_face_name(str(panel.get("face", "+z"))))
+	var offset := float(config.get("panel", {}).get("offset", 0.04))
+	return center + normal * offset
 
 func _placement_color_for(validity: String) -> Color:
 	var colors: Dictionary = DryDockBuilderScript.config_dictionary(
@@ -1148,6 +1771,8 @@ func _reset_placement_preview_state() -> bool:
 	var had_state := not _placement_preview_state.is_empty() or _dry_dock_work_active
 	if _placement_preview_root != null:
 		_placement_preview_root.visible = false
+	if _part_preview_root != null:
+		_clear_children(_part_preview_root)
 	if _placement_preview_mesh != null:
 		_placement_preview_mesh.visible = false
 	for dot in _placement_preview_dots:
@@ -1192,19 +1817,36 @@ func _build_grid() -> void:
 	major_color.a = float(grid_config.get("major_alpha", 0.52))
 	_visual_root.add_child(_build_grid_mesh(minor_color, extent, grid_unit, false))
 	_visual_root.add_child(_build_grid_mesh(major_color, extent, grid_unit * float(major_every), false))
+	var reference_color := minor_color
+	reference_color.a = minor_color.a * 0.38
+	if work_plane != WORK_PLANE_FLOOR:
+		_visual_root.add_child(_build_grid_mesh_for_plane(reference_color, extent, grid_unit * float(major_every), WORK_PLANE_FLOOR, 0.0, false))
+	if work_plane != WORK_PLANE_FRONT:
+		_visual_root.add_child(_build_grid_mesh_for_plane(reference_color, extent, grid_unit * float(major_every), WORK_PLANE_FRONT, 0.0, false))
+	if work_plane != WORK_PLANE_SIDE:
+		_visual_root.add_child(_build_grid_mesh_for_plane(reference_color, extent, grid_unit * float(major_every), WORK_PLANE_SIDE, 0.0, false))
 	_build_axis_cue(grid_config, extent)
 	_last_debug_counts["grid_lines"] = int(ceil(2.0 * extent / maxf(grid_unit, 0.001))) * 2 + 2
 
 func _build_axis_cue(grid_config: Dictionary, extent: float) -> void:
 	var axis_color := PaletteData.resolve(str(grid_config.get("axis_color", "palette:ship.grid.axis")), PaletteData.color("ship.grid.axis"))
-	axis_color.a = float(grid_config.get("axis_alpha", 0.85))
+	axis_color.a = float(grid_config.get("axis_alpha", 0.75))
 	var width := maxf(float(grid_config.get("axis_width", 0.035)), 0.005)
 	var material := _make_unshaded_material(axis_color)
-	# X and Y axes of the build plane, plus a short stub along +Z so the player
-	# can tell which way the depth slider is pushing new geometry.
-	_visual_root.add_child(_add_axis_bar(Vector3(extent * 2.0, width, width), Vector3(0.0, 0.0, depth_offset), material))
-	_visual_root.add_child(_add_axis_bar(Vector3(width, extent * 2.0, width), Vector3(0.0, 0.0, depth_offset), material))
-	_visual_root.add_child(_add_axis_bar(Vector3(width, width, 1.2), Vector3(0.0, 0.0, depth_offset + 0.6), material))
+	var origin := _grid_point(0.0, 0.0)
+	match work_plane:
+		WORK_PLANE_FLOOR:
+			_visual_root.add_child(_add_axis_bar(Vector3(extent * 2.0, width, width), origin, material))
+			_visual_root.add_child(_add_axis_bar(Vector3(width, width, extent * 2.0), origin, material))
+			_visual_root.add_child(_add_axis_bar(Vector3(width, 1.2, width), origin + Vector3(0.0, 0.6, 0.0), material))
+		WORK_PLANE_SIDE:
+			_visual_root.add_child(_add_axis_bar(Vector3(width, extent * 2.0, width), origin, material))
+			_visual_root.add_child(_add_axis_bar(Vector3(width, width, extent * 2.0), origin, material))
+			_visual_root.add_child(_add_axis_bar(Vector3(1.2, width, width), origin + Vector3(0.6, 0.0, 0.0), material))
+		_:
+			_visual_root.add_child(_add_axis_bar(Vector3(extent * 2.0, width, width), origin, material))
+			_visual_root.add_child(_add_axis_bar(Vector3(width, extent * 2.0, width), origin, material))
+			_visual_root.add_child(_add_axis_bar(Vector3(width, width, 1.2), origin + Vector3(0.0, 0.0, 0.6), material))
 	var tip := MeshInstance3D.new()
 	var cone := CylinderMesh.new()
 	cone.top_radius = 0.0
@@ -1213,8 +1855,15 @@ func _build_axis_cue(grid_config: Dictionary, extent: float) -> void:
 	cone.radial_segments = 10
 	tip.mesh = cone
 	tip.material_override = material
-	tip.position = Vector3(0.0, 0.0, depth_offset + 1.35)
-	tip.rotation_degrees = Vector3(90.0, 0.0, 0.0)
+	match work_plane:
+		WORK_PLANE_FLOOR:
+			tip.position = origin + Vector3(0.0, 1.35, 0.0)
+		WORK_PLANE_SIDE:
+			tip.position = origin + Vector3(1.35, 0.0, 0.0)
+			tip.rotation_degrees = Vector3(0.0, 0.0, -90.0)
+		_:
+			tip.position = origin + Vector3(0.0, 0.0, 1.35)
+			tip.rotation_degrees = Vector3(90.0, 0.0, 0.0)
 	tip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_visual_root.add_child(tip)
 
@@ -1243,8 +1892,12 @@ func _build_ship_visuals(edge_results: Dictionary) -> void:
 		"detail": ShipVisualBuilderScript.DETAIL_FULL,
 		"selection_type": selection_type,
 		"selection_id": selection_id,
-		"silhouette": silhouette_enabled
+		"hover_type": hover_type,
+		"hover_id": hover_id,
+		"silhouette": silhouette_enabled,
+		"metrics": _validated_geometry_metrics()
 	})
+	result["holder"] = holder
 	_last_visual_result = result
 	var edge_nodes: Dictionary = result.get("edge_nodes", {})
 	if debug_enabled:
@@ -1258,26 +1911,52 @@ func _build_ship_visuals(edge_results: Dictionary) -> void:
 				0.55
 			)
 			_last_debug_counts["stress_edges"] = int(_last_debug_counts.get("stress_edges", 0)) + 1
-	_apply_hover_highlight(result)
 
-func _apply_hover_highlight(result: Dictionary) -> void:
-	if hover_type.is_empty() or hover_id.is_empty():
-		return
-	var bucket: Dictionary = {}
-	match hover_type:
-		"edge":
-			bucket = result.get("edge_nodes", {})
-		"panel":
-			bucket = result.get("panel_nodes", {})
-		"module":
-			bucket = result.get("module_nodes", {})
-		"node":
-			bucket = result.get("node_nodes", {})
-		_:
-			return
-	var holder = bucket.get(hover_id, null)
-	if holder is Node3D:
-		ShipVisualBuilderScript.tint_holder(holder, PaletteData.color("ship.hover"), 0.9)
+func _validated_geometry_metrics() -> Dictionary:
+	var metrics = stats.get("geometry", {})
+	if metrics is Dictionary and _metrics_match_design(metrics):
+		return metrics
+	return {}
+
+func _metrics_match_design(metrics: Dictionary) -> bool:
+	if design == null or metrics.is_empty():
+		return false
+	var edge_metrics: Dictionary = metrics.get("edge_metrics", {})
+	var panel_metrics: Dictionary = metrics.get("panel_metrics", {})
+	if edge_metrics.size() != design.edges.size() or panel_metrics.size() != design.panels.size():
+		return false
+	for edge in design.edges:
+		if not edge_metrics.has(str(edge.get("id", ""))):
+			return false
+	for panel in design.panels:
+		if not panel_metrics.has(str(panel.get("id", ""))):
+			return false
+	return true
+
+func _refresh_ship_visuals() -> bool:
+	if _visual_root == null or design == null or _last_visual_result.is_empty():
+		return false
+	var holder = _last_visual_result.get("holder", null)
+	if not (holder is Node3D) or not is_instance_valid(holder) or (holder as Node3D).get_parent() != _visual_root:
+		return false
+	var refreshed: Dictionary = ShipVisualBuilderScript.refresh(holder, _last_visual_result, {
+		"design": design,
+		"config": config,
+		"combat_config": Catalog.get_combat_config(),
+		"components": Catalog.components,
+		"detail": ShipVisualBuilderScript.DETAIL_FULL,
+		"selection_type": selection_type,
+		"selection_id": selection_id,
+		"hover_type": hover_type,
+		"hover_id": hover_id,
+		"silhouette": silhouette_enabled,
+		"metrics": _validated_geometry_metrics()
+	})
+	if refreshed.is_empty() or refreshed.get("root", null) == null:
+		return false
+	refreshed["holder"] = holder
+	_last_visual_result = refreshed
+	return true
 
 func get_visual_result() -> Dictionary:
 	return _last_visual_result
@@ -1288,7 +1967,8 @@ func toggle_silhouette_view() -> void:
 func set_silhouette_enabled(value: bool) -> void:
 	if silhouette_enabled != value:
 		silhouette_enabled = value
-		_rebuild_visuals()
+		if not _refresh_ship_visuals():
+			_rebuild_visuals()
 
 func _build_debug_overlay(edge_results: Dictionary) -> void:
 	var grid_config: Dictionary = config.get("visuals", {}).get("grid", {})
@@ -1364,19 +2044,49 @@ func _build_debug_overlay(edge_results: Dictionary) -> void:
 		_last_debug_counts["edge_ids"] = int(_last_debug_counts.get("edge_ids", 0)) + 1
 
 func _build_grid_mesh(color: Color, extent: float, step: float, full_depth: bool) -> MeshInstance3D:
+	return _build_grid_mesh_for_plane(color, extent, step, work_plane, depth_offset, full_depth)
+
+func _build_grid_mesh_for_plane(
+	color: Color,
+	extent: float,
+	step: float,
+	plane_name: String,
+	plane_depth: float,
+	full_depth: bool
+) -> MeshInstance3D:
 	var mesh := ImmediateMesh.new()
 	var material := _make_unshaded_material(color)
 	mesh.surface_begin(Mesh.PRIMITIVE_LINES, material)
 	var steps := int(floor(extent / maxf(step, 0.001)))
 	for index in range(-steps, steps + 1):
 		var coordinate := float(index) * step
-		mesh.surface_add_vertex(Vector3(coordinate, -extent, depth_offset))
-		mesh.surface_add_vertex(Vector3(coordinate, extent, depth_offset))
-		mesh.surface_add_vertex(Vector3(-extent, coordinate, depth_offset))
-		mesh.surface_add_vertex(Vector3(extent, coordinate, depth_offset))
+		match plane_name:
+			WORK_PLANE_FLOOR:
+				mesh.surface_add_vertex(Vector3(coordinate, plane_depth, -extent))
+				mesh.surface_add_vertex(Vector3(coordinate, plane_depth, extent))
+				mesh.surface_add_vertex(Vector3(-extent, plane_depth, coordinate))
+				mesh.surface_add_vertex(Vector3(extent, plane_depth, coordinate))
+			WORK_PLANE_SIDE:
+				mesh.surface_add_vertex(Vector3(plane_depth, -extent, coordinate))
+				mesh.surface_add_vertex(Vector3(plane_depth, extent, coordinate))
+				mesh.surface_add_vertex(Vector3(plane_depth, coordinate, -extent))
+				mesh.surface_add_vertex(Vector3(plane_depth, coordinate, extent))
+			_:
+				mesh.surface_add_vertex(Vector3(coordinate, -extent, plane_depth))
+				mesh.surface_add_vertex(Vector3(coordinate, extent, plane_depth))
+				mesh.surface_add_vertex(Vector3(-extent, coordinate, plane_depth))
+				mesh.surface_add_vertex(Vector3(extent, coordinate, plane_depth))
 	if full_depth:
-		mesh.surface_add_vertex(Vector3(0.0, 0.0, depth_offset))
-		mesh.surface_add_vertex(Vector3(0.0, 0.0, depth_offset - 1.0))
+		match plane_name:
+			WORK_PLANE_FLOOR:
+				mesh.surface_add_vertex(Vector3(0.0, plane_depth, 0.0))
+				mesh.surface_add_vertex(Vector3(0.0, plane_depth - 1.0, 0.0))
+			WORK_PLANE_SIDE:
+				mesh.surface_add_vertex(Vector3(plane_depth, 0.0, 0.0))
+				mesh.surface_add_vertex(Vector3(plane_depth - 1.0, 0.0, 0.0))
+			_:
+				mesh.surface_add_vertex(Vector3(0.0, 0.0, plane_depth))
+				mesh.surface_add_vertex(Vector3(0.0, 0.0, plane_depth - 1.0))
 	mesh.surface_end()
 	var instance := MeshInstance3D.new()
 	instance.mesh = mesh

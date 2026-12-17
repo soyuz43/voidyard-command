@@ -33,6 +33,8 @@ static func resolve_modules(source, components: Dictionary, config: Dictionary =
 			"type": component_id,
 			"category": category,
 			"component": component,
+			"port": str(module.get("port", "")),
+			"port_ordinal": int(module.get("port_ordinal", -1)),
 			"origin": origin,
 			"normal": normal,
 			"normal_face": SkeletonGraph.normal_to_face(normal),

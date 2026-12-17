@@ -48,6 +48,8 @@ var _player_design: ShipDesign
 var _enemy_design: ShipDesign
 var _player_stats: Dictionary = {}
 var _enemy_stats: Dictionary = {}
+var _player_compiled: Dictionary = {}
+var _enemy_compiled: Dictionary = {}
 var _hull: Dictionary = {}
 var _player_ships: Array[ShipController] = []
 var _enemy_ships: Array[ShipController] = []
@@ -159,21 +161,33 @@ func _record_to_model(record: Dictionary) -> ShipDesign:
 		return null
 	return RosterStore.blueprint_record_to_model(record, Catalog.shipbuilding)
 
+func _compile_design(design: ShipDesign) -> Dictionary:
+	if design == null:
+		return {}
+	return BlueprintCompiler.compile(design, {
+		"config": Catalog.shipbuilding,
+		"components": Catalog.components,
+		"combat_config": _combat_config,
+		"hulls": Catalog.hulls
+	})
+
 func _prepare_lead_designs() -> void:
 	_player_design = _record_to_model(_player_slot_records[0]) if not _player_slot_records.is_empty() else null
 	if _player_design == null:
 		_player_design = GameState.get_battle_design()
-	_hull = Catalog.get_hull(_player_design.hull_id)
-	_player_stats = ShipCalculator.calculate_design(_hull, _player_design, Catalog.components, _combat_config, Catalog.shipbuilding)
-	var validation := ShipCalculator.validate_graph(_hull, _player_stats, _player_design, Catalog.shipbuilding)
-	if not bool(validation.get("valid", false)):
+	_player_compiled = _compile_design(_player_design)
+	if not bool(_player_compiled.get("ok", false)) or _player_compiled.get("design", null) == null:
 		_player_design = Catalog.make_default_design(_player_design.hull_id)
-		_player_stats = ShipCalculator.calculate_design(_hull, _player_design, Catalog.components, _combat_config, Catalog.shipbuilding)
+		_player_compiled = _compile_design(_player_design)
+	_player_design = _player_compiled.get("design", _player_design)
+	_player_stats = _player_compiled.get("stats", {})
+	_hull = _player_compiled.get("hull", Catalog.get_hull(_player_design.hull_id))
 	_enemy_design = _record_to_model(_enemy_slot_records[0]) if not _enemy_slot_records.is_empty() else null
 	if _enemy_design == null:
 		_enemy_design = Catalog.make_default_design(_player_design.hull_id)
-	var enemy_hull: Dictionary = Catalog.get_hull(_enemy_design.hull_id)
-	_enemy_stats = ShipCalculator.calculate_design(enemy_hull, _enemy_design, Catalog.components, _combat_config, Catalog.shipbuilding)
+	_enemy_compiled = _compile_design(_enemy_design)
+	_enemy_design = _enemy_compiled.get("design", _enemy_design)
+	_enemy_stats = _enemy_compiled.get("stats", {})
 
 func _process(delta: float) -> void:
 	if not get_tree().paused and not _finished:
@@ -358,18 +372,21 @@ func _spawn_ship_from_record(team: int, record: Dictionary, spawn_position: Vect
 	var model := _record_to_model(record)
 	if model == null:
 		return
-	var ship_hull: Dictionary = Catalog.get_hull(model.hull_id)
-	var stats := ShipCalculator.calculate_design(ship_hull, model, Catalog.components, _combat_config, Catalog.shipbuilding)
+	var compiled := _compile_design(model)
+	if compiled.get("design", null) == null:
+		return
+	model = compiled.get("design", model)
+	var stats: Dictionary = compiled.get("stats", {})
 	var label := "%s %d" % [str(record.get("name", model.name)), index + 1]
-	_spawn_ship(team, model, stats, spawn_position, yaw, label)
+	_spawn_ship(team, model, stats, spawn_position, yaw, label, compiled)
 
-func _spawn_ship(team: int, design: ShipDesign, stats: Dictionary, spawn_position: Vector3, yaw: float, label: String) -> void:
+func _spawn_ship(team: int, design: ShipDesign, stats: Dictionary, spawn_position: Vector3, yaw: float, label: String, compiled: Dictionary = {}) -> void:
 	var ship := ShipController.new()
 	ship.position = spawn_position
 	ship.rotation.y = yaw
 	_world.add_child(ship)
-	var ship_hull: Dictionary = Catalog.get_hull(design.hull_id)
-	ship.setup(team, design, stats, ship_hull, self, label, _combat_config)
+	var ship_hull: Dictionary = compiled.get("hull", Catalog.get_hull(design.hull_id)) if not compiled.is_empty() else Catalog.get_hull(design.hull_id)
+	ship.setup(team, design, stats, ship_hull, self, label, _combat_config, compiled)
 	ship.set_section_detacher(_section_detacher)
 	ship.add_to_group("combat_ships")
 	if team == TEAM_PLAYER:

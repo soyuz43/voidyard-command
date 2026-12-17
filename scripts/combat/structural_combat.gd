@@ -7,6 +7,7 @@ const ShipCalculatorScript = preload("res://scripts/shipbuilding/ship_calculator
 const MaterialLibraryScript = preload("res://scripts/shipbuilding/material_library.gd")
 const PanelSystemScript = preload("res://scripts/shipbuilding/panel_system.gd")
 const SkeletonGraphScript = preload("res://scripts/shipbuilding/skeleton_graph.gd")
+const BlueprintCompilerScript = preload("res://scripts/shipbuilding/blueprint_compiler.gd")
 
 const EPSILON := 0.000001
 const PANEL_INTACT := "intact"
@@ -19,7 +20,8 @@ static func initialize_state(
 		shipbuilding_config: Dictionary,
 		combat_config: Dictionary,
 		hull: Dictionary,
-		components: Dictionary
+		components: Dictionary,
+		compiled_geometry: Dictionary = {}
 	) -> Dictionary:
 	var data: Dictionary = MaterialLibraryScript.load_config(shipbuilding_config)
 	var structural_config: Dictionary = combat_config.get("structural", {})
@@ -86,7 +88,7 @@ static func initialize_state(
 				var module_id := str(module.get("id", ""))
 				if not module_id.is_empty():
 					module_records[module_id] = module.duplicate(true)
-	var metrics := StructuralGeometryScript.build_metrics(design, data, combat_config)
+	var metrics: Dictionary = compiled_geometry if not compiled_geometry.is_empty() else StructuralGeometryScript.build_metrics(design, data, combat_config)
 	var panel_metrics: Dictionary = metrics.get("panel_metrics", {})
 	var panel_per_mass := maxf(float(integrity_config.get("panel_integrity_per_mass", 0.0)), 0.0)
 	var minimum_panel := maxf(float(integrity_config.get("minimum_panel_integrity", 0.0)), 0.0)
@@ -474,6 +476,10 @@ static func resolve_ray_damage(
 			summary["core_design"] = severing.get("core_design")
 		if severing.has("core_stats"):
 			summary["core_stats"] = severing.get("core_stats")
+		if severing.has("core_compiled"):
+			summary["core_compiled"] = severing.get("core_compiled")
+		if severing.has("core_geometry"):
+			summary["core_geometry"] = severing.get("core_geometry")
 	return summary
 
 static func finalize_pending_severing(state: Dictionary, context: Dictionary = {}) -> Dictionary:
@@ -556,13 +562,16 @@ static func finalize_pending_severing(state: Dictionary, context: Dictionary = {
 		state["next_section_serial"] = serial
 		var suffix := "section_%d" % serial
 		var island_design = build_island_design(state, island, suffix)
-		var island_stats := ShipCalculatorScript.calculate_design(
-			state.get("hull", {}),
-			island_design,
-			state.get("components", {}),
-			state.get("combat_config", {}),
-			state.get("shipbuilding_config", {})
-		)
+		var island_compiled := _compile_island_design(island_design, state)
+		var island_stats: Dictionary = island_compiled.get("stats", {})
+		if island_stats.is_empty():
+			island_stats = ShipCalculatorScript.calculate_design(
+				state.get("hull", {}),
+				island_design,
+				state.get("components", {}),
+				state.get("combat_config", {}),
+				state.get("shipbuilding_config", {})
+			)
 		var pivot_local := _island_pivot_local(state, island, island_stats)
 		var separation_direction := _island_separation_direction(state, island, pivot_local, detached_serial)
 		var offline_modules: Array[Dictionary] = []
@@ -611,6 +620,8 @@ static func finalize_pending_severing(state: Dictionary, context: Dictionary = {
 			"destroyed_panel_ids": destroyed_panel_ids,
 			"design": island_design,
 			"stats": island_stats,
+			"compiled": island_compiled,
+			"geometry": island_compiled.get("geometry", {}),
 			"pivot_local": pivot_local,
 			"separation_direction_local": separation_direction,
 			"edge_snapshots": edge_snapshots,
@@ -655,17 +666,39 @@ static func finalize_pending_severing(state: Dictionary, context: Dictionary = {
 			break
 	if not core_island.is_empty():
 		var core_design = build_island_design(state, core_island, "core")
-		var core_stats := ShipCalculatorScript.calculate_design(
-			state.get("hull", {}),
-			core_design,
-			state.get("components", {}),
-			state.get("combat_config", {}),
-			state.get("shipbuilding_config", {})
-		)
+		var core_compiled := _compile_island_design(core_design, state)
+		var core_stats: Dictionary = core_compiled.get("stats", {})
+		if core_stats.is_empty():
+			core_stats = ShipCalculatorScript.calculate_design(
+				state.get("hull", {}),
+				core_design,
+				state.get("components", {}),
+				state.get("combat_config", {}),
+				state.get("shipbuilding_config", {})
+			)
+		var core_geometry: Dictionary = core_compiled.get("geometry", {})
 		result["core_design"] = core_design
 		result["core_stats"] = core_stats
-		_prune_state_to_core(state, core_island, core_design, core_stats)
+		result["core_compiled"] = core_compiled
+		result["core_geometry"] = core_geometry
+		_prune_state_to_core(state, core_island, core_design, core_stats, core_geometry, core_compiled)
 	return result
+
+static func _compile_island_design(design, state: Dictionary) -> Dictionary:
+	if design == null:
+		return {}
+	var options := {
+		"config": state.get("shipbuilding_config", {}),
+		"components": state.get("components", {}),
+		"combat_config": state.get("combat_config", {})
+	}
+	var hull = state.get("hull", {})
+	if hull is Dictionary and not (hull as Dictionary).is_empty():
+		var hull_id := str(design.hull_id)
+		if hull_id.is_empty():
+			hull_id = str((hull as Dictionary).get("id", ""))
+		options["hulls"] = {hull_id: hull}
+	return BlueprintCompilerScript.compile(design, options)
 
 static func find_islands(state: Dictionary) -> Array[Dictionary]:
 	var islands: Array[Dictionary] = []
@@ -833,9 +866,18 @@ static func _island_separation_direction(state: Dictionary, island: Dictionary, 
 			return direction.normalized()
 	return Vector3(0.0, 0.0, 1.0)
 
-static func _prune_state_to_core(state: Dictionary, core_island: Dictionary, core_design, core_stats: Dictionary) -> void:
+static func _prune_state_to_core(
+		state: Dictionary,
+		core_island: Dictionary,
+		core_design,
+		core_stats: Dictionary,
+		compiled_geometry: Dictionary = {},
+		core_compiled: Dictionary = {}
+	) -> void:
 	state["design"] = core_design
 	state["load_result"] = core_stats.get("load_result", {})
+	if not core_compiled.is_empty():
+		state["compiled"] = core_compiled
 	state["active_node_ids"] = (core_island.get("node_set", {}) as Dictionary).duplicate()
 	var active_edges: Dictionary = {}
 	for raw_edge_id in core_island.get("edges", []):
@@ -845,11 +887,14 @@ static func _prune_state_to_core(state: Dictionary, core_island: Dictionary, cor
 	for raw_panel_id in core_island.get("panels", []):
 		active_panels[str(raw_panel_id)] = true
 	state["active_panel_ids"] = active_panels
-	var metrics := StructuralGeometryScript.build_metrics(
-		core_design,
-		state.get("shipbuilding_config", {}),
-		state.get("combat_config", {})
-	)
+	var metrics: Dictionary = compiled_geometry
+	if metrics.is_empty():
+		metrics = StructuralGeometryScript.build_metrics(
+			core_design,
+			state.get("shipbuilding_config", {}),
+			state.get("combat_config", {})
+		)
+	state["compiled_geometry"] = metrics
 	var new_edge_metrics: Dictionary = metrics.get("edge_metrics", {})
 	var merged_edge_metrics: Dictionary = (state.get("edge_metrics", {}) as Dictionary).duplicate()
 	for edge_id in _sorted_keys(new_edge_metrics):

@@ -6,6 +6,7 @@ const ModuleMountSystemScript = preload("res://scripts/shipbuilding/module_mount
 const MaterialLibraryScript = preload("res://scripts/shipbuilding/material_library.gd")
 const SkeletonGraphScript = preload("res://scripts/shipbuilding/skeleton_graph.gd")
 const PanelSystemScript = preload("res://scripts/shipbuilding/panel_system.gd")
+const ShipDesignScript = preload("res://scripts/shipbuilding/ship_design.gd")
 
 const DETAIL_FULL := "full"
 const DETAIL_REDUCED := "reduced"
@@ -24,6 +25,11 @@ static func build(parent: Node3D, options: Dictionary) -> Dictionary:
 		"module_nodes": {},
 		"node_nodes": {},
 		"weapon_pivots": {},
+		"signatures": {},
+		"material_cache": {},
+		"silhouette_node": null,
+		"reused": 0,
+		"rebuilt": 0,
 		"bounds_min": Vector3(INF, INF, INF),
 		"bounds_max": Vector3(-INF, -INF, -INF),
 		"counts": {"girders": 0, "panels": 0, "modules": 0, "joints": 0, "silhouette": 0}
@@ -41,6 +47,8 @@ static func build(parent: Node3D, options: Dictionary) -> Dictionary:
 	var team_color = options.get("team_color", null)
 	var selection_type := str(options.get("selection_type", ""))
 	var selection_id := str(options.get("selection_id", ""))
+	var hover_type := str(options.get("hover_type", ""))
+	var hover_id := str(options.get("hover_id", ""))
 	var show_nodes := bool(options.get("show_nodes", true))
 	var show_panels := bool(options.get("show_panels", true))
 	var show_modules := bool(options.get("show_modules", true))
@@ -70,16 +78,20 @@ static func build(parent: Node3D, options: Dictionary) -> Dictionary:
 		centroid /= float(node_positions.size())
 
 	var material_cache: Dictionary = {}
+	result["material_cache"] = material_cache
 	for edge_id in _sorted_keys(edge_metrics):
 		var metric: Dictionary = edge_metrics[edge_id]
 		var holder := _build_girder(metric, visuals, detail, team_color, offset, material_cache)
 		if holder == null:
 			continue
-		if selection_type == "edge" and selection_id == edge_id:
-			tint_holder(holder, _selection_color(visuals), float(visuals.get("selection", {}).get("emission", 1.0)))
+		var selected := selection_type == "edge" and selection_id == edge_id
+		var hovered := hover_type == "edge" and hover_id == edge_id
+		_apply_tint_state(holder, selected, hovered, visuals)
 		root.add_child(holder)
 		result["edge_nodes"][edge_id] = holder
+		result["signatures"]["edge:" + edge_id] = _edge_signature(metric, selected, hovered, team_color)
 		result["counts"]["girders"] = int(result["counts"]["girders"]) + 1
+		result["rebuilt"] = int(result["rebuilt"]) + 1
 
 	if show_panels:
 		for panel_id in _sorted_keys(panel_metrics):
@@ -87,11 +99,14 @@ static func build(parent: Node3D, options: Dictionary) -> Dictionary:
 			var holder := _build_panel(metric, visuals, detail, team_color, offset, centroid, material_cache)
 			if holder == null:
 				continue
-			if selection_type == "panel" and selection_id == panel_id:
-				tint_holder(holder, _selection_color(visuals), float(visuals.get("selection", {}).get("emission", 1.0)))
+			var selected := selection_type == "panel" and selection_id == panel_id
+			var hovered := hover_type == "panel" and hover_id == panel_id
+			_apply_tint_state(holder, selected, hovered, visuals)
 			root.add_child(holder)
 			result["panel_nodes"][panel_id] = holder
+			result["signatures"]["panel:" + panel_id] = _panel_signature(metric, centroid, selected, hovered, team_color)
 			result["counts"]["panels"] = int(result["counts"]["panels"]) + 1
+			result["rebuilt"] = int(result["rebuilt"]) + 1
 
 	var resolved_modules: Array = []
 	if show_modules and not components.is_empty():
@@ -103,16 +118,18 @@ static func build(parent: Node3D, options: Dictionary) -> Dictionary:
 				continue
 			var module_id := str(module.get("id", ""))
 			var node_id := str(module.get("node", ""))
-			var ordinal := int(ordinals.get(node_id, 0))
-			ordinals[node_id] = ordinal + 1
+			var ordinal := _module_ordinal(module, ordinals)
 			var holder := _build_module(module, ordinal, visuals, detail, team_color, offset, material_cache)
 			if holder == null:
 				continue
-			if selection_type == "module" and selection_id == module_id:
-				tint_holder(holder, _selection_color(visuals), float(visuals.get("selection", {}).get("emission", 1.0)))
+			var selected := selection_type == "module" and selection_id == module_id
+			var hovered := hover_type == "module" and hover_id == module_id
+			_apply_tint_state(holder, selected, hovered, visuals)
 			root.add_child(holder)
 			result["module_nodes"][module_id] = holder
+			result["signatures"]["module:" + module_id] = _module_signature(module, ordinal, selected, hovered, team_color)
 			result["counts"]["modules"] = int(result["counts"]["modules"]) + 1
+			result["rebuilt"] = int(result["rebuilt"]) + 1
 			if str(module.get("category", "")) == "weapon":
 				result["weapon_pivots"][module_id] = holder.get_meta("pivot_info", {})
 
@@ -121,22 +138,307 @@ static func build(parent: Node3D, options: Dictionary) -> Dictionary:
 		var core_id := MaterialLibraryScript.get_core_node_id(config)
 		for node_id in _sorted_keys(node_positions):
 			var position: Vector3 = node_positions[node_id] - offset
-			var color := PaletteData.resolve(str(joint_config.get("core_color", "palette:ship.joint.core")), PaletteData.color("ship.joint.core")) if node_id == core_id else PaletteData.resolve(str(joint_config.get("color", "palette:ship.joint")), PaletteData.color("ship.joint"))
-			if selection_type == "node" and selection_id == node_id:
-				color = _selection_color(visuals)
+			var selected := selection_type == "node" and selection_id == node_id
+			var hovered := hover_type == "node" and hover_id == node_id
+			var color := _joint_color(joint_config, node_id == core_id, selected, hovered, visuals)
 			var joint := _make_joint(joint_config, color, detail)
 			joint.position = position
 			root.add_child(joint)
 			result["node_nodes"][node_id] = joint
+			result["signatures"]["node:" + node_id] = _node_signature(position, node_id == core_id, selected, hovered)
 			result["counts"]["joints"] = int(result["counts"]["joints"]) + 1
+			result["rebuilt"] = int(result["rebuilt"]) + 1
 
 	if show_silhouette:
 		var silhouette := _build_silhouette(node_positions, visuals, offset)
 		if silhouette != null:
 			root.add_child(silhouette)
+			result["silhouette_node"] = silhouette
+			result["signatures"]["silhouette"] = _silhouette_signature(node_positions)
 			result["counts"]["silhouette"] = 1
+			result["rebuilt"] = int(result["rebuilt"]) + 1
 
 	return result
+
+## Update an existing visual tree in place. Unchanged part holders are reused
+## and only parts whose geometry, detail, selection, or hover state changed are
+## rebuilt, so committed edits do not recreate the whole ship.
+static func refresh(parent: Node3D, previous: Dictionary, options: Dictionary) -> Dictionary:
+	if parent == null:
+		return build(parent, options)
+	var previous_root = previous.get("root", null)
+	if not (previous_root is Node3D) or not is_instance_valid(previous_root) or (previous_root as Node3D).get_parent() != parent:
+		return build(parent, options)
+	var design = options.get("design", null)
+	if design == null:
+		return build(parent, options)
+	var root: Node3D = previous_root
+	var result := {
+		"root": root,
+		"edge_nodes": {},
+		"panel_nodes": {},
+		"module_nodes": {},
+		"node_nodes": {},
+		"weapon_pivots": {},
+		"signatures": {},
+		"material_cache": {},
+		"silhouette_node": null,
+		"reused": 0,
+		"rebuilt": 0,
+		"bounds_min": Vector3(INF, INF, INF),
+		"bounds_max": Vector3(-INF, -INF, -INF),
+		"counts": {"girders": 0, "panels": 0, "modules": 0, "joints": 0, "silhouette": 0}
+	}
+	var config: Dictionary = options.get("config", {})
+	var combat_config: Dictionary = options.get("combat_config", {})
+	var components: Dictionary = options.get("components", {})
+	var detail := str(options.get("detail", DETAIL_FULL))
+	var offset: Vector3 = options.get("offset", Vector3.ZERO)
+	var team_color = options.get("team_color", null)
+	var selection_type := str(options.get("selection_type", ""))
+	var selection_id := str(options.get("selection_id", ""))
+	var hover_type := str(options.get("hover_type", ""))
+	var hover_id := str(options.get("hover_id", ""))
+	var show_nodes := bool(options.get("show_nodes", true))
+	var show_panels := bool(options.get("show_panels", true))
+	var show_modules := bool(options.get("show_modules", true))
+	var show_silhouette := bool(options.get("silhouette", false))
+	var visuals: Dictionary = MaterialLibraryScript.load_config(config).get("visuals", {})
+	var previous_signatures: Dictionary = previous.get("signatures", {})
+	var material_cache: Dictionary = previous.get("material_cache", {})
+	result["material_cache"] = material_cache
+	var metrics: Dictionary = options.get("metrics", {})
+	if metrics.is_empty():
+		metrics = StructuralGeometryScript.build_metrics(design, config, combat_config)
+	var edge_metrics: Dictionary = metrics.get("edge_metrics", {})
+	var panel_metrics: Dictionary = metrics.get("panel_metrics", {})
+	var node_positions := _node_positions(design)
+	for node_id in _sorted_keys(node_positions):
+		_expand_bounds(result, node_positions[node_id])
+	var centroid := Vector3.ZERO
+	if not node_positions.is_empty():
+		for node_id in node_positions.keys():
+			centroid += node_positions[node_id]
+		centroid /= float(node_positions.size())
+
+	var previous_edges: Dictionary = previous.get("edge_nodes", {})
+	for edge_id in _sorted_keys(edge_metrics):
+		var metric: Dictionary = edge_metrics[edge_id]
+		var selected := selection_type == "edge" and selection_id == edge_id
+		var hovered := hover_type == "edge" and hover_id == edge_id
+		var signature := _edge_signature(metric, selected, hovered, team_color)
+		var holder = _take_reusable_holder(previous_edges.get(edge_id, null), str(previous_signatures.get("edge:" + edge_id, "")), signature, root)
+		if holder == null:
+			holder = _build_girder(metric, visuals, detail, team_color, offset, material_cache)
+			if holder == null:
+				continue
+			_apply_tint_state(holder, selected, hovered, visuals)
+			root.add_child(holder)
+			result["rebuilt"] = int(result["rebuilt"]) + 1
+		else:
+			result["reused"] = int(result["reused"]) + 1
+		result["edge_nodes"][edge_id] = holder
+		result["signatures"]["edge:" + edge_id] = signature
+		result["counts"]["girders"] = int(result["counts"]["girders"]) + 1
+	_free_stale(previous_edges, result["edge_nodes"], root)
+
+	var previous_panels: Dictionary = previous.get("panel_nodes", {})
+	if show_panels:
+		for panel_id in _sorted_keys(panel_metrics):
+			var metric: Dictionary = panel_metrics[panel_id]
+			var selected := selection_type == "panel" and selection_id == panel_id
+			var hovered := hover_type == "panel" and hover_id == panel_id
+			var signature := _panel_signature(metric, centroid, selected, hovered, team_color)
+			var holder = _take_reusable_holder(previous_panels.get(panel_id, null), str(previous_signatures.get("panel:" + panel_id, "")), signature, root)
+			if holder == null:
+				holder = _build_panel(metric, visuals, detail, team_color, offset, centroid, material_cache)
+				if holder == null:
+					continue
+				_apply_tint_state(holder, selected, hovered, visuals)
+				root.add_child(holder)
+				result["rebuilt"] = int(result["rebuilt"]) + 1
+			else:
+				result["reused"] = int(result["reused"]) + 1
+			result["panel_nodes"][panel_id] = holder
+			result["signatures"]["panel:" + panel_id] = signature
+			result["counts"]["panels"] = int(result["counts"]["panels"]) + 1
+	_free_stale(previous_panels, result["panel_nodes"], root)
+
+	var previous_modules: Dictionary = previous.get("module_nodes", {})
+	if show_modules and not components.is_empty():
+		var resolved_modules: Array = ModuleMountSystemScript.resolve_modules(design, components, config)
+		var ordinals: Dictionary = {}
+		for raw_module in resolved_modules:
+			var module: Dictionary = raw_module
+			if not bool(module.get("node_valid", false)) or not bool(module.get("component_valid", false)):
+				continue
+			var module_id := str(module.get("id", ""))
+			var ordinal := _module_ordinal(module, ordinals)
+			var selected := selection_type == "module" and selection_id == module_id
+			var hovered := hover_type == "module" and hover_id == module_id
+			var signature := _module_signature(module, ordinal, selected, hovered, team_color)
+			var holder = _take_reusable_holder(previous_modules.get(module_id, null), str(previous_signatures.get("module:" + module_id, "")), signature, root)
+			if holder == null:
+				holder = _build_module(module, ordinal, visuals, detail, team_color, offset, material_cache)
+				if holder == null:
+					continue
+				_apply_tint_state(holder, selected, hovered, visuals)
+				root.add_child(holder)
+				result["rebuilt"] = int(result["rebuilt"]) + 1
+			else:
+				result["reused"] = int(result["reused"]) + 1
+			result["module_nodes"][module_id] = holder
+			result["signatures"]["module:" + module_id] = signature
+			result["counts"]["modules"] = int(result["counts"]["modules"]) + 1
+			if str(module.get("category", "")) == "weapon":
+				result["weapon_pivots"][module_id] = holder.get_meta("pivot_info", {})
+	_free_stale(previous_modules, result["module_nodes"], root)
+
+	var previous_nodes: Dictionary = previous.get("node_nodes", {})
+	if show_nodes:
+		var joint_config: Dictionary = visuals.get("node_joint", {})
+		var core_id := MaterialLibraryScript.get_core_node_id(config)
+		for node_id in _sorted_keys(node_positions):
+			var position: Vector3 = node_positions[node_id] - offset
+			var is_core := node_id == core_id
+			var selected := selection_type == "node" and selection_id == node_id
+			var hovered := hover_type == "node" and hover_id == node_id
+			var signature := _node_signature(position, is_core, selected, hovered)
+			var joint = _take_reusable_holder(previous_nodes.get(node_id, null), str(previous_signatures.get("node:" + node_id, "")), signature, root)
+			if joint == null:
+				joint = _make_joint(joint_config, _joint_color(joint_config, is_core, selected, hovered, visuals), detail)
+				joint.position = position
+				root.add_child(joint)
+				result["rebuilt"] = int(result["rebuilt"]) + 1
+			else:
+				result["reused"] = int(result["reused"]) + 1
+			result["node_nodes"][node_id] = joint
+			result["signatures"]["node:" + node_id] = signature
+			result["counts"]["joints"] = int(result["counts"]["joints"]) + 1
+	_free_stale(previous_nodes, result["node_nodes"], root)
+
+	var previous_silhouette = previous.get("silhouette_node", null)
+	var silhouette_signature := _silhouette_signature(node_positions)
+	if show_silhouette and node_positions.size() >= 3:
+		var silhouette = _take_reusable_holder(previous_silhouette, str(previous_signatures.get("silhouette", "")), silhouette_signature, root)
+		if silhouette == null:
+			silhouette = _build_silhouette(node_positions, visuals, offset)
+			if silhouette != null:
+				root.add_child(silhouette)
+				result["rebuilt"] = int(result["rebuilt"]) + 1
+		else:
+			result["reused"] = int(result["reused"]) + 1
+		if silhouette != null:
+			result["silhouette_node"] = silhouette
+			result["signatures"]["silhouette"] = silhouette_signature
+			result["counts"]["silhouette"] = 1
+	elif previous_silhouette is Node3D and is_instance_valid(previous_silhouette) and (previous_silhouette as Node3D).get_parent() == root:
+		root.remove_child(previous_silhouette)
+		previous_silhouette.queue_free()
+
+	return result
+
+static func _module_ordinal(module: Dictionary, ordinals: Dictionary) -> int:
+	var node_id := str(module.get("node", ""))
+	var normal_face := str(module.get("normal_face", ""))
+	var key := "%s:%s" % [node_id, normal_face]
+	var next_ordinal := int(ordinals.get(key, 0))
+	var ordinal := int(module.get("port_ordinal", -1))
+	if ordinal < 0:
+		ordinal = next_ordinal
+	ordinals[key] = maxi(next_ordinal, ordinal + 1)
+	return ordinal
+
+static func _joint_color(joint_config: Dictionary, is_core: bool, selected: bool, hovered: bool, visuals: Dictionary) -> Color:
+	if selected:
+		return _selection_color(visuals)
+	if hovered:
+		return PaletteData.color("ship.hover")
+	if is_core:
+		return PaletteData.resolve(str(joint_config.get("core_color", "palette:ship.joint.core")), PaletteData.color("ship.joint.core"))
+	return PaletteData.resolve(str(joint_config.get("color", "palette:ship.joint")), PaletteData.color("ship.joint"))
+
+static func _apply_tint_state(holder: Node3D, selected: bool, hovered: bool, visuals: Dictionary) -> void:
+	if holder == null:
+		return
+	if selected:
+		tint_holder(holder, _selection_color(visuals), float(visuals.get("selection", {}).get("emission", 1.0)))
+	elif hovered:
+		tint_holder(holder, PaletteData.color("ship.hover"), 0.9)
+
+static func _take_reusable_holder(old_holder, old_signature: String, new_signature: String, root: Node3D):
+	if old_holder is Node3D and is_instance_valid(old_holder) and (old_holder as Node3D).get_parent() == root and old_signature == new_signature:
+		return old_holder
+	if old_holder is Node3D and is_instance_valid(old_holder) and (old_holder as Node3D).get_parent() == root:
+		root.remove_child(old_holder)
+		old_holder.queue_free()
+	return null
+
+static func _free_stale(previous: Dictionary, current: Dictionary, root: Node3D) -> void:
+	for raw_id in previous.keys():
+		var id := str(raw_id)
+		if current.has(id):
+			continue
+		var old = previous[raw_id]
+		if old is Node3D and is_instance_valid(old) and (old as Node3D).get_parent() == root:
+			root.remove_child(old)
+			old.queue_free()
+
+static func _state_signature(selected: bool, hovered: bool) -> String:
+	return "%s%s" % ["1" if selected else "0", "1" if hovered else "0"]
+
+static func _edge_signature(metric: Dictionary, selected: bool, hovered: bool, team_color) -> String:
+	var parts := PackedStringArray([
+		str(metric.get("a", Vector3.ZERO)),
+		str(metric.get("b", Vector3.ZERO)),
+		str(metric.get("girder_type", "")),
+		str(metric.get("material", "")),
+		_state_signature(selected, hovered),
+		str(team_color)
+	])
+	return "|".join(parts)
+
+static func _panel_signature(metric: Dictionary, centroid: Vector3, selected: bool, hovered: bool, team_color) -> String:
+	var parts := PackedStringArray([
+		str(metric.get("center", Vector3.ZERO)),
+		str(metric.get("half_extents", Vector3.ZERO)),
+		str(metric.get("basis", Basis.IDENTITY)),
+		str(metric.get("material", "")),
+		str(centroid),
+		_state_signature(selected, hovered),
+		str(team_color)
+	])
+	return "|".join(parts)
+
+static func _module_signature(module: Dictionary, ordinal: int, selected: bool, hovered: bool, team_color) -> String:
+	var component: Dictionary = module.get("component", {})
+	var parts := PackedStringArray([
+		str(module.get("id", "")),
+		str(module.get("node", "")),
+		str(module.get("type", "")),
+		str(module.get("category", "")),
+		str(module.get("combat_normal", Vector3.ZERO)),
+		str(module.get("combat_origin", Vector3.ZERO)),
+		str(ordinal),
+		str(component.get("damage", 0.0)),
+		_state_signature(selected, hovered),
+		str(team_color)
+	])
+	return "|".join(parts)
+
+static func _node_signature(position: Vector3, is_core: bool, selected: bool, hovered: bool) -> String:
+	var parts := PackedStringArray([
+		str(position),
+		str(is_core),
+		_state_signature(selected, hovered)
+	])
+	return "|".join(parts)
+
+static func _silhouette_signature(node_positions: Dictionary) -> String:
+	var parts := PackedStringArray()
+	for node_id in _sorted_keys(node_positions):
+		parts.append("%s=%s" % [node_id, str(node_positions[node_id])])
+	return "|".join(parts)
 
 static func combat_to_graph_basis() -> Basis:
 	return Basis(Vector3(0.0, 0.0, 1.0), Vector3(0.0, 1.0, 0.0), Vector3(-1.0, 0.0, 0.0))
@@ -455,6 +757,119 @@ static func _build_module(module: Dictionary, ordinal: int, visuals: Dictionary,
 			_add_box(holder, size, Transform3D.IDENTITY, material)
 	return holder
 
+static func build_part_preview(parent: Node3D, candidate, options: Dictionary = {}) -> Node3D:
+	if parent == null or candidate == null or candidate.part == null:
+		return null
+	var config: Dictionary = options.get("config", {})
+	var data := MaterialLibraryScript.load_config(config)
+	var combat_config: Dictionary = options.get("combat_config", {})
+	if combat_config.is_empty():
+		combat_config = ShipCalculator.get_combat_data()
+	var components: Dictionary = options.get("components", {})
+	var visuals: Dictionary = data.get("visuals", {})
+	var temp := ShipDesignScript.new()
+	temp.version = 3
+	temp.grid_unit = maxf(float(data.get("grid_unit", 0.5)), 0.0001)
+	temp.hull_id = str(options.get("hull_id", ""))
+	temp.hull_class = temp.hull_id
+	var preview: Dictionary = candidate.preview
+	var kind := str(preview.get("kind", ""))
+	var cache: Dictionary = {}
+	var part_holder: Node3D = null
+	var centroid := Vector3.ZERO
+	match kind:
+		"girder":
+			var a: Vector3 = preview.get("a", Vector3.ZERO)
+			var b: Vector3 = preview.get("b", Vector3(0.5, 0.0, 0.0))
+			if a.distance_to(b) <= EPSILON:
+				return null
+			temp.nodes.append(SkeletonGraphScript._make_node("preview_a", a))
+			temp.nodes.append(SkeletonGraphScript._make_node("preview_b", b))
+			temp.edges.append({
+				"id": "preview_edge",
+				"a": "preview_a",
+				"b": "preview_b",
+				"material": str(preview.get("material_id", "steel")),
+				"girder_type": str(preview.get("girder_type", "i_beam")),
+				"section_rating": 0.0
+			})
+			centroid = (a + b) * 0.5
+			var metrics := StructuralGeometryScript.build_metrics(temp, data, combat_config)
+			part_holder = _build_girder(metrics.get("edge_metrics", {}).get("preview_edge", {}), visuals, DETAIL_FULL, null, Vector3.ZERO, cache)
+		"panel":
+			var a: Vector3 = preview.get("a", Vector3(-0.5, 0.0, 0.0))
+			var b: Vector3 = preview.get("b", Vector3(0.5, 0.0, 0.0))
+			temp.nodes.append(SkeletonGraphScript._make_node("preview_a", a))
+			temp.nodes.append(SkeletonGraphScript._make_node("preview_b", b))
+			temp.edges.append({
+				"id": "preview_edge",
+				"a": "preview_a",
+				"b": "preview_b",
+				"material": "steel",
+				"girder_type": "i_beam",
+				"section_rating": 0.0
+			})
+			temp.panels.append({
+				"id": "preview_panel",
+				"edge": "preview_edge",
+				"face": str(preview.get("face", "+z")),
+				"material": str(preview.get("material_id", "steel")),
+				"thickness": float(preview.get("thickness", 0.1))
+			})
+			centroid = PanelSystemScript.graph_to_combat_vector((a + b) * 0.5)
+			var metrics := StructuralGeometryScript.build_metrics(temp, data, combat_config)
+			part_holder = _build_panel(metrics.get("panel_metrics", {}).get("preview_panel", {}), visuals, DETAIL_FULL, null, Vector3.ZERO, centroid, cache)
+		"module":
+			var node_id := str(preview.get("node_id", "preview_node"))
+			temp.nodes.append(SkeletonGraphScript._make_node(node_id, Vector3.ZERO))
+			temp.modules.append({
+				"id": "preview_module",
+				"node": node_id,
+				"type": str(preview.get("component_id", "")),
+				"normal": SkeletonGraphScript.vector_to_array(preview.get("normal", Vector3.RIGHT)),
+				"port_ordinal": int(preview.get("ordinal", 0))
+			})
+			var resolved := ModuleMountSystemScript.resolve_modules(temp, components, data)
+			if resolved.is_empty():
+				return null
+			part_holder = _build_module(resolved[0], int(preview.get("ordinal", 0)), visuals, DETAIL_FULL, null, Vector3.ZERO, cache)
+		"node":
+			var node_joint: Dictionary = visuals.get("node_joint", {})
+			var joint_color := PaletteData.resolve(str(node_joint.get("color", "palette:ship.joint")), PaletteData.color("ship.joint"))
+			part_holder = Node3D.new()
+			part_holder.add_child(_make_joint(node_joint, joint_color, DETAIL_FULL))
+		_:
+			return null
+	if part_holder == null:
+		return null
+	var holder := Node3D.new()
+	holder.name = "ActualPartPreview"
+	holder.basis = combat_to_graph_basis()
+	if kind == "module":
+		holder.position = candidate.target.get("position", Vector3.ZERO)
+	parent.add_child(holder)
+	holder.add_child(part_holder)
+	return holder
+
+static func apply_preview_material(holder: Node3D, color: Color, alpha: float, emission: float = 0.35) -> void:
+	if holder == null or not is_instance_valid(holder):
+		return
+	for raw_child in holder.find_children("*", "MeshInstance3D", true, false):
+		var instance := raw_child as MeshInstance3D
+		if instance == null:
+			continue
+		var material := StandardMaterial3D.new()
+		material.albedo_color = PaletteData.with_alpha(color, alpha)
+		material.metallic = 0.35
+		material.roughness = 0.38
+		material.emission_enabled = true
+		material.emission = color
+		material.emission_energy_multiplier = emission
+		material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		material.cull_mode = BaseMaterial3D.CULL_DISABLED
+		instance.material_override = material
+		instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
 static func _make_joint(joint_config: Dictionary, color: Color, detail: String) -> MeshInstance3D:
 	var mesh := SphereMesh.new()
 	mesh.radius = maxf(float(joint_config.get("radius", 0.135)), 0.02)
@@ -626,4 +1041,3 @@ static func tint_holder(holder: Node3D, color: Color, emission: float) -> void:
 			(child as MeshInstance3D).material_override = material
 		elif child is Node3D:
 			tint_holder(child, color, emission)
-

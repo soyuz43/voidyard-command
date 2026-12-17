@@ -39,6 +39,8 @@ func _run() -> void:
 	_main = MainScene.instantiate()
 	add_child(_main)
 	await _frames(8)
+	_main._hide_menu()
+	await _frames(4)
 
 	var shipyard = _main._current_screen
 	await _capture_shipyard(shipyard)

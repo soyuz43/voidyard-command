@@ -192,6 +192,10 @@ func _apply_stock_fleet_favorites() -> void:
 		fleet["favorite"] = bool(_stock_fleet_favorites.get(fleet_id, bool(fleet.get("favorite", false))))
 
 func _refresh_load_warnings() -> void:
+	for design in all_designs():
+		var blueprint_error := str(design.get("load_error", ""))
+		if not blueprint_error.is_empty():
+			load_warnings.append("Design '%s' could not be loaded cleanly: %s" % [str(design.get("name", design.get("id", "Unknown"))), blueprint_error])
 	for fleet in all_fleets():
 		var fleet_name := str(fleet.get("name", "Unnamed Fleet"))
 		var slots: Array = fleet.get("slots", [])
@@ -224,8 +228,13 @@ func _now() -> String:
 static func normalize_design_record(raw: Dictionary, force_stock: bool = false, shipbuilding_config: Dictionary = {}) -> Dictionary:
 	var raw_blueprint = raw.get("blueprint", {})
 	var blueprint: Dictionary = {}
+	var load_error := str(raw.get("load_error", ""))
 	if raw_blueprint is Dictionary:
-		blueprint = _canonical_blueprint(raw_blueprint, str(raw.get("hull_class", "")), shipbuilding_config)
+		var validation := BlueprintSerializer.validate_payload(raw_blueprint, shipbuilding_config)
+		if bool(validation.get("valid", false)):
+			blueprint = _canonical_blueprint(raw_blueprint, str(raw.get("hull_class", "")), shipbuilding_config)
+		elif load_error.is_empty():
+			load_error = " | ".join(validation.get("errors", []))
 	var hull_class := str(raw.get("hull_class", blueprint.get("hull_class", "")))
 	var record_id := str(raw.get("id", raw.get("design_id", "")))
 	var tags := _normalize_tags(raw.get("tags", []))
@@ -240,6 +249,7 @@ static func normalize_design_record(raw: Dictionary, force_stock: bool = false, 
 		"tags": tags,
 		"notes": str(raw.get("notes", "")),
 		"favorite": bool(raw.get("favorite", false)),
+		"load_error": load_error,
 		"created_at": created_at,
 		"updated_at": updated_at
 	}
@@ -279,19 +289,9 @@ static func normalize_fleet_record(raw: Dictionary, force_stock: bool = false) -
 static func _canonical_blueprint(raw_blueprint: Dictionary, hull_class: String, shipbuilding_config: Dictionary) -> Dictionary:
 	if raw_blueprint.is_empty():
 		return {}
-	if int(raw_blueprint.get("version", 0)) == 2 and raw_blueprint.has("nodes"):
-		var blueprint := raw_blueprint.duplicate(true)
-		if str(blueprint.get("hull_class", "")).is_empty():
-			blueprint["hull_class"] = hull_class
-		if not blueprint.has("grid_unit"):
-			blueprint["grid_unit"] = 0.5
-		for key in ["nodes", "edges", "panels", "modules"]:
-			if not (blueprint.get(key, []) is Array):
-				blueprint[key] = []
-		if not (blueprint.get("fatigue", {}) is Dictionary):
-			blueprint["fatigue"] = {}
-		return blueprint
 	var design := ShipDesign.from_dict(raw_blueprint, shipbuilding_config)
+	if not design.load_error.is_empty():
+		return {}
 	var canonical := BlueprintSerializer.to_dict(design, shipbuilding_config)
 	if str(canonical.get("hull_class", "")).is_empty():
 		canonical["hull_class"] = hull_class
@@ -394,22 +394,46 @@ static func blueprint_record_to_model(record: Dictionary, shipbuilding_config: D
 	model.name = str(record.get("name", "Unnamed Design"))
 	model.hull_id = str(record.get("hull_class", ""))
 	model.hull_class = model.hull_id
+	model.load_error = str(record.get("load_error", ""))
 	return model
 
 static func evaluate_blueprint(record: Dictionary, hulls: Dictionary, components: Dictionary, combat_config: Dictionary = {}, shipbuilding_config: Dictionary = {}) -> Dictionary:
 	var hull_class := str(record.get("hull_class", ""))
 	var hull: Dictionary = hulls.get(hull_class, {})
+	if not str(record.get("load_error", "")).is_empty():
+		return {
+			"hull": hull,
+			"model": null,
+			"stats": {},
+			"validation": {"valid": false, "errors": [str(record.get("load_error", "Malformed blueprint."))], "warnings": []},
+			"compiled": {}
+		}
 	if hull.is_empty():
 		return {
 			"hull": {},
 			"model": null,
 			"stats": {},
-			"validation": {"valid": false, "errors": ["Unknown hull class '%s'." % hull_class], "warnings": []}
+			"validation": {"valid": false, "errors": ["Unknown hull class '%s'." % hull_class], "warnings": []},
+			"compiled": {}
 		}
 	var model := blueprint_record_to_model(record, shipbuilding_config)
-	var stats := ShipCalculator.calculate_design(hull, model, components, combat_config, shipbuilding_config)
-	var validation := ShipCalculator.validate_graph(hull, stats, model, shipbuilding_config)
-	return {"hull": hull, "model": model, "stats": stats, "validation": validation}
+	var compiled := BlueprintCompiler.compile(model, {
+		"config": shipbuilding_config,
+		"components": components,
+		"combat_config": combat_config,
+		"hulls": hulls
+	})
+	var compiled_hull: Dictionary = compiled.get("hull", {})
+	if compiled_hull.is_empty():
+		compiled_hull = hull
+	var compiled_model = compiled.get("design", model)
+	return {
+		"hull": compiled_hull,
+		"model": compiled_model,
+		"stats": compiled.get("stats", {}),
+		"validation": compiled.get("validation", {}),
+		"compiled": compiled
+	}
 
 static func validate_fleet_with_evaluations(fleet: Dictionary, design_records: Dictionary, evaluations: Dictionary, supported_sizes: Array) -> Dictionary:
 	var blocking_errors: Array[String] = []

@@ -3,6 +3,11 @@ extends RefCounted
 
 const HULLS_PATH := "res://data/hulls.json"
 const COMPONENTS_PATH := "res://data/components.json"
+const CURRENT_VERSION := 3
+const MIN_SUPPORTED_VERSION := 1
+const VALID_FACES := ["+x", "-x", "+y", "-y", "+z", "-z"]
+
+static var last_load_error := ""
 
 static func to_dict(source, config: Dictionary = {}) -> Dictionary:
 	var data := MaterialLibrary.load_config(config)
@@ -15,7 +20,7 @@ static func to_dict(source, config: Dictionary = {}) -> Dictionary:
 	var modules: Array = _canonical_modules(_read(source, "modules", []), precision)
 	var fatigue := _canonical_fatigue(_read(source, "fatigue", {}), precision)
 	return {
-		"version": 2,
+		"version": CURRENT_VERSION,
 		"hull_class": hull_class,
 		"grid_unit": SkeletonGraph.fixed_float(grid_unit, precision),
 		"nodes": nodes,
@@ -51,8 +56,16 @@ static func from_storage_dict(storage: Dictionary, config: Dictionary = {}) -> D
 	return blueprint
 
 static func from_dict(data: Dictionary, config: Dictionary = {}) -> Dictionary:
+	last_load_error = ""
 	if is_v1_blueprint(data):
 		return migrate_v1(data, config)
+	if not is_supported(data):
+		last_load_error = "Unsupported blueprint version %s." % str(data.get("version", "unknown"))
+		return {}
+	var validation := validate_payload(data)
+	if not bool(validation.get("valid", false)):
+		last_load_error = " | ".join(validation.get("errors", []))
+		return {}
 	var metadata := {
 		"design_id": str(data.get("design_id", "")),
 		"name": str(data.get("name", "Unnamed Design"))
@@ -67,6 +80,72 @@ static func is_v1_blueprint(data: Dictionary) -> bool:
 	if data.has("assignments"):
 		return true
 	return int(data.get("version", 0)) == 1
+
+static func is_supported(data: Dictionary) -> bool:
+	if data.is_empty():
+		return false
+	if is_v1_blueprint(data):
+		return true
+	var version := int(data.get("version", 0))
+	if version >= MIN_SUPPORTED_VERSION and version <= CURRENT_VERSION:
+		return true
+	return version == 0 and data.has("nodes")
+
+static func validate_payload(data: Dictionary, config: Dictionary = {}) -> Dictionary:
+	var errors: Array[String] = []
+	if data.is_empty():
+		errors.append("Blueprint data is empty.")
+	elif not is_supported(data):
+		errors.append("Unsupported blueprint version %s; supported versions are 1 through %d." % [str(data.get("version", "unknown")), CURRENT_VERSION])
+	elif not is_v1_blueprint(data):
+		if not data.has("nodes") or not (data.get("nodes", []) is Array):
+			errors.append("Blueprint 'nodes' must be an array.")
+		if data.has("edges") and not (data.get("edges", []) is Array):
+			errors.append("Blueprint 'edges' must be an array.")
+		if data.has("panels") and not (data.get("panels", []) is Array):
+			errors.append("Blueprint 'panels' must be an array.")
+		if data.has("modules") and not (data.get("modules", []) is Array):
+			errors.append("Blueprint 'modules' must be an array.")
+		if data.has("fatigue") and not (data.get("fatigue", {}) is Dictionary):
+			errors.append("Blueprint 'fatigue' must be an object.")
+		var node_ids: Dictionary = {}
+		for raw_node in data.get("nodes", []):
+			if not (raw_node is Dictionary):
+				errors.append("Blueprint contains a non-object node entry.")
+				continue
+			var node: Dictionary = raw_node
+			var node_id := str(node.get("id", ""))
+			if node_id.is_empty():
+				errors.append("Blueprint contains a node without an ID.")
+			elif node_ids.has(node_id):
+				errors.append("Blueprint contains duplicate node ID '%s'." % node_id)
+			node_ids[node_id] = true
+			var pos = node.get("pos", [])
+			if not (pos is Array) or (pos as Array).size() < 3:
+				errors.append("Node '%s' has an invalid position." % node_id)
+		var edge_ids: Dictionary = {}
+		for raw_edge in data.get("edges", []):
+			if not (raw_edge is Dictionary):
+				errors.append("Blueprint contains a non-object edge entry.")
+				continue
+			var edge: Dictionary = raw_edge
+			var edge_id := str(edge.get("id", ""))
+			if edge_id.is_empty() or edge_ids.has(edge_id):
+				errors.append("Blueprint contains a missing or duplicate edge ID.")
+			edge_ids[edge_id] = true
+			if not node_ids.has(str(edge.get("a", ""))) or not node_ids.has(str(edge.get("b", ""))):
+				errors.append("Edge '%s' references a missing node." % edge_id)
+		for raw_panel in data.get("panels", []):
+			if not (raw_panel is Dictionary):
+				errors.append("Blueprint contains a non-object panel entry.")
+				continue
+			var panel: Dictionary = raw_panel
+			var face := SkeletonGraph.canonical_face_name(str(panel.get("face", "")))
+			if not VALID_FACES.has(face):
+				errors.append("Panel '%s' has an invalid face '%s'." % [str(panel.get("id", "")), face])
+			if not edge_ids.has(str(panel.get("edge", ""))):
+				errors.append("Panel '%s' references a missing edge." % str(panel.get("id", "")))
+	return {"valid": errors.is_empty(), "errors": errors}
 
 static func migrate_v1(payload: Dictionary, config: Dictionary = {}) -> Dictionary:
 	var data := MaterialLibrary.load_config(config)
@@ -236,10 +315,13 @@ static func _canonical_nodes(raw_nodes, precision: int) -> Array:
 			continue
 		var node: Dictionary = raw
 		var pos := SkeletonGraph.array_to_vector(node.get("pos", []))
-		result.append({
+		var canonical := {
 			"id": str(node.get("id", "")),
 			"pos": SkeletonGraph.vector_to_array(pos, precision)
-		})
+		}
+		if node.has("orientation"):
+			canonical["orientation"] = _canonical_vector_or_face(node.get("orientation"), precision)
+		result.append(canonical)
 	return result
 
 static func _canonical_edges(raw_edges, precision: int) -> Array:
@@ -252,14 +334,17 @@ static func _canonical_edges(raw_edges, precision: int) -> Array:
 		if not (raw is Dictionary):
 			continue
 		var edge: Dictionary = raw
-		result.append({
+		var canonical := {
 			"id": str(edge.get("id", "")),
 			"a": str(edge.get("a", "")),
 			"b": str(edge.get("b", "")),
 			"material": str(edge.get("material", "")),
 			"girder_type": str(edge.get("girder_type", "")),
 			"section_rating": SkeletonGraph.fixed_float(float(edge.get("section_rating", 0.0)), precision)
-		})
+		}
+		if edge.has("orientation"):
+			canonical["orientation"] = _canonical_vector_or_face(edge.get("orientation"), precision)
+		result.append(canonical)
 	return result
 
 static func _canonical_panels(raw_panels, precision: int) -> Array:
@@ -272,13 +357,16 @@ static func _canonical_panels(raw_panels, precision: int) -> Array:
 		if not (raw is Dictionary):
 			continue
 		var panel: Dictionary = raw
-		result.append({
+		var canonical := {
 			"id": str(panel.get("id", "")),
 			"edge": str(panel.get("edge", "")),
 			"face": SkeletonGraph.canonical_face_name(str(panel.get("face", ""))),
 			"material": str(panel.get("material", "")),
 			"thickness": SkeletonGraph.fixed_float(float(panel.get("thickness", 0.0)), precision)
-		})
+		}
+		if panel.has("port"):
+			canonical["port"] = str(panel.get("port", ""))
+		result.append(canonical)
 	return result
 
 static func _canonical_modules(raw_modules, precision: int) -> Array:
@@ -292,13 +380,27 @@ static func _canonical_modules(raw_modules, precision: int) -> Array:
 			continue
 		var module: Dictionary = raw
 		var normal := ModuleMountSystem.parse_normal(module.get("normal", "+x"))
-		result.append({
+		var canonical := {
 			"id": str(module.get("id", "")),
 			"node": str(module.get("node", "")),
 			"type": str(module.get("type", "")),
 			"normal": SkeletonGraph.vector_to_array(normal, precision)
-		})
+		}
+		if module.has("port"):
+			canonical["port"] = str(module.get("port", ""))
+		if module.has("port_ordinal"):
+			canonical["port_ordinal"] = int(module.get("port_ordinal", 0))
+		if module.has("orientation"):
+			canonical["orientation"] = _canonical_vector_or_face(module.get("orientation"), precision)
+		result.append(canonical)
 	return result
+
+static func _canonical_vector_or_face(raw, precision: int):
+	if raw is Array and (raw as Array).size() >= 3:
+		return SkeletonGraph.vector_to_array(SkeletonGraph.array_to_vector(raw), precision)
+	if raw is Vector3:
+		return SkeletonGraph.vector_to_array(raw, precision)
+	return SkeletonGraph.canonical_face_name(str(raw))
 
 static func _canonical_fatigue(raw_fatigue, precision: int) -> Dictionary:
 	var result: Dictionary = {}

@@ -11,6 +11,8 @@ var components: Dictionary = {}
 var components_by_category: Dictionary = {}
 var combat: Dictionary = {}
 var shipbuilding: Dictionary = {}
+var parts: Dictionary = {}
+var part_order: Array[String] = []
 var load_error: String = ""
 
 func _ready() -> void:
@@ -23,6 +25,8 @@ func reload() -> void:
 	components_by_category.clear()
 	combat.clear()
 	shipbuilding.clear()
+	parts.clear()
+	part_order.clear()
 	load_error = ""
 	for category in ShipCalculator.CATEGORY_ORDER:
 		components_by_category[category] = []
@@ -39,6 +43,7 @@ func reload() -> void:
 	var shipbuilding_doc = _read_json(SHIPBUILDING_PATH)
 	if shipbuilding_doc != null:
 		_parse_shipbuilding(shipbuilding_doc)
+	_parse_parts()
 
 func _read_json(path: String) -> Variant:
 	if not FileAccess.file_exists(path):
@@ -105,11 +110,41 @@ func _parse_shipbuilding(data: Variant) -> void:
 		return
 	shipbuilding = data
 
+func _parse_parts() -> void:
+	for definition in PartCatalog.all_parts(shipbuilding, components, true):
+		if definition == null or definition.id.is_empty():
+			continue
+		parts[definition.id] = definition
+		part_order.append(definition.id)
+
 func get_hull(hull_id: String) -> Dictionary:
 	return hulls.get(hull_id, {})
 
 func get_component(component_id: String) -> Dictionary:
 	return components.get(component_id, {})
+
+func get_part_definitions(include_reserved: bool = false) -> Array[PartDefinition]:
+	var result: Array[PartDefinition] = []
+	for part_id in part_order:
+		var definition: PartDefinition = parts.get(part_id, null)
+		if definition == null:
+			continue
+		if not include_reserved and definition.category == "panel" and not bool(MaterialLibrary.get_material(definition.material_id, shipbuilding).get("available", true)):
+			continue
+		result.append(definition)
+	return result
+
+func get_part_definition(part_id: String) -> PartDefinition:
+	if parts.has(part_id):
+		return parts[part_id]
+	return PartCatalog.get_part(part_id, shipbuilding, components)
+
+func get_parts_for_category(category: String) -> Array[PartDefinition]:
+	var result: Array[PartDefinition] = []
+	for definition in get_part_definitions(true):
+		if definition.category == category:
+			result.append(definition)
+	return result
 
 func get_components_for(category: String) -> Array:
 	return components_by_category.get(category, [])

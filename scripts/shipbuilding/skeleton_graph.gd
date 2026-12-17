@@ -10,7 +10,7 @@ const FACE_VECTORS := {
 	"-z": Vector3(0.0, 0.0, -1.0)
 }
 
-var version: int = 2
+var version: int = 3
 var hull_class: String = ""
 var grid_unit: float = 0.5
 var nodes: Array[Dictionary] = []
@@ -27,7 +27,7 @@ func _init(p_config: Dictionary = {}) -> void:
 func load_design(design) -> void:
 	if design == null:
 		return
-	version = int(design.version)
+	version = maxi(int(design.version), 3)
 	hull_class = str(design.hull_id)
 	grid_unit = maxf(float(design.grid_unit), 0.0001)
 	nodes = _duplicate_dict_array(design.nodes)
@@ -39,7 +39,7 @@ func load_design(design) -> void:
 func apply_to_design(design) -> void:
 	if design == null:
 		return
-	design.version = 2
+	design.version = 3
 	design.grid_unit = grid_unit
 	design.nodes = _duplicate_dict_array(nodes)
 	design.edges = _duplicate_dict_array(edges)

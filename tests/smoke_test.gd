@@ -21,6 +21,12 @@ const CombatTelemetryScript = preload("res://scripts/combat/combat_telemetry.gd"
 const ShipVisualBuilderScript = preload("res://scripts/shipbuilding/ship_visual_builder.gd")
 const DryDockBuilderScript = preload("res://scripts/shipbuilding/dry_dock_builder.gd")
 const ShipyardCameraScript = preload("res://scripts/shipbuilding/shipyard_camera.gd")
+const PartCatalogScript = preload("res://scripts/shipbuilding/part_catalog.gd")
+const PartDefinitionScript = preload("res://scripts/shipbuilding/part_definition.gd")
+const PlacementRuleEngineScript = preload("res://scripts/shipbuilding/placement_rule_engine.gd")
+const BlueprintCompilerScript = preload("res://scripts/shipbuilding/blueprint_compiler.gd")
+const BlueprintCommandStackScript = preload("res://scripts/shipbuilding/blueprint_command_stack.gd")
+const BlueprintDocumentScript = preload("res://scripts/shipbuilding/blueprint_document.gd")
 
 class DummyFormationMember:
 	extends RefCounted
@@ -332,6 +338,7 @@ func _initialize() -> void:
 	_run_graph_checks(hulls, components, combat, shipbuilding)
 	_run_visual_and_tuning_checks(hulls, components, combat, shipbuilding)
 	_run_palette_and_dry_dock_checks(shipbuilding, components, combat)
+	_run_shipbuilding_foundation_checks(hulls, components, combat, shipbuilding)
 	_run_roster_formula_checks.call_deferred(hulls, components, combat, shipbuilding)
 
 func _run_visual_and_tuning_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
@@ -1187,7 +1194,7 @@ func _run_graph_structure_checks(hulls: Array, components: Dictionary, combat: D
 	var schema_keys_ok := canonical.size() == required_keys.size()
 	for key in required_keys:
 		schema_keys_ok = schema_keys_ok and canonical.has(key)
-	_check(schema_keys_ok and int(canonical.get("version", 0)) == 2, "Blueprint v2 serializes the exact required top-level schema.")
+	_check(schema_keys_ok and int(canonical.get("version", 0)) == 3, "Blueprint v3 serializes the exact required top-level schema.")
 	var canonical_nodes: Array = canonical.get("nodes", [])
 	var canonical_edges: Array = canonical.get("edges", [])
 	var canonical_panels: Array = canonical.get("panels", [])
@@ -1206,7 +1213,7 @@ func _run_graph_structure_checks(hulls: Array, components: Dictionary, combat: D
 	var second_json: String = BlueprintSerializerScript.stringify(canonical, true, shipbuilding)
 	var round_design = ShipDesignScript.from_dict(canonical, shipbuilding)
 	var round_json: String = BlueprintSerializerScript.stringify(round_design, true, shipbuilding)
-	_check(first_json == second_json and first_json == round_json, "Blueprint v2 serialization is deterministic across a round trip.")
+	_check(first_json == second_json and first_json == round_json, "Blueprint v3 serialization is deterministic across a round trip.")
 
 	var legacy_payload := {
 		"version": 1,
@@ -1223,12 +1230,12 @@ func _run_graph_structure_checks(hulls: Array, components: Dictionary, combat: D
 	var migrated_types: Dictionary = {}
 	for module in migrated_design.modules:
 		migrated_types[str(module.get("type", ""))] = true
-	_check(int(migrated_design.version) == 2 and migrated_design.hull_id == "bastion_frigate" and migrated_design.name == "Legacy Bastion", "Legacy v1 blueprint migrates to a v2 graph design with identity preserved.")
+	_check(int(migrated_design.version) == 3 and migrated_design.hull_id == "bastion_frigate" and migrated_design.name == "Legacy Bastion", "Legacy v1 blueprint migrates to a v3 graph design with identity preserved.")
 	_check(migrated_design.nodes.size() > 1 and migrated_design.edges.size() > 0 and migrated_types.has("fusion_core") and migrated_types.has("plasma_drive"), "Legacy v1 assignments migrate onto a default skeleton with module mounts.")
 	var migrated_stats: Dictionary = ShipCalculatorScript.calculate_design(hulls[1], migrated_design, components, combat, shipbuilding)
 	_check(int(migrated_stats.get("engine_count", 0)) == 2 and absf(float(migrated_stats.get("power_generated", 0.0)) - 82.0) < 0.01, "Migrated v1 loadout evaluates through graph-driven stats.")
 	var migrated_v2: Dictionary = BlueprintSerializerScript.to_dict(migrated_design, shipbuilding)
-	_check(int(migrated_v2.get("version", 0)) == 2 and migrated_v2.has("nodes") and migrated_v2.has("fatigue"), "Migrated design saves back as blueprint v2.")
+	_check(int(migrated_v2.get("version", 0)) == 3 and migrated_v2.has("nodes") and migrated_v2.has("fatigue"), "Migrated design saves back as blueprint v3.")
 
 	var outer_nodes := [
 		_node_record("core", 0.0, 0.0), _node_record("n001", 4.0, 0.0),
@@ -2098,6 +2105,21 @@ func _validation_has_error(validation: Dictionary, needle: String) -> bool:
 			return true
 	return false
 
+func _issue_codes(issues) -> Array[String]:
+	var result: Array[String] = []
+	if issues is Array:
+		for raw in issues:
+			if raw is Dictionary:
+				result.append(str((raw as Dictionary).get("code", "")))
+	return result
+
+func _string_list_contains(raw_values, needle: String) -> bool:
+	if raw_values is Array:
+		for raw in raw_values:
+			if str(raw).contains(needle):
+				return true
+	return false
+
 func _find_facing(facings: Array, facing_id: String) -> Dictionary:
 	for raw in facings:
 		if raw is Dictionary and str((raw as Dictionary).get("id", "")) == facing_id:
@@ -2132,6 +2154,691 @@ func _finish() -> void:
 		print("SMOKE TEST FAILED: %d of %d checks failed." % [_failures.size(), _checks])
 		quit(1)
 
+func _run_shipbuilding_foundation_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
+	var hull_map: Dictionary = {}
+	for raw_hull in hulls:
+		var hull: Dictionary = raw_hull
+		hull_map[str(hull.get("id", ""))] = hull
+	var core_id := MaterialLibraryScript.get_core_node_id(shipbuilding)
+	var grid_unit := MaterialLibraryScript.get_grid_unit(shipbuilding)
+
+	# Catalog contract: one authoritative list for UI, rules, visuals, and calculation.
+	var available_parts: Array[PartDefinition] = PartCatalogScript.all_parts(shipbuilding, components, false)
+	var all_parts: Array[PartDefinition] = PartCatalogScript.all_parts(shipbuilding, components, true)
+	var category_counts: Dictionary = {}
+	var unique_ids: Dictionary = {}
+	var catalog_valid := true
+	for definition in available_parts:
+		category_counts[definition.category] = int(category_counts.get(definition.category, 0)) + 1
+		if unique_ids.has(definition.id) or not definition.is_valid():
+			catalog_valid = false
+		unique_ids[definition.id] = true
+		if definition.name.is_empty() or definition.icon.is_empty() or definition.visual_profile_id.is_empty():
+			catalog_valid = false
+		if definition.allowed_targets.is_empty() or definition.validation_requirements.is_empty():
+			catalog_valid = false
+		if definition.category != "node" and definition.gameplay_stats.is_empty():
+			catalog_valid = false
+		if definition.placement_behavior.is_empty():
+			catalog_valid = false
+	_check(
+		available_parts.size() == 26 and all_parts.size() == 28 and catalog_valid
+		and int(category_counts.get("girder", 0)) == 4 and int(category_counts.get("panel", 0)) == 2
+		and int(category_counts.get("reactor", 0)) == 3 and int(category_counts.get("engine", 0)) == 3
+		and int(category_counts.get("shield", 0)) == 3 and int(category_counts.get("weapon", 0)) == 4
+		and int(category_counts.get("armor", 0)) == 3 and int(category_counts.get("utility", 0)) == 4,
+		"PartCatalog exposes one valid, complete, categorised catalog for every authored part."
+	)
+	_check(
+		PartCatalogScript.get_part("girder:keel_beam", shipbuilding, components) != null
+		and PartCatalogScript.get_part("panel:steel", shipbuilding, components) != null
+		and PartCatalogScript.get_part("module:pulse_laser", shipbuilding, components) != null
+		and PartCatalogScript.get_part("panel:titanium", shipbuilding, components) != null
+		and PartCatalogScript.get_part("node:joint", shipbuilding) != null
+		and PartCatalogScript.get_part("missing:part", shipbuilding, components) == null
+		and PartCatalogScript.get_parts_for_category("panel", shipbuilding, components, false).size() == 2,
+		"PartCatalog resolves stable prefixed IDs while keeping reserved panels out of the buildable list."
+	)
+	var node_definition: PartDefinition = PartCatalogScript.make_node_definition(shipbuilding)
+	var girder_definition: PartDefinition = PartCatalogScript.get_part("girder:i_beam", shipbuilding, components)
+	var panel_definition: PartDefinition = PartCatalogScript.get_part("panel:steel", shipbuilding, components)
+	var module_definition: PartDefinition = PartCatalogScript.get_part("module:pulse_laser", shipbuilding, components)
+	var module_ports_ok: bool = not module_definition.connection_ports.is_empty()
+	var default_port_count := 0
+	for port in module_definition.connection_ports:
+		if str(port.get("id", "")) != "mount" or str(port.get("normal", "")) != str(port.get("face", "")):
+			module_ports_ok = false
+		if bool(port.get("default", false)):
+			default_port_count += 1
+	_check(
+		node_definition.placement_behavior == PartDefinition.PLACEMENT_NODE
+		and girder_definition.placement_behavior == PartDefinition.PLACEMENT_GIRDER
+		and girder_definition.connection_ports.size() == 2
+		and panel_definition.placement_behavior == PartDefinition.PLACEMENT_PANEL
+		and module_definition.placement_behavior == PartDefinition.PLACEMENT_MODULE
+		and module_ports_ok and default_port_count == 1
+		and str(module_definition.parameters.get("default_normal", "")) == "+x",
+		"Part definitions declare placement behavior, connection ports, and a single default module mount face."
+	)
+
+	var node_part: PartDefinition = PartCatalogScript.make_node_definition(shipbuilding)
+	var girder_part: PartDefinition = PartCatalogScript.get_part("girder:keel_beam", shipbuilding, components)
+	var panel_part: PartDefinition = PartCatalogScript.get_part("panel:steel", shipbuilding, components)
+	var module_part: PartDefinition = PartCatalogScript.get_part("module:pulse_laser", shipbuilding, components)
+	var base_nodes := [
+		_node_record("core", 0.0, 0.0, 0.0),
+		_node_record("n1", 2.0, 0.0, 0.0),
+		_node_record("n2", 0.0, 2.0, 0.0)
+	]
+	var base_edges := [
+		_edge_record("e0", "core", "n1", "steel", "keel_beam"),
+		_edge_record("e1", "core", "n2", "steel", "keel_beam")
+	]
+	var base_source: Dictionary = _graph_source(base_nodes, base_edges, [], [], {}, "bastion_frigate")
+
+	# Node placement: snapping, duplicate rejection, envelope, budgets, and candidate contract.
+	var node_candidate = PlacementRuleEngineScript.evaluate(base_source, node_part, {
+		"action": "add_node",
+		"position": Vector3(1.24, 0.76, 0.01),
+		"orientation": "+y"
+	}, shipbuilding, components)
+	var snapped_node_pos: Vector3 = node_candidate.transform.origin
+	var node_snap_expected := SkeletonGraphScript.snap_position(Vector3(1.24, 0.76, 0.01), grid_unit)
+	_check(
+		node_candidate.valid and node_candidate.action == "add_node"
+		and snapped_node_pos.is_equal_approx(node_snap_expected)
+		and str(node_candidate.target.get("type", "")) == "work_plane"
+		and str(node_candidate.parameters.get("new_node_id", "")).begins_with("n")
+		and node_candidate.occupied_ids.is_empty()
+		and snapped_node_pos.x / grid_unit == round(snapped_node_pos.x / grid_unit)
+		and snapped_node_pos.y / grid_unit == round(snapped_node_pos.y / grid_unit)
+		and snapped_node_pos.z / grid_unit == round(snapped_node_pos.z / grid_unit),
+		"Node preview snaps to the active grid and returns a committed-ready transform and target."
+	)
+	var duplicate_node_candidate = PlacementRuleEngineScript.evaluate(base_source, node_part, {
+		"action": "add_node",
+		"position": Vector3.ZERO
+	}, shipbuilding, components)
+	_check(
+		not duplicate_node_candidate.valid
+		and duplicate_node_candidate.blocking_codes().has(PlacementRuleEngineScript.ERR_DUPLICATE_NODE)
+		and duplicate_node_candidate.occupied_ids.has(core_id),
+		"Duplicate joint preview is blocked and reports the occupied node ID."
+	)
+	var outside_node_candidate = PlacementRuleEngineScript.evaluate(base_source, node_part, {
+		"action": "add_node",
+		"position": Vector3(6.0, 0.0, 0.0)
+	}, shipbuilding, components)
+	_check(
+		not outside_node_candidate.valid
+		and outside_node_candidate.blocking_codes().has(PlacementRuleEngineScript.ERR_OUTSIDE_ENVELOPE),
+		"Joint preview outside the hull envelope is rejected with a structured reason."
+	)
+	var invalid_part_candidate = PlacementRuleEngineScript.evaluate(base_source, null, {"action": "add_node"}, shipbuilding, components)
+	var unknown_action_candidate = PlacementRuleEngineScript.evaluate(base_source, node_part, {"action": "explode"}, shipbuilding, components)
+	_check(
+		not invalid_part_candidate.valid and invalid_part_candidate.blocking_codes().has(PlacementRuleEngineScript.ERR_INVALID_PART)
+		and not unknown_action_candidate.valid and unknown_action_candidate.blocking_codes().has(PlacementRuleEngineScript.ERR_INVALID_PART),
+		"Unknown or missing parts produce INVALID_PART instead of silent no-ops."
+	)
+
+	# Girder placement: snapping, endpoint adoption, duplicate/overlap/length/envelope/budget/connectivity.
+	var girder_source: Dictionary = _graph_source([_node_record(core_id, 0.0, 0.0, 0.0)], [], [], [], {}, "bastion_frigate")
+	var girder_candidate = PlacementRuleEngineScript.preview_girder(
+		girder_source, "keel_beam", "steel", core_id, Vector3(2.04, 0.07, 0.0), "", shipbuilding, components
+	)
+	_check(
+		girder_candidate.valid and girder_candidate.action == "add_edge"
+		and str(girder_candidate.target.get("type", "")) == "grid_point"
+		and (girder_candidate.parameters.get("end_position", Vector3.ZERO) as Vector3).is_equal_approx(Vector3(2.0, 0.0, 0.0))
+		and absf(float(girder_candidate.parameters.get("length", 0.0)) - 2.0) < 0.001
+		and (girder_candidate.preview.get("a", Vector3.ZERO) as Vector3).is_equal_approx(Vector3.ZERO)
+		and (girder_candidate.preview.get("b", Vector3.ZERO) as Vector3).is_equal_approx(Vector3(2.0, 0.0, 0.0))
+		and (girder_candidate.parameters.get("end_position", Vector3.ZERO) as Vector3).is_equal_approx(
+			SkeletonGraphScript.snap_position(Vector3(2.04, 0.07, 0.0), grid_unit)
+		),
+		"Girder anchor/endpoint preview snaps the endpoint and exposes the exact segment transform data."
+	)
+	var girder_commit_source: Dictionary = girder_source.duplicate(true)
+	var girder_commit = PlacementRuleEngineScript.commit(girder_commit_source, girder_candidate, shipbuilding, components)
+	_check(
+		girder_commit.ok and girder_commit.reasons.is_empty()
+		and not girder_commit.changed_ids.is_empty()
+		and int((girder_commit_source.get("nodes", []) as Array).size()) == 2
+		and int((girder_commit_source.get("edges", []) as Array).size()) == 1
+		and int(girder_commit_source.get("version", 0)) == 3
+		and str(girder_commit.operation.get("type", "")) == "add_edge"
+		and girder_commit.message.contains("Girder placed"),
+		"Committing a valid girder mutates the source once and returns the created IDs and operation."
+	)
+	var adopt_candidate = PlacementRuleEngineScript.preview_girder(
+		base_source, "i_beam", "steel", "core", Vector3(2.10, 0.0, 0.0), "", shipbuilding, components
+	)
+	_check(
+		not adopt_candidate.valid
+		and str(adopt_candidate.target.get("type", "")) == "node"
+		and str(adopt_candidate.target.get("id", "")) == "n1"
+		and adopt_candidate.blocking_codes().has(PlacementRuleEngineScript.ERR_DUPLICATE_EDGE),
+		"Girder endpoint snapping adopts a nearby existing joint and blocks a duplicate connection."
+	)
+	var same_endpoint_candidate = PlacementRuleEngineScript.preview_girder(
+		base_source, "keel_beam", "steel", "core", Vector3.ZERO, "", shipbuilding, components
+	)
+	_check(
+		not same_endpoint_candidate.valid
+		and same_endpoint_candidate.blocking_codes().has(PlacementRuleEngineScript.ERR_SAME_ENDPOINT),
+		"Girder anchors cannot share the endpoint position and report SAME_ENDPOINT."
+	)
+	var overlap_candidate = PlacementRuleEngineScript.preview_girder(
+		base_source, "keel_beam", "steel", "core", Vector3(1.0, 0.0, 0.0), "", shipbuilding, components
+	)
+	_check(
+		not overlap_candidate.valid
+		and overlap_candidate.blocking_codes().has(PlacementRuleEngineScript.ERR_OVERLAP),
+		"Collinear girder placement over an existing span reports GEOMETRY_OVERLAP."
+	)
+	var outside_girder_candidate = PlacementRuleEngineScript.preview_girder(
+		base_source, "keel_beam", "steel", "core", Vector3(6.0, 0.0, 0.0), "", shipbuilding, components
+	)
+	_check(
+		not outside_girder_candidate.valid
+		and outside_girder_candidate.blocking_codes().has(PlacementRuleEngineScript.ERR_OUTSIDE_ENVELOPE),
+		"Girder endpoint placement outside the hull envelope is blocked."
+	)
+	var short_limit_config: Dictionary = shipbuilding.duplicate(true)
+	short_limit_config["limits"]["min_edge_length"] = 1.0
+	var short_candidate = PlacementRuleEngineScript.preview_girder(
+		base_source, "keel_beam", "steel", "core", Vector3(0.5, 0.0, 0.0), "", short_limit_config, components
+	)
+	var long_limit_config: Dictionary = shipbuilding.duplicate(true)
+	long_limit_config["limits"]["max_edge_length"] = 1.0
+	var long_candidate = PlacementRuleEngineScript.preview_girder(
+		base_source, "keel_beam", "steel", "core", Vector3(0.0, -1.5, 0.0), "", long_limit_config, components
+	)
+	_check(
+		not short_candidate.valid and short_candidate.blocking_codes().has(PlacementRuleEngineScript.ERR_EDGE_TOO_SHORT)
+		and not long_candidate.valid and long_candidate.blocking_codes().has(PlacementRuleEngineScript.ERR_EDGE_TOO_LONG),
+		"Girder length limits block too-short and too-long spans with distinct reason codes."
+	)
+	var bad_material_candidate = PlacementRuleEngineScript.preview_girder(
+		base_source, "keel_beam", "unobtainium", "core", Vector3(0.0, -1.0, 0.0), "", shipbuilding, components
+	)
+	_check(
+		not bad_material_candidate.valid
+		and bad_material_candidate.blocking_codes().has(PlacementRuleEngineScript.ERR_INVALID_PART),
+		"Girders backed by an unavailable material are rejected before mutation."
+	)
+	var orphan_source: Dictionary = _graph_source([
+		_node_record("core", 0.0, 0.0, 0.0),
+		_node_record("orphan", 4.0, 0.0, 0.0)
+	], [], [], [], {}, "bastion_frigate")
+	var disconnected_edge_candidate = PlacementRuleEngineScript.preview_girder(
+		orphan_source, "keel_beam", "steel", "orphan", Vector3(4.0, 2.0, 0.0), "", shipbuilding, components
+	)
+	_check(
+		not disconnected_edge_candidate.valid
+		and disconnected_edge_candidate.blocking_codes().has(PlacementRuleEngineScript.ERR_CONNECTIVITY),
+		"Girder placement on an isolated joint is rejected as DISCONNECTED_STRUCTURE."
+	)
+	var edge_budget_config: Dictionary = shipbuilding.duplicate(true)
+	edge_budget_config["hull_budgets"]["bastion_frigate"]["max_edges"] = 2
+	var edge_budget_candidate = PlacementRuleEngineScript.preview_girder(
+		base_source, "keel_beam", "steel", "core", Vector3(0.0, -1.5, 0.0), "", edge_budget_config, components
+	)
+	var node_budget_config: Dictionary = shipbuilding.duplicate(true)
+	node_budget_config["hull_budgets"]["bastion_frigate"]["max_nodes"] = 3
+	var node_budget_node_candidate = PlacementRuleEngineScript.evaluate(base_source, node_part, {
+		"action": "add_node",
+		"position": Vector3(1.0, 1.0, 0.0)
+	}, node_budget_config, components)
+	var node_budget_girder_candidate = PlacementRuleEngineScript.preview_girder(
+		base_source, "keel_beam", "steel", "core", Vector3(0.0, -1.5, 0.0), "", node_budget_config, components
+	)
+	_check(
+		not edge_budget_candidate.valid and edge_budget_candidate.blocking_codes().has(PlacementRuleEngineScript.ERR_BUDGET_EDGES)
+		and not node_budget_node_candidate.valid and node_budget_node_candidate.blocking_codes().has(PlacementRuleEngineScript.ERR_BUDGET_NODES)
+		and not node_budget_girder_candidate.valid and node_budget_girder_candidate.blocking_codes().has(PlacementRuleEngineScript.ERR_BUDGET_NODES),
+		"Hull node and girder budgets block placements and identify the exhausted bucket."
+	)
+	# Panel placement: edge/face checks, parallel faces, duplicates, thickness clamps, envelope, connectivity.
+	var panel_candidate = PlacementRuleEngineScript.preview_panel(base_source, "steel", "e0", "+z", 0.12, shipbuilding, components)
+	_check(
+		panel_candidate.valid and panel_candidate.action == "add_panel"
+		and str(panel_candidate.target.get("type", "")) == "edge"
+		and str(panel_candidate.target.get("id", "")) == "e0"
+		and str(panel_candidate.target.get("face", "")) == "+z"
+		and absf(float(panel_candidate.parameters.get("thickness", 0.0)) - 0.12) < 0.001
+		and panel_candidate.occupied_ids.has("e0"),
+		"Panel preview resolves a highlighted edge and explicit face with the requested thickness."
+	)
+	var thickness_low = PlacementRuleEngineScript.preview_panel(base_source, "steel", "e0", "+z", 0.001, shipbuilding, components)
+	var thickness_high = PlacementRuleEngineScript.preview_panel(base_source, "steel", "e0", "+z", 5.0, shipbuilding, components)
+	_check(
+		thickness_low.valid and thickness_high.valid
+		and absf(float(thickness_low.parameters.get("thickness", 0.0)) - 0.05) < 0.001
+		and absf(float(thickness_high.parameters.get("thickness", 0.0)) - 0.3) < 0.001,
+		"Panel thickness is clamped to the configured minimum and maximum before commitment."
+	)
+	var bad_face_panel = PlacementRuleEngineScript.preview_panel(base_source, "steel", "e0", "sideways", 0.1, shipbuilding, components)
+	var parallel_panel = PlacementRuleEngineScript.preview_panel(base_source, "steel", "e0", "+x", 0.1, shipbuilding, components)
+	var missing_edge_panel = PlacementRuleEngineScript.preview_panel(base_source, "steel", "missing", "+z", 0.1, shipbuilding, components)
+	_check(
+		not bad_face_panel.valid and bad_face_panel.blocking_codes().has(PlacementRuleEngineScript.ERR_INVALID_FACE)
+		and not parallel_panel.valid and parallel_panel.blocking_codes().has(PlacementRuleEngineScript.ERR_FACE_PARALLEL)
+		and not missing_edge_panel.valid and missing_edge_panel.blocking_codes().has(PlacementRuleEngineScript.ERR_TARGET_REQUIRED),
+		"Panel preview rejects invalid, parallel, and missing targets with specific reason codes."
+	)
+	var panel_duplicate_source: Dictionary = _graph_source(
+		base_nodes, base_edges, [_panel_record("p0", "e0", "+z", "steel", 0.1)], [], {}, "bastion_frigate"
+	)
+	var duplicate_panel = PlacementRuleEngineScript.preview_panel(panel_duplicate_source, "steel", "e0", "+z", 0.1, shipbuilding, components)
+	_check(
+		not duplicate_panel.valid and duplicate_panel.blocking_codes().has(PlacementRuleEngineScript.ERR_DUPLICATE_PANEL)
+		and duplicate_panel.occupied_ids.has("p0"),
+		"Duplicate panel preview is blocked and points at the occupying panel."
+	)
+	var high_side_nodes := [
+		_node_record("core", 0.0, 0.0, 0.0),
+		_node_record("hi_a", 0.0, 2.8, 0.0),
+		_node_record("hi_b", 2.0, 2.8, 0.0)
+	]
+	var high_side_edges := [
+		_edge_record("e0", "core", "hi_a", "steel", "keel_beam"),
+		_edge_record("e1", "hi_a", "hi_b", "steel", "keel_beam")
+	]
+	var high_side_source: Dictionary = _graph_source(high_side_nodes, high_side_edges, [], [], {}, "bastion_frigate")
+	var outside_panel = PlacementRuleEngineScript.preview_panel(high_side_source, "steel", "e1", "+z", 0.1, shipbuilding, components)
+	_check(
+		not outside_panel.valid and outside_panel.blocking_codes().has(PlacementRuleEngineScript.ERR_OUTSIDE_ENVELOPE),
+		"Panel preview checks every corner against the hull envelope, not only the girder centre."
+	)
+	var panel_commit_source: Dictionary = base_source.duplicate(true)
+	var panel_commit = PlacementRuleEngineScript.commit(panel_commit_source, panel_candidate, shipbuilding, components)
+	_check(
+		panel_commit.ok and panel_commit.changed_ids.size() == 1
+		and str(panel_commit.operation.get("type", "")) == "add_panel"
+		and str(panel_commit.operation.get("panel_id", "")).begins_with("p")
+		and int((panel_commit_source.get("panels", []) as Array).size()) == 1
+		and panel_commit.message.contains("Panel attached"),
+		"Committing a valid panel adds one panel and returns its stable ID."
+	)
+	var orphan_panel_source: Dictionary = _graph_source([
+		_node_record("core", 0.0, 0.0, 0.0),
+		_node_record("oa", 4.0, 0.0, 0.0),
+		_node_record("ob", 4.0, 2.0, 0.0)
+	], [_edge_record("e0", "oa", "ob", "steel", "i_beam")], [], [], {}, "bastion_frigate")
+	var disconnected_panel = PlacementRuleEngineScript.preview_panel(orphan_panel_source, "steel", "e0", "+z", 0.1, shipbuilding, components)
+	_check(
+		not disconnected_panel.valid and disconnected_panel.blocking_codes().has(PlacementRuleEngineScript.ERR_CONNECTIVITY),
+		"Panels attached to an isolated girder are rejected as DISCONNECTED_STRUCTURE."
+	)
+
+	# Module placement: visible ports, default normals, ordinal stacking, occupancy, envelope, budgets, connectivity.
+	var module_candidate = PlacementRuleEngineScript.preview_module(base_source, "pulse_laser", "core", "+y", "", shipbuilding, components)
+	var module_footprint := module_part.footprint
+	_check(
+		module_candidate.valid and module_candidate.action == "add_module"
+		and str(module_candidate.target.get("type", "")) == "port"
+		and str(module_candidate.target.get("id", "")) == "core:+y:0"
+		and int(module_candidate.target.get("ordinal", -1)) == 0
+		and module_candidate.transform.origin.is_equal_approx(Vector3(0.0, module_footprint.y * 0.5, 0.0))
+		and absf(float(module_candidate.parameters.get("port_ordinal", -1))) < 0.001,
+		"Module preview resolves a real mounting port, category footprint height, and mount offset."
+	)
+	var default_normal_candidate = PlacementRuleEngineScript.preview_module(base_source, "pulse_laser", "core", "", "", shipbuilding, components)
+	_check(
+		default_normal_candidate.valid
+		and str(default_normal_candidate.target.get("id", "")) == "core:+x:0"
+		and str(default_normal_candidate.parameters.get("face", "")) == "+x",
+		"Module placement without an explicit face uses the catalog default mount normal."
+	)
+	var stacked_module_source: Dictionary = _graph_source(
+		base_nodes, base_edges, [], [{
+			"id": "m000", "node": "core", "type": "pulse_laser", "normal": [0.0, 1.0, 0.0]
+		}], {}, "bastion_frigate"
+	)
+	var stacked_module = PlacementRuleEngineScript.preview_module(stacked_module_source, "pulse_laser", "core", "+y", "", shipbuilding, components)
+	var expected_stack_offset := module_footprint.y * 0.5 + (module_footprint.y + 0.06)
+	_check(
+		stacked_module.valid
+		and str(stacked_module.target.get("id", "")) == "core:+y:1"
+		and int(stacked_module.target.get("ordinal", -1)) == 1
+		and stacked_module.transform.origin.is_equal_approx(Vector3(0.0, expected_stack_offset, 0.0)),
+		"Repeated modules on one face receive increasing port ordinals and explicit stacked transforms."
+	)
+	var occupied_module = PlacementRuleEngineScript.evaluate(stacked_module_source, module_part, {
+		"action": "add_module",
+		"component_id": "pulse_laser",
+		"node_id": "core",
+		"normal": "+y",
+		"port_id": "core:+y:0"
+	}, shipbuilding, components)
+	_check(
+		not occupied_module.valid and occupied_module.blocking_codes().has(PlacementRuleEngineScript.ERR_PORT_OCCUPIED),
+		"Explicitly targeting an occupied mounting port reports PORT_OCCUPIED."
+	)
+	var missing_module_target = PlacementRuleEngineScript.preview_module(base_source, "pulse_laser", "", "+y", "", shipbuilding, components)
+	var invalid_module_face = PlacementRuleEngineScript.preview_module(base_source, "pulse_laser", "core", "sideways", "", shipbuilding, components)
+	var invalid_component = PlacementRuleEngineScript.evaluate(base_source, module_part, {
+		"action": "add_module",
+		"component_id": "not_a_component",
+		"node_id": "core",
+		"normal": "+x"
+	}, shipbuilding, components)
+	_check(
+		not missing_module_target.valid and missing_module_target.blocking_codes().has(PlacementRuleEngineScript.ERR_TARGET_REQUIRED)
+		and not invalid_module_face.valid and invalid_module_face.blocking_codes().has(PlacementRuleEngineScript.ERR_INVALID_FACE)
+		and not invalid_component.valid and invalid_component.blocking_codes().has(PlacementRuleEngineScript.ERR_INVALID_COMPONENT),
+		"Module preview rejects missing ports, invalid faces, and unknown components with structured codes."
+	)
+	var edge_module_source: Dictionary = _graph_source([
+		_node_record("core", 0.0, 0.0, 0.0),
+		_node_record("edge_node", 0.0, 1.75, 0.0)
+	], [_edge_record("e0", "core", "edge_node", "steel", "keel_beam")], [], [], {}, "kestrel_corvette")
+	var outside_module = PlacementRuleEngineScript.preview_module(edge_module_source, "pulse_laser", "edge_node", "+y", "", shipbuilding, components)
+	_check(
+		not outside_module.valid and outside_module.blocking_codes().has(PlacementRuleEngineScript.ERR_OUTSIDE_ENVELOPE),
+		"Module mount points outside the hull envelope are blocked even when the joint itself is inside."
+	)
+	var module_budget_config: Dictionary = shipbuilding.duplicate(true)
+	module_budget_config["hull_budgets"]["bastion_frigate"]["max_module_slots"] = 1
+	var budget_module = PlacementRuleEngineScript.preview_module(stacked_module_source, "pulse_laser", "core", "+x", "", module_budget_config, components)
+	var orphan_module_source: Dictionary = _graph_source([
+		_node_record("core", 0.0, 0.0, 0.0),
+		_node_record("orphan", 4.0, 0.0, 0.0)
+	], [], [], [], {}, "bastion_frigate")
+	var disconnected_module = PlacementRuleEngineScript.preview_module(orphan_module_source, "pulse_laser", "orphan", "+y", "", shipbuilding, components)
+	_check(
+		not budget_module.valid and budget_module.blocking_codes().has(PlacementRuleEngineScript.ERR_BUDGET_MODULES)
+		and not disconnected_module.valid and disconnected_module.blocking_codes().has(PlacementRuleEngineScript.ERR_CONNECTIVITY),
+		"Module budgets and core connectivity are enforced by the same preview rule path."
+	)
+	var module_commit_source: Dictionary = base_source.duplicate(true)
+	var module_commit = PlacementRuleEngineScript.commit(module_commit_source, module_candidate, shipbuilding, components)
+	var committed_modules: Array = module_commit_source.get("modules", [])
+	var committed_module: Dictionary = committed_modules[0] if not committed_modules.is_empty() else {}
+	_check(
+		module_commit.ok and module_commit.changed_ids.size() == 1
+		and str(module_commit.operation.get("type", "")) == "add_module"
+		and str(module_commit.operation.get("port", "")) == "core:+y:0"
+		and str(committed_module.get("port", "")) == "core:+y:0"
+		and int(committed_module.get("port_ordinal", -1)) == 0,
+		"Committing a valid module persists its resolved port ID and ordinal in blueprint data."
+	)
+
+	# Unified blocking contract: invalid candidates never mutate the document.
+	var protected_source: Dictionary = base_source.duplicate(true)
+	var protected_before := JSON.stringify(protected_source)
+	var blocked_commit = PlacementRuleEngineScript.commit(protected_source, parallel_panel, shipbuilding, components)
+	var null_commit = PlacementRuleEngineScript.commit(protected_source, null, shipbuilding, components)
+	_check(
+		not blocked_commit.ok and blocked_commit.reasons.size() > 0
+		and blocked_commit.error_codes().has(PlacementRuleEngineScript.ERR_FACE_PARALLEL)
+		and not blocked_commit.message.is_empty()
+		and protected_source.get("nodes", []).size() == base_nodes.size()
+		and protected_source.get("edges", []).size() == base_edges.size()
+		and protected_source.get("panels", []).size() == 0
+		and JSON.stringify(protected_source) == protected_before
+		and not null_commit.ok and null_commit.error_codes().has(PlacementRuleEngineScript.ERR_INVALID_PART),
+		"Invalid or missing candidates return structured blockers and leave the blueprint byte-identical."
+	)
+	var evaluate_commit_source: Dictionary = girder_source.duplicate(true)
+	var evaluate_commit = PlacementRuleEngineScript.evaluate_and_commit(evaluate_commit_source, girder_part, {
+		"action": "add_edge",
+		"anchor_id": core_id,
+		"position": Vector3(1.5, 0.0, 0.0),
+		"material_id": "steel"
+	}, shipbuilding, components)
+	_check(
+		evaluate_commit.ok and evaluate_commit.candidate != null and evaluate_commit.candidate.valid
+		and evaluate_commit.changed_ids.size() == 2
+		and int((evaluate_commit_source.get("nodes", []) as Array).size()) == 2
+		and int((evaluate_commit_source.get("edges", []) as Array).size()) == 1,
+		"Evaluate-and-commit applies one girder placement as a single operation with node and edge IDs."
+	)
+	# Compiler and document contract: one compile stage mirrors calculator, geometry, and validation.
+	var compile_options := {
+		"config": shipbuilding,
+		"components": components,
+		"combat_config": combat,
+		"hulls": hull_map
+	}
+	var compile_parity_ok := true
+	var compile_documents_ok := true
+	var compile_geometry_ok := true
+	var compile_failures: Array[String] = []
+	for raw_hull in hulls:
+		var hull: Dictionary = raw_hull
+		var hull_id := str(hull.get("id", ""))
+		var blueprint: Dictionary = BlueprintSerializerScript.create_default_blueprint(hull_id, hull, components, shipbuilding)
+		var compiled: Dictionary = BlueprintCompilerScript.compile(blueprint, compile_options)
+		if not bool(compiled.get("ok", false)) or compiled.get("design", null) == null:
+			compile_parity_ok = false
+			compile_failures.append("%s compile failed: %s" % [hull_id, str(compiled.get("errors", []))])
+			continue
+		var design: ShipDesign = compiled.get("design")
+		var expected_stats: Dictionary = ShipCalculatorScript.calculate_design(hull, design, components, combat, shipbuilding)
+		var actual_stats: Dictionary = compiled.get("stats", {})
+		if (
+			absf(float(actual_stats.get("mass", -1.0)) - float(expected_stats.get("mass", 0.0))) > 0.001
+			or absf(float(actual_stats.get("thrust", -1.0)) - float(expected_stats.get("thrust", 0.0))) > 0.001
+			or absf(float(actual_stats.get("cost", -1.0)) - float(expected_stats.get("cost", 0.0))) > 0.001
+			or absf(float(actual_stats.get("max_speed", -1.0)) - float(expected_stats.get("max_speed", 0.0))) > 0.001
+			or absf(float(actual_stats.get("weapon_dps", -1.0)) - float(expected_stats.get("weapon_dps", 0.0))) > 0.001
+			or absf(float(actual_stats.get("power_balance", -2.0)) - float(expected_stats.get("power_balance", 0.0))) > 0.001
+			or int(actual_stats.get("module_count", -1)) != int(expected_stats.get("module_count", 0))
+		):
+			compile_parity_ok = false
+			compile_failures.append("%s stats mismatch" % hull_id)
+		var document: Dictionary = compiled.get("document", {})
+		var expected_fingerprint: String = JSON.stringify(document).sha256_text()
+		if (
+			int(document.get("version", 0)) != BlueprintSerializerScript.CURRENT_VERSION
+			or str(compiled.get("fingerprint", "")) != expected_fingerprint
+			or (document.get("nodes", []) as Array).size() != design.nodes.size()
+			or (document.get("edges", []) as Array).size() != design.edges.size()
+			or (document.get("modules", []) as Array).size() != design.modules.size()
+		):
+			compile_documents_ok = false
+		var expected_geometry: Dictionary = StructuralGeometryScript.build_metrics(design, shipbuilding, combat)
+		if str(compiled.get("geometry", {})) != str(expected_geometry):
+			compile_geometry_ok = false
+	_check(compile_parity_ok, "Compiled editor/calculator/combat stats match ShipCalculator for every hull: %s" % str(compile_failures))
+	_check(compile_documents_ok, "Every compiled ship exposes a v3 document, matching fingerprint, and complete design arrays.")
+	_check(compile_geometry_ok, "Compiled structural geometry matches the shared StructuralGeometry build for every hull.")
+
+	var malformed_compile: Dictionary = BlueprintCompilerScript.compile({
+		"version": 4, "hull_class": "bastion_frigate", "nodes": []
+	}, compile_options)
+	var malformed_type_compile: Dictionary = BlueprintCompilerScript.compile({
+		"version": 3, "hull_class": "bastion_frigate", "nodes": "not-an-array"
+	}, compile_options)
+	_check(
+		not bool(malformed_compile.get("ok", true)) and malformed_compile.get("design", null) == null
+		and _issue_codes(malformed_compile.get("issues", [])).has("MALFORMED_DOCUMENT")
+		and not bool(malformed_type_compile.get("ok", true)) and malformed_type_compile.get("design", null) == null
+		and _issue_codes(malformed_type_compile.get("issues", [])).has("MALFORMED_DOCUMENT"),
+		"Compiler rejects unsupported versions and malformed payloads with MALFORMED_DOCUMENT and no partial design."
+	)
+	var empty_blueprint: Dictionary = BlueprintSerializerScript.create_empty_blueprint("bastion_frigate", shipbuilding)
+	var empty_compiled: Dictionary = BlueprintCompilerScript.compile(empty_blueprint, compile_options)
+	_check(
+		not bool(empty_compiled.get("ok", true)) and empty_compiled.get("design", null) != null
+		and not bool(empty_compiled.get("valid", true))
+		and not (empty_compiled.get("errors", []) as Array).is_empty()
+		and (empty_compiled.get("design") as ShipDesign).nodes.size() == 1,
+		"Compiling an empty core-only ship produces a design with blocking validation errors."
+	)
+	var candidate_source: Dictionary = empty_blueprint.duplicate(true)
+	var candidate_node = PlacementRuleEngineScript.evaluate(candidate_source, node_part, {
+		"action": "add_node",
+		"position": Vector3(1.0, 1.0, 0.0)
+	}, shipbuilding, components)
+	var candidate_compiled: Dictionary = BlueprintCompilerScript.compile_candidate(candidate_source, candidate_node, compile_options)
+	_check(
+		candidate_compiled.get("design", null) != null
+		and (candidate_compiled.get("design") as ShipDesign).nodes.size() == 2
+		and (candidate_source.get("nodes", []) as Array).size() == 1
+		and not _issue_codes(candidate_compiled.get("issues", [])).has("MALFORMED_DOCUMENT"),
+		"compile_candidate evaluates a cloned blueprint, leaves the source untouched, and retains the candidate change."
+	)
+	var document_source: Dictionary = BlueprintSerializerScript.create_default_blueprint(
+		"bastion_frigate", hull_map.get("bastion_frigate", {}), components, shipbuilding
+	)
+	var document := BlueprintDocumentScript.from_document_dict(document_source, shipbuilding)
+	_check(
+		document is BlueprintDocument and document.version == BlueprintSerializerScript.CURRENT_VERSION
+		and document.hull_id == "bastion_frigate" and document.hull_class == document.hull_id
+		and document.nodes.size() == (document_source.get("nodes", []) as Array).size()
+		and document.edges.size() == (document_source.get("edges", []) as Array).size()
+		and document.panels.size() == (document_source.get("panels", []) as Array).size()
+		and document.modules.size() == (document_source.get("modules", []) as Array).size(),
+		"BlueprintDocument wraps the compiled v3 blueprint without losing its stable structural IDs or arrays."
+	)
+	# Serializer contract: version gates, malformed payload rejection, optional metadata, stable IDs.
+	var unsupported_payload := {"version": 4, "hull_class": "bastion_frigate", "nodes": []}
+	var unsupported_result: Dictionary = BlueprintSerializerScript.from_dict(unsupported_payload, shipbuilding)
+	var unsupported_error := BlueprintSerializerScript.last_load_error
+	var malformed_nodes := {"version": 3, "hull_class": "bastion_frigate", "nodes": "bad"}
+	var malformed_validation: Dictionary = BlueprintSerializerScript.validate_payload(malformed_nodes, shipbuilding)
+	var duplicate_nodes := {
+		"version": 3, "hull_class": "bastion_frigate",
+		"nodes": [_node_record("core", 0.0, 0.0, 0.0), _node_record("core", 1.0, 0.0, 0.0)],
+		"edges": [], "panels": [], "modules": [], "fatigue": {}
+	}
+	var duplicate_validation: Dictionary = BlueprintSerializerScript.validate_payload(duplicate_nodes, shipbuilding)
+	var dangling_edge := {
+		"version": 3, "hull_class": "bastion_frigate",
+		"nodes": [_node_record("core", 0.0, 0.0, 0.0)],
+		"edges": [_edge_record("e0", "core", "missing")], "panels": [], "modules": [], "fatigue": {}
+	}
+	var dangling_validation: Dictionary = BlueprintSerializerScript.validate_payload(dangling_edge, shipbuilding)
+	var bad_face_payload := {
+		"version": 3, "hull_class": "bastion_frigate",
+		"nodes": [_node_record("core", 0.0, 0.0, 0.0), _node_record("n1", 1.0, 0.0, 0.0)],
+		"edges": [_edge_record("e0", "core", "n1")],
+		"panels": [_panel_record("p0", "e0", "diagonal")], "modules": [], "fatigue": {}
+	}
+	var bad_face_validation: Dictionary = BlueprintSerializerScript.validate_payload(bad_face_payload, shipbuilding)
+	var malformed_load: Dictionary = BlueprintSerializerScript.from_dict(dangling_edge, shipbuilding)
+	var malformed_load_error := BlueprintSerializerScript.last_load_error
+	_check(
+		unsupported_result.is_empty() and unsupported_error.contains("Unsupported blueprint version 4")
+		and not bool(malformed_validation.get("valid", true)) and _string_list_contains(malformed_validation.get("errors", []), "'nodes' must be an array")
+		and not bool(duplicate_validation.get("valid", true)) and _string_list_contains(duplicate_validation.get("errors", []), "duplicate node ID 'core'")
+		and not bool(dangling_validation.get("valid", true)) and _string_list_contains(dangling_validation.get("errors", []), "references a missing node")
+		and not bool(bad_face_validation.get("valid", true)) and _string_list_contains(bad_face_validation.get("errors", []), "invalid face")
+		and malformed_load.is_empty() and not malformed_load_error.is_empty(),
+		"Serializer rejects unsupported versions and malformed graphs with visible, specific load errors."
+	)
+	var metadata_payload := {
+		"version": 3,
+		"hull_class": "bastion_frigate",
+		"grid_unit": 0.5,
+		"nodes": [
+			{"id": "core", "pos": [0.0, 0.0, 0.0], "orientation": "+y"},
+			{"id": "n001", "pos": [1.0, 0.0, 0.0], "orientation": [0.0, 0.0, 1.0]}
+		],
+		"edges": [{
+			"id": "e000", "a": "core", "b": "n001", "material": "steel", "girder_type": "i_beam",
+			"section_rating": 60.0, "orientation": "+z"
+		}],
+		"panels": [{
+			"id": "p000", "edge": "e000", "face": "+z", "material": "steel", "thickness": 0.1, "port": "panel-mount"
+		}],
+		"modules": [{
+			"id": "m000", "node": "core", "type": "pulse_laser", "normal": [0.0, 1.0, 0.0],
+			"port": "core:+y:0", "port_ordinal": 0, "orientation": "+z"
+		}],
+		"fatigue": {"e000": 0.125}
+	}
+	var metadata_round_trip: Dictionary = BlueprintSerializerScript.from_dict(metadata_payload, shipbuilding)
+	var metadata_design := ShipDesignScript.from_dict(metadata_round_trip, shipbuilding)
+	var metadata_document := BlueprintDocumentScript.from_document_dict(metadata_round_trip, shipbuilding)
+	var node_orientation_ok := false
+	var edge_orientation_ok := false
+	var panel_metadata_ok := false
+	var module_metadata_ok := false
+	for raw_node in metadata_round_trip.get("nodes", []):
+		var node: Dictionary = raw_node
+		if str(node.get("id", "")) == "core" and str(node.get("orientation", "")) == "+y":
+			node_orientation_ok = true
+		if str(node.get("id", "")) == "n001" and node.get("orientation", []) is Array and (node.get("orientation") as Array).size() == 3:
+			node_orientation_ok = node_orientation_ok and absf(float(node["orientation"][2]) - 1.0) < 0.001
+	for raw_edge in metadata_round_trip.get("edges", []):
+		var edge: Dictionary = raw_edge
+		edge_orientation_ok = str(edge.get("id", "")) == "e000" and str(edge.get("orientation", "")) == "+z"
+	for raw_panel in metadata_round_trip.get("panels", []):
+		var panel: Dictionary = raw_panel
+		panel_metadata_ok = str(panel.get("id", "")) == "p000" and str(panel.get("port", "")) == "panel-mount"
+	for raw_module in metadata_round_trip.get("modules", []):
+		var module: Dictionary = raw_module
+		module_metadata_ok = (
+			str(module.get("id", "")) == "m000" and str(module.get("port", "")) == "core:+y:0"
+			and int(module.get("port_ordinal", -1)) == 0 and str(module.get("orientation", "")) == "+z"
+		)
+	var metadata_json: String = BlueprintSerializerScript.stringify(metadata_round_trip, false, shipbuilding)
+	var metadata_second: Dictionary = BlueprintSerializerScript.from_dict(JSON.parse_string(metadata_json), shipbuilding)
+	_check(
+		(metadata_round_trip.get("nodes", []) as Array).size() == 2 and (metadata_round_trip.get("edges", []) as Array).size() == 1
+		and (metadata_round_trip.get("panels", []) as Array).size() == 1 and (metadata_round_trip.get("modules", []) as Array).size() == 1
+		and node_orientation_ok and edge_orientation_ok and panel_metadata_ok and module_metadata_ok
+		and metadata_design.nodes[0].get("id", "") == "core" and metadata_design.nodes[1].get("id", "") == "n001"
+		and metadata_design.edges[0].get("id", "") == "e000" and metadata_design.panels[0].get("id", "") == "p000"
+		and metadata_design.modules[0].get("id", "") == "m000"
+		and metadata_document.modules[0].get("port", "") == "core:+y:0"
+		and BlueprintSerializerScript.stringify(metadata_second, false, shipbuilding) == metadata_json,
+		"Version 3 round trips optional orientation, panel port, and module port metadata with stable IDs."
+	)
+	var storage_wrapper := {
+		"design_id": "stable_design_id",
+		"name": "Stable Wrapper Name",
+		"blueprint": metadata_round_trip
+	}
+	var storage_round_trip: Dictionary = BlueprintSerializerScript.from_storage_dict(storage_wrapper, shipbuilding)
+	_check(
+		str(storage_round_trip.get("design_id", "")) == "stable_design_id"
+		and str(storage_round_trip.get("name", "")) == "Stable Wrapper Name"
+		and str(storage_round_trip.get("hull_id", "")) == "bastion_frigate"
+		and (storage_round_trip.get("nodes", []) as Array)[0].get("id", "") == "core",
+		"Storage wrappers preserve design identity and stable blueprint node IDs."
+	)
+	# Transactional command stack contract.
+	var stack = BlueprintCommandStackScript.new()
+	stack.reset("fingerprint-a")
+	var stack_dirty_initial: bool = stack.is_dirty("fingerprint-a")
+	var stack_dirty_changed: bool = stack.is_dirty("fingerprint-b")
+	stack.record({"version": 3, "nodes": []}, {"version": 3, "nodes": [{"id": "n001"}]}, "Place joint")
+	stack.record({"version": 3, "nodes": [{"id": "n001"}]}, {"version": 3, "nodes": [{"id": "n001"}, {"id": "n002"}]}, "Place second joint")
+	var undo_second: Dictionary = stack.undo()
+	var undo_second_depth_ok: bool = stack.undo_depth() == 1 and stack.redo_depth() == 1 and stack.revision == 3
+	var redo_second: Dictionary = stack.redo()
+	var redo_second_depth_ok: bool = stack.undo_depth() == 2 and stack.redo_depth() == 0 and stack.revision == 4
+	stack.undo()
+	stack.record({"version": 3, "nodes": [{"id": "n001"}]}, {"version": 3, "nodes": [{"id": "n001"}, {"id": "n003"}]}, "Place alternate joint")
+	var redo_cleared_ok: bool = not stack.can_redo() and stack.redo_depth() == 0 and stack.undo_depth() == 2 and stack.revision == 6
+	stack.mark_saved("fingerprint-c")
+	var saved_dirty_same: bool = stack.is_dirty("fingerprint-c")
+	var saved_dirty_changed: bool = stack.is_dirty("fingerprint-d")
+	_check(
+		not stack_dirty_initial and stack_dirty_changed
+		and str(undo_second.get("label", "")) == "Place second joint"
+		and ((undo_second.get("snapshot", {}) as Dictionary).get("nodes", []) as Array).size() == 1
+		and undo_second_depth_ok and str(redo_second.get("label", "")) == "Place second joint"
+		and ((redo_second.get("snapshot", {}) as Dictionary).get("nodes", []) as Array).size() == 2
+		and redo_second_depth_ok and redo_cleared_ok
+		and not saved_dirty_same and saved_dirty_changed,
+		"BlueprintCommandStack provides revisioned undo/redo, clears redo on new edits, and tracks dirty state against saved fingerprints."
+	)
+	var limit_stack = BlueprintCommandStackScript.new()
+	limit_stack.reset("limit")
+	for index in range(105):
+		limit_stack.record({"index": index}, {"index": index + 1}, "Edit %d" % index)
+	_check(
+		limit_stack.undo_depth() == 100 and limit_stack.revision == 105,
+		"BlueprintCommandStack bounds history while continuing to advance document revision."
+	)
+
 func _run_roster_formula_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
 	await process_frame
 	var hull_lookup: Dictionary = {}
@@ -2162,7 +2869,7 @@ func _run_roster_formula_checks(hulls: Array, components: Dictionary, combat: Di
 		var stock_blueprint: Dictionary = record.get("blueprint", {}) if record.get("blueprint", {}) is Dictionary else {}
 		if not bool(record.get("is_stock", false)) or str(record.get("name", "")).is_empty() or not hull_lookup.has(stock_hull) or (stock_blueprint.get("nodes", []) as Array).is_empty() or not store.has_design(stock_id):
 			stock_designs_ok = false
-	_check(stock_designs_ok, "Stock designs are read-only records tied to existing hull classes with v2 blueprints.")
+	_check(stock_designs_ok, "Stock designs are read-only records tied to existing hull classes with graph blueprints.")
 	var stock_fleet_sizes := {}
 	var stock_fleets_ok: bool = not store.stock_fleets.is_empty()
 	for fleet in store.stock_fleets:
