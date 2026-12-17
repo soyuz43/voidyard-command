@@ -15,6 +15,8 @@ const PanelSystemScript = preload("res://scripts/shipbuilding/panel_system.gd")
 const ModuleMountSystemScript = preload("res://scripts/shipbuilding/module_mount_system.gd")
 const LoadSolverScript = preload("res://scripts/shipbuilding/load_solver.gd")
 const BlueprintSerializerScript = preload("res://scripts/shipbuilding/blueprint_serializer.gd")
+const StructuralCombatScript = preload("res://scripts/combat/structural_combat.gd")
+const StructuralGeometryScript = preload("res://scripts/combat/structural_geometry.gd")
 
 class DummyFormationMember:
 	extends RefCounted
@@ -484,6 +486,7 @@ func _run_graph_checks(hulls: Array, components: Dictionary, combat: Dictionary,
 	_check(bool(over_validation.get("valid", false)) and _validation_has_warning(over_validation, "Overstressed girder e000"), "Overstressed girders warn without blocking launch.")
 
 	_run_graph_structure_checks(hulls, components, combat, shipbuilding)
+	_run_structural_combat_checks(hulls, components, combat, shipbuilding)
 
 func _run_graph_structure_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
 	var disconnected_graph := _graph_source(
@@ -697,30 +700,617 @@ func multi_graph_for_determinism(_hulls: Array, _components: Dictionary, _shipbu
 		]
 	)
 
-func _graph_source(nodes: Array, edges: Array, panels: Array = [], modules: Array = []) -> Dictionary:
+func _run_structural_combat_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
+	var kestrel: Dictionary = _hull_by_id(hulls, "kestrel_corvette")
+	var bastion: Dictionary = _hull_by_id(hulls, "bastion_frigate")
+	var structural: Dictionary = combat.get("structural", {})
+	var integrity_cfg: Dictionary = structural.get("integrity", {})
+	var penetration_cfg: Dictionary = structural.get("penetration", {})
+	var detachment_cfg: Dictionary = structural.get("detachment", {})
+	var debug_cfg: Dictionary = structural.get("debug", {})
+	_check(
+		structural.has("integrity") and structural.has("penetration") and structural.has("geometry") and structural.has("detachment") and structural.has("debug")
+		and integrity_cfg.has("per_strength_point") and integrity_cfg.get("girder_multipliers", {}).has("keel_beam")
+		and integrity_cfg.has("fatigue_modifier_scale") and integrity_cfg.has("fatigue_modifier_cap")
+		and penetration_cfg.has("armor_class_scale") and penetration_cfg.has("edge_damage_retention") and penetration_cfg.has("spaced_gap_ap_cost_per_unit")
+		and detachment_cfg.has("separation_impulse") and debug_cfg.has("hover_max_distance"),
+		"Structural combat tuning (integrity, penetration, fatigue, detachment, debug) lives in data/combat.json."
+	)
+
+	var materials: Dictionary = shipbuilding.get("materials", {})
+	var girder_types: Dictionary = shipbuilding.get("girder_types", {})
+	var per_strength := float(integrity_cfg.get("per_strength_point", 0.0))
+	var steel_i_beam := float(girder_types.get("i_beam", {}).get("strength_rating", 0.0)) * float(materials.get("steel", {}).get("strength_multiplier", 0.0)) * per_strength * float(integrity_cfg.get("girder_multipliers", {}).get("i_beam", 1.0)) * float(integrity_cfg.get("material_multipliers", {}).get("steel", 1.0))
+	var aluminum_cross_brace := float(girder_types.get("cross_brace", {}).get("strength_rating", 0.0)) * float(materials.get("aluminum", {}).get("strength_multiplier", 0.0)) * per_strength * float(integrity_cfg.get("girder_multipliers", {}).get("cross_brace", 1.0)) * float(integrity_cfg.get("material_multipliers", {}).get("aluminum", 1.0))
+	var steel_keel := float(girder_types.get("keel_beam", {}).get("strength_rating", 0.0)) * float(materials.get("steel", {}).get("strength_multiplier", 0.0)) * per_strength * float(integrity_cfg.get("girder_multipliers", {}).get("keel_beam", 1.0)) * float(integrity_cfg.get("material_multipliers", {}).get("steel", 1.0))
+	var steel_panel_armor_density := float(materials.get("steel", {}).get("panel_armor_density", 0.0))
+	var stop_ratio := float(penetration_cfg.get("ap_stop_ratio", 1.0))
+	var retention_floor := float(penetration_cfg.get("retention_floor", 0.0))
+	var retention_cap := float(penetration_cfg.get("retention_cap", 1.0))
+	var edge_retention := float(penetration_cfg.get("edge_damage_retention", 0.0))
+
+	var single_nodes := [_node_record("core", 0.0, 0.0), _node_record("n001", 2.0, 0.0)]
+	var single_edges := [_edge_record("e000", "core", "n001")]
+	var single_panels := [_panel_record("p000", "e000", "+z", "steel", 0.1)]
+	var ship_ray_origin := Vector3(20.0, 0.0, -1.0)
+	var ship_ray_direction := Vector3(-1.0, 0.0, 0.0)
+	var panel_armor_class := 0.1 * steel_panel_armor_density
+
+	var low_fixture := _make_structural_state(kestrel, components, combat, shipbuilding, single_nodes, single_edges, single_panels)
+	var low_state: Dictionary = low_fixture["state"]
+	var low_result: Dictionary = StructuralCombatScript.resolve_ray_damage(low_state, ship_ray_origin, ship_ray_direction, 40.0, 20.0, {"armor_penetration": 5.0}, {"weapon": "Low AP Test", "weapon_id": "low_ap", "impact_arc": "starboard"})
+	var low_hit: Dictionary = (low_result.get("hits", []) as Array)[0] if not (low_result.get("hits", []) as Array).is_empty() else {}
+	_check(
+		bool(low_result.get("stopped", false)) and not bool(low_result.get("penetrated", false))
+		and (low_result.get("edges_hit", []) as Array).is_empty()
+		and absf(StructuralCombatScript.get_edge_current_integrity(low_state, "e000") - steel_i_beam) < 0.001,
+		"Low-AP round is stopped by steel plating without damaging the girder behind it."
+	)
+	_check(
+		absf(float(low_hit.get("damage_applied", 0.0)) - 20.0 * float(penetration_cfg.get("stopped_panel_damage_multiplier", 0.0))) < 0.001
+		and str(low_state.get("panel_state", {}).get("p000", "")) == "intact",
+		"A stopped round only chips the panel by the configured stopped-panel multiplier."
+	)
+
+	var high_fixture := _make_structural_state(kestrel, components, combat, shipbuilding, single_nodes, single_edges, single_panels)
+	var high_state: Dictionary = high_fixture["state"]
+	var high_result: Dictionary = StructuralCombatScript.resolve_ray_damage(high_state, ship_ray_origin, ship_ray_direction, 40.0, 50.0, {"armor_penetration": 30.0}, {"weapon": "High AP Test", "weapon_id": "high_ap", "impact_arc": "starboard"})
+	var high_hits: Array = high_result.get("hits", [])
+	var high_panel_hit: Dictionary = high_hits[0] if not high_hits.is_empty() else {}
+	var high_edges_hit: Array = high_result.get("edges_hit", [])
+	var high_edge_hit: Dictionary = high_edges_hit[0] if not high_edges_hit.is_empty() else {}
+	var expected_high_retention := clampf((30.0 - panel_armor_class * stop_ratio) / 30.0, retention_floor, retention_cap)
+	_check(
+		bool(high_result.get("penetrated", false)) and not bool(high_result.get("stopped", false))
+		and bool(high_panel_hit.get("penetrated", false))
+		and absf(float(high_panel_hit.get("retention", 0.0)) - expected_high_retention) < 0.001
+		and high_hits.size() >= 2 and float(high_hits[1].get("distance", 0.0)) >= float(high_hits[0].get("distance", 0.0)),
+		"Higher-AP round penetrates plating with AP-proportional retained damage in nearest-hit order."
+	)
+	_check(
+		not high_edge_hit.is_empty() and str(high_edge_hit.get("id", "")) == "e000"
+		and absf(float(high_edge_hit.get("damage_applied", 0.0)) - 50.0 * expected_high_retention) < 0.001
+		and absf(float(high_result.get("damage_remaining", 0.0)) - 50.0 * expected_high_retention * edge_retention) < 0.001
+		and str(high_state.get("panel_state", {}).get("p000", "")) == "destroyed"
+		and not (high_state.get("active_panel_ids", {}) as Dictionary).has("p000")
+		and absf(StructuralCombatScript.get_edge_current_integrity(high_state, "e000") - (steel_i_beam - 50.0 * expected_high_retention)) < 0.001,
+		"A penetrating round continues into the girder behind the panel with configured edge retention."
+	)
+
+	var panel_fixture := _make_structural_state(kestrel, components, combat, shipbuilding, single_nodes, single_edges, single_panels)
+	var panel_state: Dictionary = panel_fixture["state"]
+	var panel_mass := float(MaterialLibraryScript.panel_properties("steel", 0.1, 2.0, shipbuilding).get("mass", 0.0))
+	var panel_base_integrity := float(panel_state.get("panel_base_integrity", {}).get("p000", 0.0))
+	_check(
+		panel_base_integrity > 0.0 and absf(panel_base_integrity - panel_mass * float(integrity_cfg.get("panel_integrity_per_mass", 0.0))) < 0.001,
+		"Panel integrity derives from panel mass and the configured integrity-per-mass."
+	)
+	StructuralCombatScript.apply_panel_damage(panel_state, "p000", panel_base_integrity * 0.2, {"weapon": "Test"})
+	_check(str(panel_state.get("panel_state", {}).get("p000", "")) == "intact", "A lightly damaged panel stays intact.")
+	StructuralCombatScript.apply_panel_damage(panel_state, "p000", panel_base_integrity * 0.25, {"weapon": "Test"})
+	_check(str(panel_state.get("panel_state", {}).get("p000", "")) == "breached", "Panel integrity below the breach ratio marks the panel breached.")
+	var panel_destroyed_result: Dictionary = StructuralCombatScript.apply_panel_damage(panel_state, "p000", panel_base_integrity, {"weapon": "Test"})
+	_check(
+		bool(panel_destroyed_result.get("destroyed", false))
+		and str(panel_state.get("panel_state", {}).get("p000", "")) == "destroyed"
+		and not (panel_state.get("active_panel_ids", {}) as Dictionary).has("p000"),
+		"Panel integrity reaching zero marks the panel destroyed and removes it from the active panel set."
+	)
+	var destroyed_panel_debug: Array[Dictionary] = StructuralCombatScript.get_panel_debug_data(panel_state)
+	var destroyed_debug_entry: Dictionary = destroyed_panel_debug[0] if not destroyed_panel_debug.is_empty() else {}
+	_check(
+		str(destroyed_debug_entry.get("state", "")) == "destroyed"
+		and (destroyed_debug_entry.get("corners", []) as Array).size() == 4
+		and str(destroyed_debug_entry.get("primary_arc", "")) == "starboard",
+		"Panel debug data exposes state, facing arc, and quad corners."
+	)
+	var repeat_destroy_result: Dictionary = StructuralCombatScript.apply_panel_damage(panel_state, "p000", 10.0, {"weapon": "Test"})
+	_check(bool(repeat_destroy_result.get("destroyed", false)) and float(repeat_destroy_result.get("damage", -1.0)) == 0.0, "Destroyed panels absorb no further damage.")
+	var exposed_hits: Array = StructuralGeometryScript.cast_ray(panel_state.get("edge_metrics", {}), panel_state.get("panel_metrics", {}), panel_state.get("panel_state", {}), panel_state.get("active_edge_ids", {}), ship_ray_origin, ship_ray_direction, 40.0, "starboard")
+	_check(not exposed_hits.is_empty() and str(exposed_hits[0].get("kind", "")) == "edge" and str(exposed_hits[0].get("id", "")) == "e000", "Destroyed panels are skipped by ray traversal, exposing the girder behind them.")
+	var expose_fixture := _make_structural_state(kestrel, components, combat, shipbuilding, single_nodes, single_edges, single_panels)
+	var expose_state: Dictionary = expose_fixture["state"]
+	StructuralCombatScript.apply_panel_damage(expose_state, "p000", panel_base_integrity, {"weapon": "Test"})
+	var expose_result: Dictionary = StructuralCombatScript.resolve_ray_damage(expose_state, ship_ray_origin, ship_ray_direction, 40.0, 50.0, {"armor_penetration": 0.0}, {"weapon": "Test"})
+	var expose_hit: Dictionary = (expose_result.get("hits", []) as Array)[0] if not (expose_result.get("hits", []) as Array).is_empty() else {}
+	_check(str(expose_hit.get("kind", "")) == "edge" and absf(float(expose_hit.get("damage_applied", 0.0)) - 50.0) < 0.001, "With the panel destroyed, a direct girder hit applies full damage without panel retention.")
+
+	var chain_nodes := [_node_record("core", 0.0, 0.0), _node_record("n001", 1.0, 0.0), _node_record("n002", 2.0, 0.0), _node_record("n003", 3.0, 0.0)]
+	var chain_edges := [
+		_edge_record("e000", "core", "n001", "steel", "i_beam"),
+		_edge_record("e001", "n001", "n002", "aluminum", "cross_brace"),
+		_edge_record("e002", "n002", "n003", "steel", "keel_beam", 100000.0)
+	]
+	var chain_fixture := _make_structural_state(kestrel, components, combat, shipbuilding, chain_nodes, chain_edges)
+	var chain_state: Dictionary = chain_fixture["state"]
+	var expected_rated_keel := 100000.0 * per_strength * float(integrity_cfg.get("girder_multipliers", {}).get("keel_beam", 1.0)) * float(integrity_cfg.get("material_multipliers", {}).get("steel", 1.0))
+	_check(
+		absf(StructuralCombatScript.get_edge_base_integrity(chain_state, "e000") - steel_i_beam) < 0.001
+		and absf(StructuralCombatScript.get_edge_base_integrity(chain_state, "e001") - aluminum_cross_brace) < 0.001
+		and absf(StructuralCombatScript.get_edge_base_integrity(chain_state, "e002") - expected_rated_keel) < 0.001,
+		"Girder integrity derives from material, girder type, and section rating data."
+	)
+	var partial_edge_hit: Dictionary = StructuralCombatScript.apply_edge_damage(chain_state, "e000", 50.0, {"weapon": "Heavy Rail", "weapon_id": "heavy_rail"})
+	_check(
+		not bool(partial_edge_hit.get("severed", true))
+		and absf(StructuralCombatScript.get_edge_current_integrity(chain_state, "e000") - (steel_i_beam - 50.0)) < 0.001
+		and absf(StructuralCombatScript.get_edge_integrity_ratio(chain_state, "e000") - (steel_i_beam - 50.0) / steel_i_beam) < 0.001,
+		"Edge damage reduces current integrity proportionally until the severing threshold is reached."
+	)
+	var lethal_e002: Dictionary = StructuralCombatScript.apply_edge_damage(chain_state, "e002", expected_rated_keel + 5.0, {"weapon": "Heavy Rail", "weapon_id": "heavy_rail"})
+	var lethal_e001: Dictionary = StructuralCombatScript.apply_edge_damage(chain_state, "e001", aluminum_cross_brace, {"weapon": "Heavy Rail", "weapon_id": "heavy_rail"})
+	_check(bool(lethal_e002.get("severed", false)) and bool(lethal_e001.get("severed", false)) and (chain_state.get("pending_severed", []) as Array) == ["e002", "e001"], "Edges at or below the severing threshold queue for deterministic severing without immediate graph mutation.")
+	var chain_finalize: Dictionary = StructuralCombatScript.finalize_pending_severing(chain_state, {"weapon": "Heavy Rail", "weapon_id": "heavy_rail", "source_id": "Smoke Batter"})
+	var severed_order: Array = []
+	for raw_severed in chain_finalize.get("severed_edges", []):
+		severed_order.append(str((raw_severed as Dictionary).get("edge_id", "")))
+	var chain_islands: Array = chain_finalize.get("islands", [])
+	var chain_sections: Array = chain_finalize.get("detached_sections", [])
+	_check(
+		severed_order == ["e001", "e002"] and (chain_state.get("pending_severed", []) as Array).is_empty()
+		and not (chain_state.get("active_edge_ids", {}) as Dictionary).has("e001")
+		and not (chain_state.get("active_edge_ids", {}) as Dictionary).has("e002")
+		and bool(chain_state.get("edge_severed", {}).get("e001", false)) and bool(chain_state.get("edge_severed", {}).get("e002", false)),
+		"Simultaneous severs resolve in stable edge-ID order and mutate the active graph."
+	)
+	_check(
+		chain_islands.size() == 3 and bool(chain_islands[0].get("is_core", false))
+		and chain_islands[1].get("nodes", []) == ["n002"] and chain_islands[2].get("nodes", []) == ["n003"]
+		and chain_sections.size() == 2,
+		"Connectivity BFS detects a three-island split after simultaneous severs."
+	)
+	var chain_debug_islands: Array[Dictionary] = StructuralCombatScript.get_island_debug_data(chain_state)
+	_check(
+		chain_debug_islands.size() == 3 and bool(chain_debug_islands[0].get("is_core", false))
+		and (chain_debug_islands[0].get("nodes", []) as Array).size() == 2
+		and str(chain_debug_islands[1].get("node_ids", ["", ""])[0]) == "n002",
+		"Debug island data reports core and detached islands with node positions."
+	)
+	var expected_log_a := StructuralCombatScript.format_battle_log_line("e001", "aluminum", "cross_brace", "Heavy Rail", ["n002"])
+	var expected_log_b := StructuralCombatScript.format_battle_log_line("e002", "steel", "keel_beam", "Heavy Rail", ["n003"])
+	var chain_logs: Array = chain_finalize.get("battle_log_lines", [])
+	_check(
+		chain_logs.size() == 2 and str(chain_logs[0]) == expected_log_a and str(chain_logs[1]) == expected_log_b,
+		"Each detached island gets one battle-log line attributed to its boundary girder material and type."
+	)
+
+	var two_nodes := [_node_record("core", 0.0, 0.0), _node_record("n001", 1.0, 0.0), _node_record("n002", 2.0, 0.0)]
+	var two_edges := [_edge_record("e000", "core", "n001"), _edge_record("e001", "n001", "n002")]
+	var two_fixture := _make_structural_state(kestrel, components, combat, shipbuilding, two_nodes, two_edges)
+	var two_state: Dictionary = two_fixture["state"]
+	StructuralCombatScript.apply_edge_damage(two_state, "e001", 1000.0, {"weapon": "Test"})
+	var pre_finalize_islands: Array[Dictionary] = StructuralCombatScript.find_islands(two_state)
+	_check(pre_finalize_islands.size() == 1 and (two_state.get("active_edge_ids", {}) as Dictionary).has("e001"), "Pending severs do not mutate connectivity until finalize.")
+	var two_result: Dictionary = StructuralCombatScript.finalize_pending_severing(two_state, {"weapon": "Test"})
+	var two_islands: Array = two_result.get("islands", [])
+	_check(
+		two_islands.size() == 2 and bool(two_islands[0].get("is_core", false))
+		and two_islands[0].get("nodes", []) == ["core", "n001"] and two_islands[1].get("nodes", []) == ["n002"],
+		"Connectivity BFS detects a two-island split with the core island identified."
+	)
+	var empty_finalize: Dictionary = StructuralCombatScript.finalize_pending_severing(two_state, {"weapon": "Test"})
+	_check((empty_finalize.get("severed_edges", []) as Array).is_empty() and not bool(empty_finalize.get("has_detachment", false)), "Finalizing with no pending severs is a no-op.")
+
+	var over_nodes := [_node_record("core", 0.0, 0.0), _node_record("n001", 1.0, 0.0), _node_record("n002", 2.0, 0.0)]
+	var over_edges := [_edge_record("e000", "core", "n001"), _edge_record("e001", "n001", "n002")]
+	var over_fixture := _make_structural_state(kestrel, components, combat, shipbuilding, over_nodes, over_edges, [], [], {}, ["e000"])
+	var over_state: Dictionary = over_fixture["state"]
+	var overstress_multiplier := float(integrity_cfg.get("overstress_multiplier", 1.0))
+	_check(
+		absf(StructuralCombatScript.get_edge_base_integrity(over_state, "e000") - steel_i_beam * overstress_multiplier) < 0.001
+		and absf(StructuralCombatScript.get_edge_base_integrity(over_state, "e001") - steel_i_beam) < 0.001,
+		"Overstressed girders start with reduced effective integrity from the configured multiplier."
+	)
+	var overstress_damage := steel_i_beam * overstress_multiplier + 1.0
+	StructuralCombatScript.apply_edge_damage(over_state, "e000", overstress_damage, {"weapon": "Test"})
+	StructuralCombatScript.apply_edge_damage(over_state, "e001", overstress_damage, {"weapon": "Test"})
+	_check((over_state.get("pending_severed", []) as Array).has("e000") and not (over_state.get("pending_severed", []) as Array).has("e001"), "A marginal overstressed girder severs sooner than an identical healthy girder.")
+
+	var fatigue_fixture := _make_structural_state(kestrel, components, combat, shipbuilding, single_nodes, single_edges, [], [], {"e000": 0.4})
+	var fatigue_state: Dictionary = fatigue_fixture["state"]
+	var fatigue_modifier := StructuralCombatScript.get_fatigue_modifier(fatigue_state, "e000")
+	var fatigue_effective := StructuralCombatScript.get_edge_effective_integrity(fatigue_state, "e000")
+	_check(
+		absf(fatigue_modifier - 0.4) < 0.0001 and absf(fatigue_effective - steel_i_beam * 0.6) < 0.001
+		and absf(StructuralCombatScript.get_edge_base_integrity(fatigue_state, "e000") - steel_i_beam) < 0.001,
+		"Fatigue modifier reduces effective girder integrity without changing base integrity."
+	)
+	var fatigue_only_finalize: Dictionary = StructuralCombatScript.finalize_pending_severing(fatigue_state, {})
+	_check(
+		(fatigue_only_finalize.get("severed_edges", []) as Array).is_empty()
+		and (fatigue_state.get("active_edge_ids", {}) as Dictionary).has("e000")
+		and not bool(fatigue_state.get("edge_severed", {}).get("e000", false)),
+		"Fatigue alone never severs an edge or triggers spontaneous detachment."
+	)
+	var fresh_fixture := _make_structural_state(kestrel, components, combat, shipbuilding, single_nodes, single_edges)
+	var fresh_state: Dictionary = fresh_fixture["state"]
+	StructuralCombatScript.apply_edge_damage(fatigue_state, "e000", fatigue_effective, {"weapon": "Test"})
+	StructuralCombatScript.apply_edge_damage(fresh_state, "e000", fatigue_effective, {"weapon": "Test"})
+	_check(
+		(fatigue_state.get("pending_severed", []) as Array).has("e000")
+		and not (fresh_state.get("pending_severed", []) as Array).has("e000"),
+		"A fatigued girder severs under damage that an otherwise identical fresh girder survives."
+	)
+	var capped_fixture := _make_structural_state(kestrel, components, combat, shipbuilding, single_nodes, single_edges, [], [], {"e000": 5.0})
+	var capped_state: Dictionary = capped_fixture["state"]
+	var fatigue_cap := clampf(float(integrity_cfg.get("fatigue_modifier_cap", 0.0)), 0.0, 1.0)
+	_check(absf(StructuralCombatScript.get_fatigue_modifier(capped_state, "e000") - fatigue_cap) < 0.0001, "Fatigue modifiers clamp to the configured cap.")
+
+	var det_nodes := [_node_record("core", 0.0, 0.0), _node_record("n001", 1.0, 0.0), _node_record("n002", 2.0, 0.0), _node_record("n003", 3.0, 0.0)]
+	var det_edges := [
+		_edge_record("e000", "core", "n001", "steel", "i_beam"),
+		_edge_record("e001", "n001", "n002", "steel", "i_beam"),
+		_edge_record("e002", "n002", "n003", "aluminum", "cross_brace")
+	]
+	var det_panels := [
+		_panel_record("p001", "e001", "+z", "steel", 0.1),
+		_panel_record("p002", "e002", "+z", "steel", 0.1),
+		_panel_record("p003", "e002", "-z", "steel", 0.1)
+	]
+	var det_modules := [
+		{"id": "m000", "node": "core", "type": "fusion_core", "normal": [0.0, 1.0, 0.0]},
+		{"id": "m001", "node": "n001", "type": "deflector_mk1", "normal": [0.0, 1.0, 0.0]},
+		{"id": "m002", "node": "n002", "type": "plasma_drive", "normal": [-1.0, 0.0, 0.0]},
+		{"id": "m003", "node": "n003", "type": "pulse_laser", "normal": [-1.0, 0.0, 0.0]}
+	]
+	var det_fixture := _make_structural_state(bastion, components, combat, shipbuilding, det_nodes, det_edges, det_panels, det_modules, {"e000": 0.2, "e001": 0.1, "e002": 0.3})
+	var det_state: Dictionary = det_fixture["state"]
+	var det_context := {"weapon": "Heavy Rail", "weapon_id": "heavy_rail", "source_id": "Smoke Attacker", "tick": 42}
+	StructuralCombatScript.apply_panel_damage(det_state, "p002", 1000.0, det_context)
+	StructuralCombatScript.apply_edge_damage(det_state, "e001", 1000.0, det_context)
+	var det_result: Dictionary = StructuralCombatScript.finalize_pending_severing(det_state, det_context)
+	var det_events: Array = det_result.get("detached_sections", [])
+	var det_event: Dictionary = det_events[0] if not det_events.is_empty() else {}
+	var det_design = det_event.get("design")
+	var det_stats: Dictionary = det_event.get("stats", {})
+	var det_node_ids: Array = []
+	var det_edge_ids: Array = []
+	var det_panel_ids: Array = []
+	var det_module_ids: Array = []
+	if det_design != null:
+		for raw_node in det_design.nodes:
+			det_node_ids.append(str((raw_node as Dictionary).get("id", "")))
+		for raw_edge in det_design.edges:
+			det_edge_ids.append(str((raw_edge as Dictionary).get("id", "")))
+		for raw_panel in det_design.panels:
+			det_panel_ids.append(str((raw_panel as Dictionary).get("id", "")))
+		for raw_module in det_design.modules:
+			det_module_ids.append(str((raw_module as Dictionary).get("id", "")))
+	var det_schema_keys := ["section_id", "island_index", "node_ids", "edge_ids", "panel_ids", "module_ids", "disabled_modules", "destroyed_panel_ids", "design", "stats", "pivot_local", "separation_direction_local", "edge_snapshots", "panel_snapshots", "severed_edges"]
+	var det_schema_ok := not det_event.is_empty()
+	for key in det_schema_keys:
+		det_schema_ok = det_schema_ok and det_event.has(key)
+	_check(
+		det_events.size() == 1 and bool(det_result.get("has_detachment", false)) and det_schema_ok
+		and det_event.get("node_ids", []) == ["n002", "n003"] and det_event.get("edge_ids", []) == ["e002"]
+		and det_event.get("panel_ids", []) == ["p003"] and det_event.get("module_ids", []) == ["m002", "m003"]
+		and det_event.get("destroyed_panel_ids", []) == ["p002"],
+		"Severing a bridge edge emits one detachment event with the documented schema and exact island subset."
+	)
+	_check(
+		det_design != null and det_node_ids == ["n002", "n003"] and det_edge_ids == ["e002"] and det_panel_ids == ["p003"] and det_module_ids == ["m002", "m003"]
+		and str(det_design.hull_id) == "bastion_frigate",
+		"Detached section design preserves node transforms and copies only the island's nodes, edges, panels, and modules."
+	)
+	var det_node_two_pos: Array = (det_design.nodes[0] as Dictionary).get("pos", []) if det_design != null and det_design.nodes.size() > 0 else []
+	var det_node_three_pos: Array = (det_design.nodes[1] as Dictionary).get("pos", []) if det_design != null and det_design.nodes.size() > 1 else []
+	_check(
+		det_node_two_pos.size() == 3 and absf(float(det_node_two_pos[0]) - 2.0) < 0.0001
+		and det_node_three_pos.size() == 3 and absf(float(det_node_three_pos[0]) - 3.0) < 0.0001,
+		"Detached section node coordinates retain their original ship-local transforms."
+	)
+	var det_fatigue_keys: Array = det_design.fatigue.keys() if det_design != null else []
+	_check(
+		det_fatigue_keys == ["e002"] and absf(float(det_design.fatigue.get("e002", 0.0)) - 0.3) < 0.0001,
+		"Detached section design preserves fatigue only for the island's own edges."
+	)
+	_check(
+		str(det_state.get("panel_state", {}).get("p001", "")) == "destroyed"
+		and str(det_state.get("panel_state", {}).get("p002", "")) == "destroyed"
+		and not (det_state.get("active_panel_ids", {}) as Dictionary).has("p001")
+		and not (det_state.get("active_panel_ids", {}) as Dictionary).has("p002"),
+		"Panels mounted on a severed girder are destroyed and excluded from the detached design."
+	)
+	_check(
+		str(det_design.design_id).ends_with("_section_1") and (det_design.panels as Array).size() == 1
+		and str((det_design.panels[0] as Dictionary).get("id", "")) == "p003",
+		"Detached section gets a deterministic section design identity and excludes destroyed island panels."
+	)
+
+	var disabled_by_id: Dictionary = {}
+	for raw_disabled in det_event.get("disabled_modules", []):
+		var disabled: Dictionary = raw_disabled
+		disabled_by_id[str(disabled.get("module_id", ""))] = disabled
+	var disabled_engine: Dictionary = disabled_by_id.get("m002", {})
+	var disabled_weapon: Dictionary = disabled_by_id.get("m003", {})
+	_check(
+		disabled_by_id.size() == 2 and str(disabled_engine.get("category", "")) == "engine" and not bool(disabled_engine.get("online", true))
+		and str(disabled_engine.get("node", "")) == "n002"
+		and str(disabled_weapon.get("category", "")) == "weapon" and not bool(disabled_weapon.get("online", true))
+		and str(disabled_weapon.get("node", "")) == "n003",
+		"Detached section reports every island module as offline with its category and node."
+	)
+	var plasma_thrust := float(components.get("plasma_drive", {}).get("thrust", 0.0))
+	_check(
+		int(det_stats.get("engine_count", 0)) == 1 and int(det_stats.get("weapon_count", 0)) == 1
+		and absf(float(det_stats.get("thrust", 0.0)) - plasma_thrust) < 0.001 and float(det_stats.get("mass", 0.0)) > 0.0,
+		"Detached section stats are recalculated from its own engines and weapons."
+	)
+	var expected_pivot: Vector3 = PanelSystemScript.graph_to_combat_vector(det_stats.get("center_of_mass", Vector3.ZERO))
+	var det_pivot: Vector3 = det_event.get("pivot_local", Vector3.ZERO)
+	var det_separation: Vector3 = det_event.get("separation_direction_local", Vector3.ZERO)
+	_check(
+		det_pivot.distance_to(expected_pivot) < 0.001 and det_separation.length() > 0.9
+		and det_event.get("island_index", -1) == 0 and int(det_event.get("island_serial", 0)) == 1,
+		"Detached section pivot comes from its recalculated center of mass and a normalized separation direction."
+	)
+	var core_design = det_result.get("core_design")
+	var core_stats: Dictionary = det_result.get("core_stats", {})
+	var core_node_ids: Array = []
+	var core_edge_ids: Array = []
+	var core_module_ids: Array = []
+	if core_design != null:
+		for raw_node in core_design.nodes:
+			core_node_ids.append(str((raw_node as Dictionary).get("id", "")))
+		for raw_edge in core_design.edges:
+			core_edge_ids.append(str((raw_edge as Dictionary).get("id", "")))
+		for raw_module in core_design.modules:
+			core_module_ids.append(str((raw_module as Dictionary).get("id", "")))
+	_check(
+		core_design != null and core_node_ids == ["core", "n001"] and core_edge_ids == ["e000"] and core_module_ids == ["m000", "m001"],
+		"Remaining core design is pruned to the core-connected island's nodes, edges, and modules."
+	)
+	_check(
+		core_design != null and (core_design.panels as Array).is_empty()
+		and not (core_design.edges as Array).any(func(raw_edge): return str((raw_edge as Dictionary).get("id", "")) == "e001"),
+		"Core design excludes the severed bridge and panels that were mounted on it."
+	)
+	_check(
+		int(core_stats.get("engine_count", -1)) == 0 and float(core_stats.get("thrust", -1.0)) <= 0.001
+		and float(core_stats.get("max_speed", -1.0)) <= 0.001 and int(core_stats.get("weapon_count", -1)) == 0
+		and absf(float(core_stats.get("shield_capacity", 0.0)) - float(components.get("deflector_mk1", {}).get("shield_capacity", 0.0))) < 0.001,
+		"Core stats lose detached engines, weapons, and their contributions while retaining core-mounted systems."
+	)
+	_check(
+		(det_state.get("active_node_ids", {}) as Dictionary).keys().size() == 2
+		and (det_state.get("active_edge_ids", {}) as Dictionary).has("e000")
+		and not (det_state.get("active_edge_ids", {}) as Dictionary).has("e002")
+		and bool(det_state.get("edge_severed", {}).get("e001", false))
+		and det_state.get("design") == core_design,
+		"Core structural state is pruned to the core island after detachment."
+	)
+	var severed_debug_entries: Array[Dictionary] = StructuralCombatScript.get_edge_debug_data(det_state)
+	var severed_entry: Dictionary = {}
+	for raw_debug_edge in severed_debug_entries:
+		if str((raw_debug_edge as Dictionary).get("edge_id", "")) == "e001":
+			severed_entry = raw_debug_edge
+	_check(
+		not severed_entry.is_empty() and not bool(severed_entry.get("active", true)) and bool(severed_entry.get("severed", false))
+		and absf(float(severed_entry.get("current_integrity", -1.0))) < 0.001
+		and str((severed_entry.get("last_damage", {}) as Dictionary).get("weapon", "")) == "Heavy Rail",
+		"Severed edges remain in debug snapshots with zero current integrity and their last damage event."
+	)
+
+	var parent_velocity := Vector3(2.0, 0.0, -1.0)
+	var parent_angular := Vector3(0.0, 0.5, 0.0)
+	var parent_origin := Vector3(10.0, 0.0, 5.0)
+	var pivot_world := Vector3(12.0, 0.0, 3.0)
+	var parent_basis := Basis(Vector3.UP, PI * 0.5)
+	var separation_local := Vector3(0.0, 0.0, 1.0)
+	var motion_zero: Dictionary = StructuralCombatScript.compute_detached_motion(parent_velocity, parent_angular, parent_origin, pivot_world, parent_basis, separation_local, combat, 0)
+	var motion_one: Dictionary = StructuralCombatScript.compute_detached_motion(parent_velocity, parent_angular, parent_origin, pivot_world, parent_basis, separation_local, combat, 1)
+	var expected_inherited := parent_velocity + parent_angular.cross(pivot_world - parent_origin)
+	var impulse_speed := float(detachment_cfg.get("separation_impulse", 0.0))
+	var expected_separation_world: Vector3 = ((parent_basis * separation_local.normalized()) * impulse_speed)
+	var spin_raw: Array = detachment_cfg.get("separation_spin_axis", [0.35, 0.55, 0.2])
+	var spin_axis_local := Vector3(float(spin_raw[0]), float(spin_raw[1]), float(spin_raw[2])).normalized()
+	var spin_magnitude := float(detachment_cfg.get("separation_spin_rad_per_sec", 0.0))
+	var expected_spin_world: Vector3 = ((parent_basis * spin_axis_local).normalized()) * spin_magnitude
+	var motion_zero_inherited: Vector3 = motion_zero.get("inherited_linear_velocity", Vector3.ZERO)
+	var motion_zero_linear: Vector3 = motion_zero.get("linear_velocity", Vector3.ZERO)
+	var motion_zero_spin: Vector3 = motion_zero.get("separation_angular_velocity", Vector3.ZERO)
+	var motion_zero_angular: Vector3 = motion_zero.get("angular_velocity", Vector3.ZERO)
+	var motion_one_spin: Vector3 = motion_one.get("separation_angular_velocity", Vector3.ZERO)
+	_check(
+		motion_zero_inherited.distance_to(expected_inherited) < 0.0001
+		and (motion_zero.get("inherited_angular_velocity", Vector3.ZERO) as Vector3).distance_to(parent_angular) < 0.0001
+		and motion_zero_linear.distance_to(expected_inherited + expected_separation_world) < 0.0001,
+		"Detached-section motion inherits parent linear and angular velocity at the detachment pivot plus separation impulse."
+	)
+	_check(
+		motion_zero_spin.distance_to(expected_spin_world) < 0.0001 and impulse_speed > 0.0
+		and motion_zero_angular.distance_to(parent_angular + expected_spin_world) < 0.0001
+		and motion_one_spin.distance_to(-expected_spin_world) < 0.0001,
+		"Detached sections receive deterministic separation spin, with alternating sign across multiple islands."
+	)
+
+	var solid_nodes := [_node_record("core", 0.0, 0.0), _node_record("n001", 2.0, 0.0)]
+	var solid_edges := [_edge_record("e000", "core", "n001")]
+	var solid_panels := [_panel_record("p000", "e000", "+z", "steel", 0.1)]
+	var spaced_nodes := [_node_record("core", 0.0, 0.0), _node_record("n001", 2.0, 0.0), _node_record("n002", 0.0, 0.0, -2.0), _node_record("n003", 2.0, 0.0, -2.0)]
+	var spaced_edges := [
+		_edge_record("e000", "core", "n001"),
+		_edge_record("e001", "core", "n002"),
+		_edge_record("e002", "n002", "n003"),
+		_edge_record("e003", "n001", "n003")
+	]
+	var spaced_panels := [_panel_record("p_outer", "e000", "+z", "steel", 0.05), _panel_record("p_inner", "e002", "+z", "steel", 0.05)]
+	var solid_fixture := _make_structural_state(kestrel, components, combat, shipbuilding, solid_nodes, solid_edges, solid_panels)
+	var spaced_fixture := _make_structural_state(kestrel, components, combat, shipbuilding, spaced_nodes, spaced_edges, spaced_panels)
+	var solid_state: Dictionary = solid_fixture["state"]
+	var spaced_state: Dictionary = spaced_fixture["state"]
+	_check(
+		absf(float(solid_fixture["stats"].get("panel_mass", 0.0)) - float(spaced_fixture["stats"].get("panel_mass", 0.0))) < 0.001
+		and float(solid_fixture["stats"].get("panel_mass", 0.0)) > 0.0,
+		"Spaced double-hull comparison uses equal total panel mass."
+	)
+	var spaced_ray_origin := Vector3(20.0, 0.0, -1.0)
+	var spaced_ray_direction := Vector3(-1.0, 0.0, 0.0)
+	var solid_result: Dictionary = StructuralCombatScript.resolve_ray_damage(solid_state, spaced_ray_origin, spaced_ray_direction, 40.0, 32.0, {"armor_penetration": 16.0}, {"weapon": "AP16", "weapon_id": "ap16", "impact_arc": "starboard"})
+	var spaced_result: Dictionary = StructuralCombatScript.resolve_ray_damage(spaced_state, spaced_ray_origin, spaced_ray_direction, 40.0, 32.0, {"armor_penetration": 16.0}, {"weapon": "AP16", "weapon_id": "ap16", "impact_arc": "starboard"})
+	var solid_edges_hit: Array = solid_result.get("edges_hit", [])
+	var spaced_edges_hit: Array = spaced_result.get("edges_hit", [])
+	var spaced_panels_hit: Array = spaced_result.get("panels_hit", [])
+	var solid_edge_hit: Dictionary = solid_edges_hit[0] if not solid_edges_hit.is_empty() else {}
+	var outer_panel_hit: Dictionary = spaced_panels_hit[0] if not spaced_panels_hit.is_empty() else {}
+	var inner_panel_hit: Dictionary = spaced_panels_hit[1] if spaced_panels_hit.size() > 1 else {}
+	var expected_solid_damage := 32.0 * clampf((16.0 - panel_armor_class) / 16.0, retention_floor, retention_cap)
+	_check(
+		bool(solid_result.get("penetrated", false)) and not solid_edges_hit.is_empty()
+		and str(solid_edge_hit.get("id", "")) == "e000"
+		and absf(float(solid_edge_hit.get("damage_applied", 0.0)) - expected_solid_damage) < 0.001,
+		"Solid plating of the comparison mass lets an AP16 round reach and damage its girder."
+	)
+	_check(
+		spaced_panels_hit.size() == 2 and bool(outer_panel_hit.get("penetrated", false))
+		and bool(inner_panel_hit.get("stopped", false)) and not bool(inner_panel_hit.get("penetrated", true))
+		and float(inner_panel_hit.get("gap", 0.0)) >= float(penetration_cfg.get("spaced_gap_min_distance", 0.0))
+		and float(inner_panel_hit.get("gap_ap_cost", 0.0)) > 0.0
+		and float(inner_panel_hit.get("damage_applied", 32.0)) < float(outer_panel_hit.get("damage_applied", 0.0)),
+		"Spaced armor charges AP cost across the void gap and stops the round at the inner layer."
+	)
+	var inner_edge_hit := false
+	for raw_edge_hit in spaced_edges_hit:
+		if str((raw_edge_hit as Dictionary).get("id", "")) == "e002":
+			inner_edge_hit = true
+	var spaced_inner_panel: Dictionary = spaced_state.get("panel_metrics", {}).get("p_inner", {})
+	var spaced_inner_damage := float(spaced_state.get("panel_integrity", {}).get("p_inner", 0.0))
+	_check(
+		not inner_edge_hit and spaced_edges_hit.size() == 1 and str((spaced_edges_hit[0] as Dictionary).get("id", "")) == "e000"
+		and not spaced_inner_panel.is_empty() and spaced_inner_damage > 0.0,
+		"Spaced armor prevents the gap-costed round from reaching the inner girder, unlike solid plating."
+	)
+
+	var stock_blueprint: Dictionary = BlueprintSerializerScript.create_default_blueprint("bastion_frigate", bastion, components, shipbuilding)
+	var stock_design = ShipDesignScript.from_dict(stock_blueprint, shipbuilding)
+	var stock_stats: Dictionary = ShipCalculatorScript.calculate_design(bastion, stock_design, components, combat, shipbuilding)
+	var stock_state: Dictionary = StructuralCombatScript.initialize_state(stock_design, stock_stats.get("load_result", {}), shipbuilding, combat, bastion, components)
+	var aim_fraction := float(structural.get("geometry", {}).get("aim_height_fraction", 0.45))
+	var aim_height := float((bastion.get("dimensions", {}) as Dictionary).get("height", 1.0)) * aim_fraction
+	var stock_ray_origin := Vector3(0.0, aim_height, -20.0)
+	var stock_ray_direction := Vector3(0.0, 0.0, 1.0)
+	var stock_cast: Array = StructuralGeometryScript.cast_ray(stock_state.get("edge_metrics", {}), stock_state.get("panel_metrics", {}), stock_state.get("panel_state", {}), stock_state.get("active_edge_ids", {}), stock_ray_origin, stock_ray_direction, 40.0, "fore")
+	var stock_first_hit: Dictionary = stock_cast[0] if not stock_cast.is_empty() else {}
+	var stock_first_metric: Dictionary = stock_first_hit.get("metric", {})
+	var stock_shot: Dictionary = StructuralCombatScript.resolve_ray_damage(stock_state, stock_ray_origin, stock_ray_direction, 40.0, 96.0, {"armor_penetration": 30.0}, {"weapon": "Heavy Rail", "weapon_id": "heavy_rail", "impact_arc": "fore"})
+	var stock_panels_hit: Array = stock_shot.get("panels_hit", [])
+	var stock_first_panel: Dictionary = stock_panels_hit[0] if not stock_panels_hit.is_empty() else {}
+	_check(
+		str(stock_first_hit.get("kind", "")) == "panel" and str(stock_first_metric.get("primary_arc", "")) == "fore"
+		and str(stock_first_panel.get("primary_arc", "")) == "fore",
+		"A fore-arc ray enters the capital ship through its fore-facing bow panel first."
+	)
+	var tie_panel_metrics := {
+		"p_fore": {"center": Vector3.ZERO, "basis": Basis.IDENTITY, "half_extents": Vector3.ONE, "primary_arc": "fore", "edge": "e000"},
+		"p_aft": {"center": Vector3.ZERO, "basis": Basis.IDENTITY, "half_extents": Vector3.ONE, "primary_arc": "aft", "edge": "e001"}
+	}
+	var tie_panel_states := {"p_fore": "intact", "p_aft": "intact"}
+	var tie_active_edges := {"e000": true, "e001": true}
+	var fore_tie_hits: Array = StructuralGeometryScript.cast_ray({}, tie_panel_metrics, tie_panel_states, tie_active_edges, Vector3(0.0, 0.0, -5.0), Vector3(0.0, 0.0, 1.0), 20.0, "fore")
+	var aft_tie_hits: Array = StructuralGeometryScript.cast_ray({}, tie_panel_metrics, tie_panel_states, tie_active_edges, Vector3(0.0, 0.0, -5.0), Vector3(0.0, 0.0, 1.0), 20.0, "aft")
+	_check(
+		not fore_tie_hits.is_empty() and str(fore_tie_hits[0].get("id", "")) == "p_fore"
+		and not aft_tie_hits.is_empty() and str(aft_tie_hits[0].get("id", "")) == "p_aft",
+		"Equal-distance panel hits break ties in favor of the panel facing the impact arc."
+	)
+
+	var hover_fixture := _make_structural_state(kestrel, components, combat, shipbuilding, single_nodes, single_edges, single_panels)
+	var hover_state: Dictionary = hover_fixture["state"]
+	StructuralCombatScript.apply_edge_damage(hover_state, "e000", 30.0, {"weapon": "Heavy Rail", "weapon_id": "heavy_rail", "source_id": "Smoke Attacker", "tick": 7})
+	var hover_text: String = StructuralCombatScript.format_edge_hover(hover_state, "e000")
+	var edge_debug_data: Array[Dictionary] = StructuralCombatScript.get_edge_debug_data(hover_state)
+	var hover_edge_debug: Dictionary = edge_debug_data[0] if not edge_debug_data.is_empty() else {}
+	var hover_panel_debug: Array[Dictionary] = StructuralCombatScript.get_panel_debug_data(hover_state)
+	var hover_panel_entry: Dictionary = hover_panel_debug[0] if not hover_panel_debug.is_empty() else {}
+	_check(
+		hover_text.contains("material steel") and hover_text.contains("type i_beam") and hover_text.contains("| active |")
+		and hover_text.contains("%.1f / %.1f effective" % [steel_i_beam - 30.0, steel_i_beam])
+		and hover_text.contains("base %.1f" % steel_i_beam) and hover_text.contains("fatigue -0%")
+		and hover_text.contains("last damage: Heavy Rail 30.0 dmg (Smoke Attacker)"),
+		"Battle hover readout includes material, girder type, status, current/effective integrity, fatigue, and last damage."
+	)
+	_check(
+		str(hover_edge_debug.get("material", "")) == "steel" and str(hover_edge_debug.get("girder_type", "")) == "i_beam"
+		and absf(float(hover_edge_debug.get("current_integrity", 0.0)) - (steel_i_beam - 30.0)) < 0.001
+		and absf(float(hover_edge_debug.get("effective_integrity", 0.0)) - steel_i_beam) < 0.001
+		and str((hover_edge_debug.get("last_damage", {}) as Dictionary).get("weapon", "")) == "Heavy Rail"
+		and str(hover_panel_entry.get("state", "")) == "intact"
+		and (hover_panel_entry.get("corners", []) as Array).size() == 4
+		and str(hover_panel_entry.get("primary_arc", "")) == "starboard",
+		"Debug data getters expose edge integrity/fatigue/last-damage and panel quad state."
+	)
+	var hover_edge_ray: Dictionary = StructuralCombatScript.find_edge_for_ray(hover_state, ship_ray_origin, ship_ray_direction, 40.0)
+	_check(str(hover_edge_ray.get("edge_id", "")) == "e000" and float(hover_edge_ray.get("distance", -1.0)) > 0.0, "Hover ray helper resolves the nearest active girder to a world-space ray.")
+
+	var em_dash := "\u2014"
+	var exact_log := "Girder e001 (aluminum cross_brace) severed by Heavy Rail " + em_dash + " section detached: n001,n002"
+	var exact_log_no_section := "Girder e000 (steel i_beam) severed by Rail Cannon " + em_dash + " section detached: none"
+	_check(
+		StructuralCombatScript.format_battle_log_line("e001", "aluminum", "cross_brace", "Heavy Rail", ["n002", "n001"]) == exact_log
+		and StructuralCombatScript.format_battle_log_line("e000", "steel", "i_beam", "Rail Cannon", []) == exact_log_no_section,
+		"Battle log lines use the documented girder/material/type/weapon/island format."
+	)
+
+func _graph_source(nodes: Array, edges: Array, panels: Array = [], modules: Array = [], fatigue: Dictionary = {}, hull_class: String = "kestrel_corvette") -> Dictionary:
 	return {
 		"version": 2,
-		"hull_class": "kestrel_corvette",
+		"hull_class": hull_class,
 		"grid_unit": 0.5,
 		"nodes": nodes,
 		"edges": edges,
 		"panels": panels,
 		"modules": modules,
-		"fatigue": {}
+		"fatigue": fatigue
 	}
 
 func _node_record(node_id: String, x: float, y: float, z: float = 0.0) -> Dictionary:
 	return {"id": node_id, "pos": [x, y, z]}
 
-func _edge_record(edge_id: String, node_a: String, node_b: String, material: String = "steel", girder_type: String = "i_beam") -> Dictionary:
+func _edge_record(edge_id: String, node_a: String, node_b: String, material: String = "steel", girder_type: String = "i_beam", section_rating: float = 0.0) -> Dictionary:
 	return {
 		"id": edge_id,
 		"a": node_a,
 		"b": node_b,
 		"material": material,
 		"girder_type": girder_type,
-		"section_rating": 0.0
+		"section_rating": section_rating
 	}
+
+func _panel_record(panel_id: String, edge_id: String, face: String = "+z", material: String = "steel", thickness: float = 0.1) -> Dictionary:
+	return {
+		"id": panel_id,
+		"edge": edge_id,
+		"face": face,
+		"material": material,
+		"thickness": thickness
+	}
+
+func _hull_by_id(hulls: Array, hull_id: String) -> Dictionary:
+	for raw_hull in hulls:
+		if raw_hull is Dictionary and str((raw_hull as Dictionary).get("id", "")) == hull_id:
+			return raw_hull
+	return {}
+
+func _make_structural_state(
+		hull: Dictionary,
+		components: Dictionary,
+		combat: Dictionary,
+		shipbuilding: Dictionary,
+		nodes: Array,
+		edges: Array,
+		panels: Array = [],
+		modules: Array = [],
+		fatigue: Dictionary = {},
+		overstressed: Array = []
+	) -> Dictionary:
+	var graph := _graph_source(nodes, edges, panels, modules, fatigue, str(hull.get("id", "kestrel_corvette")))
+	var design = ShipDesignScript.from_dict(graph, shipbuilding)
+	var stats: Dictionary = ShipCalculatorScript.calculate_graph(hull, design, components, combat, shipbuilding)
+	if not overstressed.is_empty():
+		stats["load_result"]["overstressed_edges"] = overstressed.duplicate()
+		stats["overstressed_edges"] = overstressed.duplicate()
+	var state: Dictionary = StructuralCombatScript.initialize_state(design, stats.get("load_result", {}), shipbuilding, combat, hull, components)
+	return {"design": design, "stats": stats, "state": state}
 
 func _find_edge_result(load_result: Dictionary, edge_id: String) -> Dictionary:
 	for raw in load_result.get("edge_results", []):

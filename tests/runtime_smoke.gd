@@ -434,6 +434,9 @@ func _run_tactical_scenarios(main, trial_design: ShipDesign) -> void:
 	await _scenario_cancel_last_order(main, trial_design)
 	await _scenario_attack_move_los(main, trial_design)
 	await _scenario_move_to_obstacle(main, trial_design)
+	await _scenario_structural_severing_detachment(main)
+	await _scenario_structural_subsystem_loss(main)
+	await _scenario_spaced_armor_penetration(main)
 
 func _open_paused_battle(main, design: ShipDesign):
 	main._show_battle(design.duplicate_design())
@@ -793,6 +796,387 @@ func _scenario_move_to_obstacle(main, trial_design: ShipDesign) -> void:
 	battle.advance_simulation(10.0)
 	_check(player.get_order_preview().is_empty(), "Move to an obstacle-projected destination completes.")
 	_check(player.global_position.distance_to(obstacle_position) >= obstacle_radius, "Ship remains outside obstacle geometry after arrival.")
+
+func _scenario_structural_severing_detachment(main) -> void:
+	var stock_design: ShipDesign = Catalog.make_default_design("bastion_frigate")
+	var battle = await _open_paused_battle(main, stock_design)
+	var target: ShipController = battle._enemy_ships[0]
+	var attacker: ShipController = battle._player_ships[0]
+	_stage_ship(target, Vector3.ZERO, 0.0)
+	_park_ship(attacker, Vector3(-45.0, 0.0, 45.0))
+	_park_ship(battle._player_ships[1], Vector3(45.0, 0.0, 45.0))
+	_park_ship(battle._enemy_ships[1], Vector3(45.0, 0.0, -45.0))
+	target.max_speed = 0.0
+	target.sensor_range = 0.0
+	target.set_roe_stance("hold_fire")
+	var parent_velocity_before := Vector3(2.0, 0.0, -1.0)
+	var parent_angular_before := Vector3(0.0, 0.5, 0.0)
+	target.velocity = parent_velocity_before
+	target.angular_velocity = parent_angular_before
+	var profile := {
+		"shield_penetration": 0.95,
+		"armor_penetration": 1000.0,
+		"armor_damage_multiplier": 1.0,
+		"weapon_name": "Heavy Rail",
+		"weapon_id": "heavy_rail"
+	}
+	var height := float((target.hull.get("dimensions", {}) as Dictionary).get("height", 1.0))
+	var geometry: Dictionary = (target.combat_config.get("structural", {}) as Dictionary).get("geometry", {})
+	var aim_height := height * float(geometry.get("aim_height_fraction", 0.45))
+	var shots := 0
+	var first_detachment_shot := -1
+	var first_section = null
+	var section = null
+	while target.alive and shots < 9:
+		var ray_origin := target.global_position + Vector3(0.0, aim_height, -20.0)
+		var impact_point := target.global_position + Vector3(0.0, aim_height, 0.0)
+		target.apply_damage(96.0, impact_point, Vector3(0.0, 0.0, 1.0), "kinetic", profile, attacker, ray_origin)
+		shots += 1
+		var current_sections: Array = battle.get_detached_sections()
+		if first_section == null and not current_sections.is_empty():
+			first_section = current_sections[0]
+			first_detachment_shot = shots
+		if int(target.stats.get("engine_count", 1)) == 0:
+			for raw_section in current_sections:
+				if int(raw_section.stats.get("engine_count", 0)) > 0:
+					section = raw_section
+					break
+			break
+	_check(
+		target.alive and first_detachment_shot > 0 and first_detachment_shot <= 6 and section != null,
+		"Sustained fore-arc heavy fire severs stock mid-section girders and detaches a section within the engagement window."
+	)
+	_check(
+		section != null and section is RigidBody3D and section.is_in_group("detached_sections")
+		and section.get_parent() == battle._world,
+		"Detached section spawns through SectionDetacher as a RigidBody3D in the detached_sections group."
+	)
+	_check(
+		section != null and not section.is_in_group("combat_ships")
+		and battle.get_detached_sections().has(section) and not first_section.is_in_group("combat_ships"),
+		"Detached section is a separate combat entity outside the command fleet lists."
+	)
+	if section != null:
+		var section_debug: Dictionary = section.get_debug_state()
+		_check(
+			float(section.mass) > 0.0 and absf(float(section.mass) - maxf(float(section.stats.get("mass", 0.0)), 1.0)) < 0.001
+			and section.hull_hp > 0.0 and section.get_node_ids().size() > 0 and section.get_module_ids().size() > 0,
+			"Detached section rigid body mass and hull come from its recalculated island graph."
+		)
+		_check(
+			bool(section_debug.get("offline", false)) and not bool(section_debug.get("commandable", true))
+			and (section_debug.get("disabled_modules", []) as Array).size() > 0,
+			"Detached section is offline and non-commandable, with all island modules disabled."
+		)
+		var inherited_linear: Vector3 = section.motion.get("inherited_linear_velocity", Vector3.ZERO)
+		var expected_inherited := parent_velocity_before + parent_angular_before.cross(section.global_position - target.global_position)
+		var inherited_angular: Vector3 = section.motion.get("inherited_angular_velocity", Vector3.ZERO)
+		_check(
+			inherited_linear.distance_to(expected_inherited) < 0.001
+			and inherited_angular.distance_to(parent_angular_before) < 0.001,
+			"Detached section inherits parent linear and angular velocity at the detachment pivot."
+		)
+		_check(
+			section.linear_velocity.distance_to(expected_inherited) > 0.1
+			and section.angular_velocity.distance_to(parent_angular_before) > 0.001,
+			"Detached section receives a separation impulse and spin beyond its inherited motion."
+		)
+		var start_position: Vector3 = section.global_position
+		var start_basis: Basis = section.global_transform.basis
+		var was_finished: bool = battle._finished
+		battle._finished = true
+		get_tree().paused = false
+		for index in range(8):
+			await get_tree().physics_frame
+		get_tree().paused = true
+		battle._finished = was_finished
+		_check(
+			section.global_position.distance_to(start_position) > 0.01
+			and section.global_transform.basis.get_euler().distance_to(start_basis.get_euler()) > 0.0001,
+			"Detached section drifts and spins as an independent rigid body."
+		)
+	_check(
+		int(target.stats.get("engine_count", -1)) == 0 and float(target.stats.get("thrust", 0.0)) <= 0.001
+		and target.max_speed <= 0.001 and target.velocity.length() <= 0.001,
+		"Detaching the aft engine section stops the remaining core ship's thrust."
+	)
+	_check(
+		section != null and int(section.stats.get("engine_count", 0)) > 0 and float(section.stats.get("thrust", 0.0)) > 0.0,
+		"Detached engine section retains recalculated thrust data for its rigid-body mass."
+	)
+	_check(
+		int(target.stats.get("weapon_count", 0)) >= 1
+		and target.mount_components.size() == int(target.stats.get("weapon_count", 0)),
+		"Core ship rebuilds its weapon mounts from the remaining island only."
+	)
+	var log_lines: Array[String] = battle.get_battle_log()
+	var log_text := "\n".join(log_lines)
+	var log_format_ok := log_text.contains("Girder ") and log_text.contains(") severed by Heavy Rail ")
+	var log_material_ok := log_text.contains("(steel ") or log_text.contains("(aluminum ")
+	_check(
+		not log_lines.is_empty() and log_format_ok and log_material_ok
+		and log_text.contains("section detached: n") and log_text.contains("\u2014"),
+		"Battle log names girder ID, material, girder type, weapon, and detached node IDs."
+	)
+	_check(
+		battle._battle_log_label != null and battle._battle_log_label.text.contains("Girder ")
+		and battle._battle_log.size() <= int((battle._combat_config.get("structural", {}) as Dictionary).get("battle_log_max_lines", 6)),
+		"Battle log HUD panel displays structural loss lines and respects the configured line cap."
+	)
+	battle._camera.target = target.global_position
+	battle._camera._update_camera()
+	var hover_world := Vector3.ZERO
+	for raw_edge_id in target.structural_state.get("active_edge_ids", {}).keys():
+		var edge_metric: Dictionary = target.structural_state.get("edge_metrics", {}).get(str(raw_edge_id), {})
+		if not edge_metric.is_empty():
+			hover_world = target.global_transform * (edge_metric.get("center", Vector3.ZERO) as Vector3)
+			break
+	var screen_position: Vector2 = battle._camera.unproject_position(hover_world)
+	var hover_text: String = battle.update_hover_at(screen_position)
+	_check(
+		hover_text.contains("Girder ") and hover_text.contains("material ") and hover_text.contains("type ")
+		and hover_text.contains("integrity ") and hover_text.contains("effective") and hover_text.contains("fatigue")
+		and hover_text.contains("last damage") and battle._hover_panel.visible,
+		"Battle hover readout reports girder material, type, current/effective integrity, fatigue, and last damage."
+	)
+	battle._toggle_debug_overlay()
+	battle._debug_overlay.refresh()
+	var structural_lines: Array = []
+	var detached_lines: Array = []
+	battle._debug_overlay._append_structural_debug(structural_lines)
+	battle._debug_overlay._append_detached_sections(detached_lines)
+	_check(
+		battle._debug_enabled and structural_lines.size() > 0 and detached_lines.size() > 0
+		and battle._debug_overlay._debug_mesh.get_surface_count() > 0,
+		"Debug overlay renders structural integrity, panel state, islands, and detached-section velocity vectors."
+	)
+	if section != null:
+		var sections_snapshot: Array = battle.get_detached_sections()
+		for raw_section in sections_snapshot:
+			raw_section.apply_damage(raw_section.hull_max + 1.0)
+		_check(sections_snapshot.size() >= 2 and battle.get_detached_sections().is_empty(), "Detached sections can be destroyed separately from their parent ship.")
+	target.apply_damage(999999.0, target.global_position, Vector3.ZERO, "kinetic")
+	_check(
+		not target.alive and battle._enemy_ships.size() == 1 and not battle._finished,
+		"Destroying the core section ends that ship while victory waits on the remaining hostile fleet."
+	)
+
+func _scenario_structural_subsystem_loss(main) -> void:
+	var battle = await _open_paused_battle(main, _make_subsystem_test_design())
+	var ship: ShipController = battle._player_ships[0]
+	var attacker: ShipController = battle._enemy_ships[0]
+	_stage_ship(ship, Vector3.ZERO, 0.0)
+	_park_ship(battle._player_ships[1], Vector3(45.0, 0.0, 45.0))
+	_park_ship(battle._enemy_ships[0], Vector3(-45.0, 0.0, -45.0))
+	_park_ship(battle._enemy_ships[1], Vector3(45.0, 0.0, -45.0))
+	ship.set_roe_stance("hold_fire")
+	ship.sensor_range = 0.0
+	_check(
+		int(ship.stats.get("engine_count", 0)) == 1 and int(ship.stats.get("weapon_count", 0)) == 2
+		and float(ship.max_speed) > 0.0 and ship.mount_components.size() == 2,
+		"Subsystem test ship starts with one engine, two weapons, and two active mounts."
+	)
+	var engine_visuals_before := 0
+	for module_id in ship._engine_visuals_by_module.keys():
+		for visual in ship._engine_visuals_by_module[module_id]:
+			if visual != null and is_instance_valid(visual) and visual.visible:
+				engine_visuals_before += 1
+	_check(engine_visuals_before > 0, "Engine visuals are visible before the engine section is severed.")
+	var profile := {
+		"shield_penetration": 0.95,
+		"armor_penetration": 1000.0,
+		"armor_damage_multiplier": 1.0,
+		"weapon_name": "Heavy Rail",
+		"weapon_id": "heavy_rail"
+	}
+	var ray_origin := Vector3(0.0, 0.25, -20.0)
+	var impact_point := Vector3(0.0, 0.25, 0.0)
+	ship.apply_damage(500.0, impact_point, Vector3(0.0, 0.0, 1.0), "kinetic", profile, attacker, ray_origin)
+	var sections: Array = battle.get_detached_sections()
+	var section = sections[0] if not sections.is_empty() else null
+	_check(
+		ship.alive and section != null and section.get_node_ids() == ["n002", "n003"]
+		and section.get_module_ids() == ["m003", "m004"],
+		"Bridge hit severs e001 and detaches the aft engine-and-weapon island."
+	)
+	_check(
+		int(ship.stats.get("engine_count", -1)) == 0 and float(ship.stats.get("thrust", 0.0)) <= 0.001
+		and ship.max_speed <= 0.001 and ship.velocity.length() <= 0.001
+		and int(ship.stats.get("weapon_count", 0)) == 1 and ship.mount_components.size() == 1,
+		"Core ship loses the detached engine and off-section weapon from thrust, speed, and mounts."
+	)
+	var expected_shield := float(Catalog.components.get("deflector_mk1", {}).get("shield_capacity", 0.0))
+	_check(
+		absf(float(ship.stats.get("shield_capacity", 0.0)) - expected_shield) < 0.01,
+		"Core ship retains its own core-mounted shield after pruning."
+	)
+	var visible_pivots := 0
+	for visual_index in ship._mount_pivots.keys():
+		var pivot = ship._mount_pivots[visual_index]
+		if pivot != null and is_instance_valid(pivot) and pivot.visible:
+			visible_pivots += 1
+	var remaining_engine_visuals := 0
+	for module_id in ship._engine_visuals_by_module.keys():
+		for visual in ship._engine_visuals_by_module[module_id]:
+			if visual != null and is_instance_valid(visual) and visual.visible:
+				remaining_engine_visuals += 1
+	_check(visible_pivots == 1 and remaining_engine_visuals == 0, "Detached weapon and engine hardware visuals are hidden on the core ship.")
+	var section_debug: Dictionary = section.get_debug_state() if section != null else {}
+	var disabled_ids: Array = []
+	var disabled_online_ok := true
+	if section != null:
+		for raw_disabled in section.disabled_modules:
+			var disabled: Dictionary = raw_disabled
+			disabled_ids.append(str(disabled.get("module_id", "")))
+			disabled_online_ok = disabled_online_ok and not bool(disabled.get("online", true))
+	_check(
+		section != null and disabled_online_ok and disabled_ids == ["m003", "m004"]
+		and int(section.stats.get("engine_count", 0)) == 1 and int(section.stats.get("weapon_count", 0)) == 1
+		and float(section.stats.get("thrust", 0.0)) > 0.0
+		and bool(section_debug.get("offline", false)) and not bool(section_debug.get("commandable", true)),
+		"Detached engine/weapon section keeps its own stats but all modules are offline and non-commandable."
+	)
+	var expected_log := "Girder e001 (steel i_beam) severed by Heavy Rail \u2014 section detached: n002,n003"
+	_check(
+		battle.get_battle_log().has(expected_log)
+		and battle._battle_log_label.text.contains("Girder e001 (steel i_beam)"),
+		"Battle log names the exact severed bridge, material, girder type, weapon, and detached node IDs."
+	)
+	if section != null:
+		ship.apply_damage(999999.0, ship.global_position, Vector3.ZERO, "kinetic")
+		_check(
+			not ship.alive and section.alive and battle.get_detached_sections().has(section),
+			"Destroying the core section ends the ship while the detached section remains a separate entity."
+		)
+		section.apply_damage(section.hull_max + 1.0)
+		_check(not section.alive and battle.get_detached_sections().is_empty(), "Detached sections can be destroyed independently of the core ship.")
+
+func _scenario_spaced_armor_penetration(main) -> void:
+	var solid_battle = await _open_paused_battle(main, _make_armor_test_design(false))
+	var solid_ship: ShipController = solid_battle._player_ships[0]
+	_stage_ship(solid_ship, Vector3.ZERO, 0.0)
+	_park_ship(solid_battle._player_ships[1], Vector3(45.0, 0.0, 45.0))
+	_park_ship(solid_battle._enemy_ships[0], Vector3(-45.0, 0.0, -45.0))
+	_park_ship(solid_battle._enemy_ships[1], Vector3(45.0, 0.0, -45.0))
+	solid_ship.set_roe_stance("hold_fire")
+	solid_ship.sensor_range = 0.0
+	var solid_result: Dictionary = _fire_armor_probe(solid_ship, solid_battle._enemy_ships[0])
+	var solid_structural: Dictionary = solid_result.get("structural", {})
+	var solid_edges: Array = solid_structural.get("edges_hit", [])
+	var solid_panels: Array = solid_structural.get("panels_hit", [])
+	var solid_edge_hit: Dictionary = solid_edges[0] if not solid_edges.is_empty() else {}
+	var solid_panel_hit: Dictionary = solid_panels[0] if not solid_panels.is_empty() else {}
+	_check(
+		not solid_edges.is_empty() and str(solid_edge_hit.get("id", "")) == "e000"
+		and float(solid_edge_hit.get("damage_applied", 0.0)) > 0.0 and bool(solid_panel_hit.get("penetrated", false))
+		and float(solid_ship.structural_state.get("panel_integrity", {}).get("p000", 0.0)) > 0.0,
+		"Runtime AP16 round penetrates a solid plate of comparable mass and damages the girder behind it."
+	)
+	var solid_hull_damage := float(solid_result.get("hull_damage", 0.0))
+
+	var spaced_battle = await _open_paused_battle(main, _make_armor_test_design(true))
+	var spaced_ship: ShipController = spaced_battle._player_ships[0]
+	_stage_ship(spaced_ship, Vector3.ZERO, 0.0)
+	_park_ship(spaced_battle._player_ships[1], Vector3(45.0, 0.0, 45.0))
+	_park_ship(spaced_battle._enemy_ships[0], Vector3(-45.0, 0.0, -45.0))
+	_park_ship(spaced_battle._enemy_ships[1], Vector3(45.0, 0.0, -45.0))
+	spaced_ship.set_roe_stance("hold_fire")
+	spaced_ship.sensor_range = 0.0
+	var spaced_result: Dictionary = _fire_armor_probe(spaced_ship, spaced_battle._enemy_ships[0])
+	var spaced_structural: Dictionary = spaced_result.get("structural", {})
+	var spaced_edges: Array = spaced_structural.get("edges_hit", [])
+	var spaced_panels: Array = spaced_structural.get("panels_hit", [])
+	var spaced_edge_hit: Dictionary = spaced_edges[0] if not spaced_edges.is_empty() else {}
+	var spaced_outer_hit: Dictionary = spaced_panels[0] if not spaced_panels.is_empty() else {}
+	var spaced_inner_hit: Dictionary = spaced_panels[1] if spaced_panels.size() > 1 else {}
+	_check(
+		absf(solid_hull_damage - float(spaced_result.get("hull_damage", 0.0))) < 0.001 and solid_hull_damage > 20.0,
+		"Solid and spaced comparison designs take identical directional-defense hull damage before structural resolution."
+	)
+	_check(
+		spaced_panels.size() == 2 and bool(spaced_outer_hit.get("penetrated", false))
+		and bool(spaced_inner_hit.get("stopped", false)) and not bool(spaced_inner_hit.get("penetrated", true))
+		and float(spaced_inner_hit.get("gap_ap_cost", 0.0)) > 0.0
+		and spaced_edges.size() == 1 and str(spaced_edge_hit.get("id", "")) == "e000"
+		and float(spaced_ship.structural_state.get("panel_integrity", {}).get("p_inner", 0.0)) > 0.0,
+		"Runtime spaced double hull with equal panel mass charges AP across the void and stops the round before the inner girder."
+	)
+
+func _fire_armor_probe(ship: ShipController, attacker) -> Dictionary:
+	var profile := {
+		"shield_penetration": 0.0,
+		"armor_penetration": 16.0,
+		"armor_damage_multiplier": 1.0,
+		"weapon_name": "AP16",
+		"weapon_id": "ap16"
+	}
+	var ray_origin := ship.global_position + Vector3(20.0, 0.0, -1.0)
+	var impact_point := ship.global_position + Vector3(0.0, 0.0, -1.0)
+	return ship.apply_damage(32.0, impact_point, Vector3(-1.0, 0.0, 0.0), "kinetic", profile, attacker, ray_origin)
+
+func _make_subsystem_test_design() -> ShipDesign:
+	var graph := {
+		"version": 2,
+		"hull_class": "bastion_frigate",
+		"grid_unit": 0.5,
+		"nodes": [
+			{"id": "core", "pos": [0.0, 0.0, 0.0]},
+			{"id": "n001", "pos": [2.0, 0.0, 0.0]},
+			{"id": "n002", "pos": [-2.0, 0.0, 0.0]},
+			{"id": "n003", "pos": [-2.0, 0.0, 1.0]}
+		],
+		"edges": [
+			{"id": "e000", "a": "core", "b": "n001", "material": "steel", "girder_type": "i_beam", "section_rating": 0.0},
+			{"id": "e001", "a": "core", "b": "n002", "material": "steel", "girder_type": "i_beam", "section_rating": 0.0},
+			{"id": "e002", "a": "n002", "b": "n003", "material": "steel", "girder_type": "i_beam", "section_rating": 0.0}
+		],
+		"panels": [
+			{"id": "p000", "edge": "e001", "face": "+z", "material": "steel", "thickness": 0.1}
+		],
+		"modules": [
+			{"id": "m000", "node": "core", "type": "fusion_core", "normal": [0.0, 1.0, 0.0]},
+			{"id": "m001", "node": "core", "type": "deflector_mk1", "normal": [0.0, 1.0, 0.0]},
+			{"id": "m002", "node": "n001", "type": "pulse_laser", "normal": [1.0, 0.0, 0.0]},
+			{"id": "m003", "node": "n002", "type": "plasma_drive", "normal": [-1.0, 0.0, 0.0]},
+			{"id": "m004", "node": "n003", "type": "pulse_laser", "normal": [-1.0, 0.0, 0.0]}
+		],
+		"fatigue": {}
+	}
+	return ShipDesign.from_dict(graph, Catalog.shipbuilding)
+
+func _make_armor_test_design(spaced: bool) -> ShipDesign:
+	var nodes: Array = [
+		{"id": "core", "pos": [0.0, 0.0, 0.0]},
+		{"id": "n001", "pos": [2.0, 0.0, 0.0]}
+	]
+	var edges: Array = [
+		{"id": "e000", "a": "core", "b": "n001", "material": "steel", "girder_type": "i_beam", "section_rating": 0.0}
+	]
+	var panels: Array = []
+	if spaced:
+		nodes.append({"id": "n002", "pos": [0.0, 0.0, -2.0]})
+		nodes.append({"id": "n003", "pos": [2.0, 0.0, -2.0]})
+		edges.append({"id": "e001", "a": "core", "b": "n002", "material": "steel", "girder_type": "i_beam", "section_rating": 0.0})
+		edges.append({"id": "e002", "a": "n002", "b": "n003", "material": "steel", "girder_type": "i_beam", "section_rating": 0.0})
+		edges.append({"id": "e003", "a": "n001", "b": "n003", "material": "steel", "girder_type": "i_beam", "section_rating": 0.0})
+		panels.append({"id": "p_outer", "edge": "e000", "face": "+z", "material": "steel", "thickness": 0.05})
+		panels.append({"id": "p_inner", "edge": "e002", "face": "+z", "material": "steel", "thickness": 0.05})
+	else:
+		panels.append({"id": "p000", "edge": "e000", "face": "+z", "material": "steel", "thickness": 0.1})
+	var graph := {
+		"version": 2,
+		"hull_class": "bastion_frigate",
+		"grid_unit": 0.5,
+		"nodes": nodes,
+		"edges": edges,
+		"panels": panels,
+		"modules": [
+			{"id": "m000", "node": "core", "type": "fusion_core", "normal": [0.0, 1.0, 0.0]},
+			{"id": "m001", "node": "n001", "type": "plasma_drive", "normal": [1.0, 0.0, 0.0]}
+		],
+		"fatigue": {}
+	}
+	return ShipDesign.from_dict(graph, Catalog.shipbuilding)
 
 func _ensure_temp_dir() -> void:
 	var directory := ProjectSettings.globalize_path("res://.userdata")

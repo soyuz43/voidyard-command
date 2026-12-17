@@ -71,6 +71,23 @@ func tick(delta: float) -> void:
 		else:
 			arc["shield_hp"] = minf(float(arc["shield_max"]), float(arc["shield_hp"]) + float(arc.get("shield_regen", 0.0)) * delta)
 
+func reconfigure(stats: Dictionary, combat_config: Dictionary) -> void:
+	var old_ratios: Dictionary = {}
+	var old_delays: Dictionary = {}
+	for arc in arcs:
+		var arc_id := str(arc.get("id", ""))
+		var capacity := maxf(float(arc.get("shield_max", 0.0)), 0.0)
+		old_ratios[arc_id] = clampf(float(arc.get("shield_hp", 0.0)) / capacity, 0.0, 1.0) if capacity > 0.0 else 0.0
+		old_delays[arc_id] = float(arc.get("regen_delay", 0.0))
+	setup(stats, combat_config)
+	for index in range(arcs.size()):
+		var arc: Dictionary = arcs[index]
+		var arc_id := str(arc.get("id", ""))
+		var capacity := float(arc.get("shield_max", 0.0))
+		arc["shield_hp"] = capacity * float(old_ratios.get(arc_id, 1.0))
+		arc["regen_delay"] = float(old_delays.get(arc_id, 0.0))
+		arcs[index] = arc
+
 func resolve_hit(amount: float, impact_direction: Vector3, ship_basis: Basis, damage_profile: Dictionary) -> Dictionary:
 	if amount <= 0.0 or arcs.is_empty():
 		return _empty_result()

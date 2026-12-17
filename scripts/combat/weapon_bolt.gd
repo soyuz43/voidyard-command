@@ -35,7 +35,7 @@ func setup(
 	source_ship = p_source
 	lifetime = clampf(260.0 / maxf(speed, 20.0), 1.5, 5.5) + 1.0
 	if is_instance_valid(target):
-		target_position = target.global_position + Vector3(0.0, 0.7, 0.0)
+		target_position = _aim_point_for_target()
 		if not hit:
 			target_position += _miss_offset()
 	else:
@@ -49,22 +49,28 @@ func simulation_tick(delta: float) -> void:
 		queue_free()
 		return
 	if hit and is_instance_valid(target) and target.alive:
-		target_position = target.global_position + Vector3(0.0, 0.7, 0.0)
+		target_position = _aim_point_for_target()
 	var difference := target_position - global_position
 	var distance := difference.length()
 	var step := speed * delta
 	if distance <= maxf(step, 0.8):
 		if hit and is_instance_valid(target) and target.alive:
+			var previous_position := global_position
 			var impact_direction := travel_direction
 			if difference.length_squared() > 0.0001:
 				impact_direction = difference.normalized()
+			var ray_start := previous_position
+			var visual_radius = target.get("visual_radius")
+			if visual_radius is float or visual_radius is int:
+				ray_start = previous_position - impact_direction * (float(visual_radius) + step)
 			target.apply_damage(
 				damage,
-				target.global_position + Vector3(0.0, 0.8, 0.0),
+				target_position,
 				impact_direction,
 				damage_type,
 				damage_profile,
-				source_ship
+				source_ship,
+				ray_start
 			)
 		queue_free()
 		return
@@ -76,6 +82,26 @@ func simulation_tick(delta: float) -> void:
 func _miss_offset() -> Vector3:
 	var random_direction := Vector3(randf_range(-1.0, 1.0), randf_range(0.15, 0.8), randf_range(-1.0, 1.0)).normalized()
 	return random_direction * randf_range(4.0, 7.0)
+
+func _aim_point_for_target() -> Vector3:
+	if not is_instance_valid(target):
+		return target_position
+	var y_offset := 0.7
+	var hull_data = target.get("hull")
+	if hull_data is Dictionary:
+		var dimensions = (hull_data as Dictionary).get("dimensions", {})
+		var height := 0.0
+		if dimensions is Dictionary:
+			height = float((dimensions as Dictionary).get("height", 0.0))
+		if height > 0.0:
+			var fraction := 0.45
+			var target_combat = target.get("combat_config")
+			if target_combat is Dictionary:
+				var geometry = (target_combat as Dictionary).get("structural", {}).get("geometry", {})
+				if geometry is Dictionary:
+					fraction = float((geometry as Dictionary).get("aim_height_fraction", fraction))
+			y_offset = height * fraction
+	return target.global_position + Vector3(0.0, y_offset, 0.0)
 
 func _build_visual(bolt_damage: float) -> void:
 	var bolt_length: float = 0.85

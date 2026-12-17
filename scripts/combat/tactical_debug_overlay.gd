@@ -3,10 +3,12 @@ extends Node3D
 
 const MountComponentScript = preload("res://scripts/combat/components/mount_component.gd")
 const OrderQueueComponentScript = preload("res://scripts/combat/components/order_queue_component.gd")
+const StructuralCombatScript = preload("res://scripts/combat/structural_combat.gd")
 
 var debug_enabled: bool = false
 var _battle = null
 var _debug_config: Dictionary = {}
+var _structural_debug_config: Dictionary = {}
 var _debug_mesh: ImmediateMesh
 var _order_mesh: ImmediateMesh
 var _debug_instance: MeshInstance3D
@@ -19,6 +21,7 @@ func setup(p_battle) -> void:
 	if _battle != null and _battle.has_method("get_combat_config"):
 		var combat: Dictionary = _battle.get_combat_config()
 		_debug_config = combat.get("debug", {})
+		_structural_debug_config = combat.get("structural", {}).get("debug", {})
 	_debug_material = _make_line_material()
 	_order_material = _make_line_material()
 	_debug_mesh = ImmediateMesh.new()
@@ -63,6 +66,8 @@ func refresh() -> void:
 			_append_ship_debug(debug_lines, ship)
 			if not selected.has(ship):
 				_append_order_queue(order_lines, ship)
+		_append_structural_debug(debug_lines)
+		_append_detached_sections(debug_lines)
 	_commit(_debug_instance, _debug_mesh, debug_lines)
 	_commit(_order_instance, _order_mesh, order_lines)
 
@@ -147,6 +152,113 @@ func _append_ship_debug(lines: Array, ship: ShipController) -> void:
 		_arrow(lines, origin, origin + _flat(ship.steering.last_cohesion) * steering_scale, Color("#5fa8ff"))
 		_arrow(lines, origin, origin + _flat(ship.steering.last_alignment) * steering_scale, Color("#ffe066"))
 		_arrow(lines, origin, origin + _flat(ship.steering.last_avoidance) * steering_scale, Color("#ff5bc8"))
+
+func _append_structural_debug(lines: Array) -> void:
+	for node in get_tree().get_nodes_in_group("combat_ships"):
+		var ship := node as ShipController
+		if ship == null or not ship.alive or ship.structural_state.is_empty():
+			continue
+		var state: Dictionary = ship.structural_state
+		var ship_transform := ship.global_transform
+		var edges: Array[Dictionary] = StructuralCombatScript.get_edge_debug_data(state)
+		for raw_edge in edges:
+			var edge: Dictionary = raw_edge
+			var a: Vector3 = ship_transform * (edge.get("a", Vector3.ZERO) as Vector3)
+			var b: Vector3 = ship_transform * (edge.get("b", Vector3.ZERO) as Vector3)
+			if bool(edge.get("severed", false)):
+				_line(lines, a, b, Color(0.94, 0.35, 0.35, 0.22))
+				continue
+			var ratio := clampf(float(edge.get("ratio", 0.0)), 0.0, 1.0)
+			var color := _integrity_color(ratio)
+			_line(lines, a, b, color)
+			var bar_offset := Vector3.UP * 0.16
+			_line(lines, a + bar_offset, a.lerp(b, ratio) + bar_offset, color.lightened(0.25))
+		var panels: Array[Dictionary] = StructuralCombatScript.get_panel_debug_data(state)
+		for raw_panel in panels:
+			var panel: Dictionary = raw_panel
+			var panel_state := str(panel.get("state", "intact"))
+			var panel_color := _panel_state_color(panel_state)
+			var corners: Array = panel.get("corners", [])
+			if corners.size() < 4:
+				continue
+			var world_corners: Array[Vector3] = []
+			for raw_corner in corners:
+				world_corners.append(ship_transform * (raw_corner as Vector3))
+			for index in range(4):
+				_line(lines, world_corners[index], world_corners[(index + 1) % 4], panel_color)
+			if panel_state == StructuralCombatScript.PANEL_DESTROYED:
+				_line(lines, world_corners[0], world_corners[2], panel_color.darkened(0.2))
+				_line(lines, world_corners[1], world_corners[3], panel_color.darkened(0.2))
+		var islands: Array[Dictionary] = StructuralCombatScript.get_island_debug_data(state)
+		if not islands.is_empty():
+			var marker_radius := float(_structural_debug_config.get("island_marker_radius", 0.35))
+			for raw_island in islands:
+				var island: Dictionary = raw_island
+				var island_color := _island_color(int(island.get("index", 0)))
+				for raw_edge in island.get("edges", []):
+					var island_edge: Dictionary = raw_edge
+					var edge_a: Vector3 = ship_transform * (island_edge.get("a", Vector3.ZERO) as Vector3)
+					var edge_b: Vector3 = ship_transform * (island_edge.get("b", Vector3.ZERO) as Vector3)
+					_line(lines, edge_a, edge_b, Color(island_color.r, island_color.g, island_color.b, 0.55))
+				for raw_island_node in island.get("nodes", []):
+					var island_node: Dictionary = raw_island_node
+					var node_position: Vector3 = ship_transform * (island_node.get("position", Vector3.ZERO) as Vector3)
+					_diamond(lines, node_position, marker_radius, island_color)
+
+func _append_detached_sections(lines: Array) -> void:
+	var scale := float(_structural_debug_config.get("detached_velocity_scale", 2.0))
+	for raw_node in get_tree().get_nodes_in_group("detached_sections"):
+		if raw_node == null or not is_instance_valid(raw_node):
+			continue
+		var alive = raw_node.get("alive")
+		if alive is bool and not bool(alive):
+			continue
+		var body := raw_node as Node3D
+		if body == null:
+			continue
+		var team_value = raw_node.get("team")
+		var team_color := Color("#38c7ff") if int(team_value) == 0 else Color("#ff6157")
+		var origin := body.global_position
+		_diamond(lines, origin, 0.45, team_color)
+		var linear := Vector3.ZERO
+		var linear_value = raw_node.get("linear_velocity")
+		if linear_value is Vector3:
+			linear = linear_value
+		var angular := Vector3.ZERO
+		var angular_value = raw_node.get("angular_velocity")
+		if angular_value is Vector3:
+			angular = angular_value
+		_arrow(lines, origin, origin + linear * scale, Color("#ffffff"))
+		if angular.length_squared() > 0.0001:
+			_arrow(lines, origin, origin + angular.normalized() * (0.6 + angular.length() * 0.6), Color("#ffb86b"))
+
+func _integrity_color(ratio: float) -> Color:
+	var low := Color.from_string(str(_structural_debug_config.get("integrity_low_color", "#f05a5a")), Color("#f05a5a"))
+	var mid := Color.from_string(str(_structural_debug_config.get("integrity_mid_color", "#f3c94f")), Color("#f3c94f"))
+	var high := Color.from_string(str(_structural_debug_config.get("integrity_high_color", "#53d18b")), Color("#53d18b"))
+	var mid_ratio := float(_structural_debug_config.get("integrity_mid_ratio", 0.5))
+	var high_ratio := float(_structural_debug_config.get("integrity_high_ratio", 0.75))
+	if ratio >= high_ratio:
+		return high
+	if ratio >= mid_ratio:
+		return mid
+	return low
+
+func _panel_state_color(panel_state: String) -> Color:
+	match panel_state:
+		StructuralCombatScript.PANEL_BREACHED:
+			return Color.from_string(str(_structural_debug_config.get("panel_breached_color", "#ffc857")), Color("#ffc857"))
+		StructuralCombatScript.PANEL_DESTROYED:
+			return Color.from_string(str(_structural_debug_config.get("panel_destroyed_color", "#f05a5a")), Color("#f05a5a"))
+		_:
+			return Color.from_string(str(_structural_debug_config.get("panel_intact_color", "#53d7ff")), Color("#53d7ff"))
+
+func _island_color(index: int) -> Color:
+	var palette: Array = _structural_debug_config.get("island_colors", [])
+	if palette.is_empty():
+		return Color("#53d18b")
+	var raw_color = palette[index % palette.size()]
+	return Color.from_string(str(raw_color), Color("#53d18b"))
 
 func _append_order_queue(lines: Array, ship: ShipController) -> void:
 	var previous := ship.global_position + Vector3.UP * 0.5
