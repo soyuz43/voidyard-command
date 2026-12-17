@@ -191,7 +191,7 @@ func _build_grid_area(page: VBoxContainer) -> void:
 
 func _build_compare_overlay() -> void:
 	_compare_overlay = ColorRect.new()
-	_compare_overlay.color = Color(0.01, 0.03, 0.06, 0.86)
+	_compare_overlay.color = UiKit.token("ui.overlay.heavy")
 	_compare_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_compare_overlay.visible = false
 	_compare_overlay.mouse_filter = Control.MOUSE_FILTER_STOP

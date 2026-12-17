@@ -125,10 +125,10 @@ func _append_ship_debug(lines: Array, ship: ShipController) -> void:
 				var max_hp := float(arc.get("shield_max", 0.0))
 				if max_hp > 0.0:
 					shield_ratio = clampf(float(arc.get("shield_hp", 0.0)) / max_hp, 0.0, 1.0)
-				var arc_color := Color("#ff6f73").lerp(Color("#54d7ff"), shield_ratio)
+				var arc_color := PaletteData.color("fx.hull.crit").lerp(PaletteData.color("fx.shield"), shield_ratio)
 				var start_direction := forward * cos(start_angle) + right * sin(start_angle)
 				var end_direction := forward * cos(end_angle) + right * sin(end_angle)
-				_line(lines, origin, origin + start_direction * facing_radius, Color(arc_color.r, arc_color.g, arc_color.b, 0.28))
+				_line(lines, origin, origin + start_direction * facing_radius, PaletteData.with_alpha(arc_color, 0.28))
 				var previous := origin + start_direction * facing_radius
 				for segment in range(1, 5):
 					var angle := lerpf(start_angle, end_angle, float(segment) / 4.0)
@@ -136,22 +136,22 @@ func _append_ship_debug(lines: Array, ship: ShipController) -> void:
 					var point := origin + direction * facing_radius
 					_line(lines, previous, point, arc_color)
 					previous = point
-				_line(lines, origin, origin + end_direction * facing_radius, Color(arc_color.r, arc_color.g, arc_color.b, 0.28))
+				_line(lines, origin, origin + end_direction * facing_radius, PaletteData.with_alpha(arc_color, 0.28))
 				var armor_ratio := 0.0
 				var cap := maxf(ship.defense.armor_mitigation_cap, 0.0001)
 				armor_ratio = clampf(float(arc.get("armor_mitigation", 0.0)) / cap, 0.0, 1.0)
 				var center_rad := deg_to_rad(center_deg)
 				var center_direction := forward * cos(center_rad) + right * sin(center_rad)
-				_line(lines, origin + center_direction * facing_radius, origin + center_direction * (facing_radius + armor_tick_scale * armor_ratio), Color("#ffc857"))
+				_line(lines, origin + center_direction * facing_radius, origin + center_direction * (facing_radius + armor_tick_scale * armor_ratio), PaletteData.color("fx.debug.armor"))
 
 	var steering_scale := float(_debug_config.get("steering_vector_scale", 0.0))
 	if ship.steering != null and steering_scale > 0.0:
-		_arrow(lines, origin, origin + _flat(ship.steering.last_desired_velocity) * steering_scale, Color("#6eff9b"))
-		_arrow(lines, origin, origin + _flat(ship.steering.last_velocity) * steering_scale, Color("#ffffff"))
-		_arrow(lines, origin, origin + _flat(ship.steering.last_separation) * steering_scale, Color("#ff6f73"))
-		_arrow(lines, origin, origin + _flat(ship.steering.last_cohesion) * steering_scale, Color("#5fa8ff"))
-		_arrow(lines, origin, origin + _flat(ship.steering.last_alignment) * steering_scale, Color("#ffe066"))
-		_arrow(lines, origin, origin + _flat(ship.steering.last_avoidance) * steering_scale, Color("#ff5bc8"))
+		_arrow(lines, origin, origin + _flat(ship.steering.last_desired_velocity) * steering_scale, PaletteData.color("fx.steering.desired"))
+		_arrow(lines, origin, origin + _flat(ship.steering.last_velocity) * steering_scale, PaletteData.color("fx.steering.velocity"))
+		_arrow(lines, origin, origin + _flat(ship.steering.last_separation) * steering_scale, PaletteData.color("fx.steering.separation"))
+		_arrow(lines, origin, origin + _flat(ship.steering.last_cohesion) * steering_scale, PaletteData.color("fx.steering.cohesion"))
+		_arrow(lines, origin, origin + _flat(ship.steering.last_alignment) * steering_scale, PaletteData.color("fx.steering.alignment"))
+		_arrow(lines, origin, origin + _flat(ship.steering.last_avoidance) * steering_scale, PaletteData.color("fx.steering.avoidance"))
 
 func _append_structural_debug(lines: Array) -> void:
 	for node in get_tree().get_nodes_in_group("combat_ships"):
@@ -166,7 +166,7 @@ func _append_structural_debug(lines: Array) -> void:
 			var a: Vector3 = ship_transform * (edge.get("a", Vector3.ZERO) as Vector3)
 			var b: Vector3 = ship_transform * (edge.get("b", Vector3.ZERO) as Vector3)
 			if bool(edge.get("severed", false)):
-				_line(lines, a, b, Color(0.94, 0.35, 0.35, 0.22))
+				_line(lines, a, b, PaletteData.with_alpha(PaletteData.color("fx.hull.crit"), 0.22))
 				continue
 			var ratio := clampf(float(edge.get("ratio", 0.0)), 0.0, 1.0)
 			var color := _integrity_color(ratio)
@@ -199,7 +199,7 @@ func _append_structural_debug(lines: Array) -> void:
 					var island_edge: Dictionary = raw_edge
 					var edge_a: Vector3 = ship_transform * (island_edge.get("a", Vector3.ZERO) as Vector3)
 					var edge_b: Vector3 = ship_transform * (island_edge.get("b", Vector3.ZERO) as Vector3)
-					_line(lines, edge_a, edge_b, Color(island_color.r, island_color.g, island_color.b, 0.55))
+					_line(lines, edge_a, edge_b, PaletteData.with_alpha(island_color, 0.55))
 				for raw_island_node in island.get("nodes", []):
 					var island_node: Dictionary = raw_island_node
 					var node_position: Vector3 = ship_transform * (island_node.get("position", Vector3.ZERO) as Vector3)
@@ -217,7 +217,7 @@ func _append_detached_sections(lines: Array) -> void:
 		if body == null:
 			continue
 		var team_value = raw_node.get("team")
-		var team_color := Color("#38c7ff") if int(team_value) == 0 else Color("#ff6157")
+		var team_color := PaletteData.color("ship.team.player.label") if int(team_value) == 0 else PaletteData.color("ship.team.enemy.label")
 		var origin := body.global_position
 		_diamond(lines, origin, 0.45, team_color)
 		var linear := Vector3.ZERO
@@ -228,14 +228,14 @@ func _append_detached_sections(lines: Array) -> void:
 		var angular_value = raw_node.get("angular_velocity")
 		if angular_value is Vector3:
 			angular = angular_value
-		_arrow(lines, origin, origin + linear * scale, Color("#ffffff"))
+		_arrow(lines, origin, origin + linear * scale, PaletteData.color("fx.telemetry.linear"))
 		if angular.length_squared() > 0.0001:
-			_arrow(lines, origin, origin + angular.normalized() * (0.6 + angular.length() * 0.6), Color("#ffb86b"))
+			_arrow(lines, origin, origin + angular.normalized() * (0.6 + angular.length() * 0.6), PaletteData.color("fx.telemetry.angular"))
 
 func _integrity_color(ratio: float) -> Color:
-	var low := Color.from_string(str(_structural_debug_config.get("integrity_low_color", "#f05a5a")), Color("#f05a5a"))
-	var mid := Color.from_string(str(_structural_debug_config.get("integrity_mid_color", "#f3c94f")), Color("#f3c94f"))
-	var high := Color.from_string(str(_structural_debug_config.get("integrity_high_color", "#53d18b")), Color("#53d18b"))
+	var low := PaletteData.resolve(str(_structural_debug_config.get("integrity_low_color", "palette:ui.danger")), PaletteData.color("ui.danger"))
+	var mid := PaletteData.resolve(str(_structural_debug_config.get("integrity_mid_color", "palette:ui.warn")), PaletteData.color("ui.warn"))
+	var high := PaletteData.resolve(str(_structural_debug_config.get("integrity_high_color", "palette:ui.good")), PaletteData.color("ui.good"))
 	var mid_ratio := float(_structural_debug_config.get("integrity_mid_ratio", 0.5))
 	var high_ratio := float(_structural_debug_config.get("integrity_high_ratio", 0.75))
 	if ratio >= high_ratio:
@@ -247,18 +247,18 @@ func _integrity_color(ratio: float) -> Color:
 func _panel_state_color(panel_state: String) -> Color:
 	match panel_state:
 		StructuralCombatScript.PANEL_BREACHED:
-			return Color.from_string(str(_structural_debug_config.get("panel_breached_color", "#ffc857")), Color("#ffc857"))
+			return PaletteData.resolve(str(_structural_debug_config.get("panel_breached_color", "palette:fx.panel.breached")), PaletteData.color("fx.panel.breached"))
 		StructuralCombatScript.PANEL_DESTROYED:
-			return Color.from_string(str(_structural_debug_config.get("panel_destroyed_color", "#f05a5a")), Color("#f05a5a"))
+			return PaletteData.resolve(str(_structural_debug_config.get("panel_destroyed_color", "palette:ui.danger")), PaletteData.color("ui.danger"))
 		_:
-			return Color.from_string(str(_structural_debug_config.get("panel_intact_color", "#53d7ff")), Color("#53d7ff"))
+			return PaletteData.resolve(str(_structural_debug_config.get("panel_intact_color", "palette:fx.panel.intact")), PaletteData.color("fx.panel.intact"))
 
 func _island_color(index: int) -> Color:
 	var palette: Array = _structural_debug_config.get("island_colors", [])
 	if palette.is_empty():
-		return Color("#53d18b")
+		return PaletteData.color("fx.panel.intact")
 	var raw_color = palette[index % palette.size()]
-	return Color.from_string(str(raw_color), Color("#53d18b"))
+	return PaletteData.resolve(str(raw_color), PaletteData.color("fx.panel.intact"))
 
 func _append_order_queue(lines: Array, ship: ShipController) -> void:
 	var previous := ship.global_position + Vector3.UP * 0.5
@@ -267,15 +267,15 @@ func _append_order_queue(lines: Array, ship: ShipController) -> void:
 	for waypoint in waypoints:
 		var point: Vector3 = waypoint.get("position", ship.global_position) + Vector3.UP * 0.5
 		var order_type := str(waypoint.get("type", ""))
-		var color := Color("#55e1ff")
+		var color := PaletteData.color("fx.move")
 		match order_type:
 			OrderQueueComponentScript.TYPE_ATTACK:
-				color = Color("#ff6f73")
+				color = PaletteData.color("fx.attack_move")
 			OrderQueueComponentScript.TYPE_ATTACK_MOVE:
-				color = Color("#ffc857")
+				color = PaletteData.color("fx.route")
 			OrderQueueComponentScript.TYPE_GUARD, OrderQueueComponentScript.TYPE_HOLD_POSITION:
-				color = Color("#76e89a")
-		_line(lines, previous, point, Color(color.r, color.g, color.b, 0.85))
+				color = PaletteData.color("fx.hull")
+		_line(lines, previous, point, PaletteData.with_alpha(color, 0.85))
 		_diamond(lines, point, marker_radius, color)
 		previous = point
 
@@ -290,10 +290,10 @@ func _append_formations(lines: Array) -> void:
 		var offsets: Array = group.get_slot_offsets()
 		for index in range(offsets.size()):
 			var target: Vector3 = group.slot_target(index) + Vector3.UP * 0.45
-			_diamond(lines, target, radius, Color("#ffc857"))
+			_diamond(lines, target, radius, PaletteData.color("fx.route"))
 		var anchor: Vector3 = group.anchor + Vector3.UP * 0.35
 		var destination: Vector3 = group.destination + Vector3.UP * 0.35
-		_line(lines, anchor, destination, Color(1.0, 0.78, 0.34, 0.45))
+		_line(lines, anchor, destination, PaletteData.with_alpha(PaletteData.color("fx.route"), 0.45))
 
 func _append_obstacles(lines: Array) -> void:
 	if _battle == null or not _battle.has_method("get_obstacles"):
@@ -306,7 +306,7 @@ func _append_obstacles(lines: Array) -> void:
 		for segment in range(1, 17):
 			var angle := TAU * float(segment) / 16.0
 			var point := center + Vector3(cos(angle), 0.0, sin(angle)) * radius
-			_line(lines, previous, point, Color("#ff8747"))
+			_line(lines, previous, point, PaletteData.color("fx.impact"))
 			previous = point
 
 func _commit(instance: MeshInstance3D, mesh: ImmediateMesh, lines: Array) -> void:
@@ -354,15 +354,15 @@ func _diamond(lines: Array, center: Vector3, radius: float, color: Color) -> voi
 func _mount_color(state: String) -> Color:
 	match state:
 		MountComponentScript.STATE_ACQUIRING:
-			return Color("#ffc857")
+			return PaletteData.color("fx.hull.warn")
 		MountComponentScript.STATE_TRACKING:
-			return Color("#55e1ff")
+			return PaletteData.color("fx.shield")
 		MountComponentScript.STATE_FIRING:
-			return Color("#ffb45c")
+			return PaletteData.color("fx.muzzle")
 		MountComponentScript.STATE_COOLDOWN:
-			return Color("#5f8dff")
+			return PaletteData.color("fx.telemetry.idle")
 		_:
-			return Color("#7994aa")
+			return PaletteData.color("ship.marker.muted")
 
 func _flat(value: Vector3) -> Vector3:
 	return Vector3(value.x, 0.0, value.z)

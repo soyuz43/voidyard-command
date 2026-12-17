@@ -4,6 +4,9 @@ const MainScene = preload("res://scenes/main.tscn")
 const MountComponentScript = preload("res://scripts/combat/components/mount_component.gd")
 const OrderQueueComponentScript = preload("res://scripts/combat/components/order_queue_component.gd")
 const ShipVisualBuilderScript = preload("res://scripts/shipbuilding/ship_visual_builder.gd")
+const DryDockBuilderScript = preload("res://scripts/shipbuilding/dry_dock_builder.gd")
+const FloatingPanelScript = preload("res://scripts/ui/floating_panel.gd")
+const RosterStoreScript = preload("res://scripts/core/roster_store.gd")
 
 var _checks: int = 0
 var _failures: Array[String] = []
@@ -52,6 +55,8 @@ func _run() -> void:
 		shipyard._debug_button != null and shipyard._tool_buttons.size() == ShipyardEditor.TOOL_LABELS.size(),
 		"Shipyard exposes graph tools and a debug toggle."
 	)
+	_run_theme_token_checks()
+	await _run_shipyard_presentation_checks(shipyard, editor)
 
 	shipyard._on_new_skeleton_pressed()
 	await get_tree().process_frame
@@ -395,6 +400,7 @@ func _run() -> void:
 	_check(battle._player_ships.size() == 2 and battle._enemy_ships.size() == 2, "Battle spawns a 2v2 trial.")
 	_check(battle._camera != null, "Battle creates the tactical camera.")
 	_check(battle._selection_box != null, "Battle creates the selection overlay.")
+	await _run_command_card_runtime_checks(battle, str(roster_paths[3]))
 	var trial_design: ShipDesign = battle._player_design.duplicate_design()
 	var expected_battle_stats: Dictionary = ShipCalculator.calculate_design(
 		Catalog.get_hull("bastion_frigate"),
@@ -509,6 +515,317 @@ func _run() -> void:
 	await _run_roster_runtime_checks(main)
 
 	_finish()
+
+func _run_theme_token_checks() -> void:
+	var theme: Theme = UiKit.make_theme()
+	var button_normal := theme.get_stylebox("normal", "Button") as StyleBoxFlat
+	_check(
+		theme.get_color("font_color", "Label").is_equal_approx(PaletteData.color("ui.text"))
+		and button_normal != null
+		and button_normal.bg_color.is_equal_approx(PaletteData.color("ui.panel.alt"))
+		and button_normal.border_color.is_equal_approx(PaletteData.color("ui.border"))
+		and UiKit.COL_ACCENT.is_equal_approx(PaletteData.color("ui.accent"))
+		and ShipVisualBuilderScript.team_color(Catalog.shipbuilding, 0).is_equal_approx(PaletteData.color("ship.team.player"))
+		and ShipVisualBuilderScript.team_color(Catalog.shipbuilding, 1).is_equal_approx(PaletteData.color("ship.team.enemy")),
+		"Runtime theme, UI accent, text, and ship team colors resolve directly from palette tokens."
+	)
+
+func _run_shipyard_presentation_checks(shipyard, editor: ShipyardEditor) -> void:
+	var dock_config: Dictionary = DryDockBuilderScript.load_config()
+	var camera_settings: Dictionary = dock_config.get("camera", {})
+	var camera: ShipyardCamera = editor._camera
+	var hero_yaw := deg_to_rad(float(camera_settings.get("hero_yaw_deg", 43.0)))
+	var hero_pitch := deg_to_rad(float(camera_settings.get("hero_pitch_deg", 20.0)))
+	var camera_offset := camera.global_position - camera.target
+	_check(
+		camera != null and camera.current
+		and camera.projection == Camera3D.PROJECTION_PERSPECTIVE
+		and editor.get_camera_preset() == "hero"
+		and absf(camera.yaw - hero_yaw) < 0.02 and absf(camera.pitch - hero_pitch) < 0.02
+		and camera_offset.y > 0.1 and absf(camera_offset.x) > 0.1 and camera_offset.z > 0.1
+		and camera._fit_active and camera._fit_include_dock,
+		"Shipyard defaults to a fitted 3/4 perspective hero camera that includes the dry dock."
+	)
+	var dock_result: Dictionary = editor.get_dry_dock_result()
+	var dock_bounds: AABB = dock_result.get("dock_bounds", AABB())
+	var max_primitives := int(dock_config.get("limits", {}).get("max_primitives", 0))
+	_check(
+		editor._dry_dock_host.get_child_count() > 0
+		and editor._dry_dock_host.get_parent() == editor._world_root
+		and not editor._camera.is_ancestor_of(editor._dry_dock_host)
+		and int(dock_result.get("primitive_count", 0)) > 0
+		and int(dock_result.get("primitive_count", 0)) <= max_primitives
+		and int(dock_result.get("counts", {}).get("cradle", 0)) > 0
+		and int(dock_result.get("counts", {}).get("gantry", 0)) > 0
+		and int(dock_result.get("counts", {}).get("lights", 0)) >= 1
+		and dock_bounds.size.x >= editor._ship_bounds_max.x - editor._ship_bounds_min.x,
+		"Procedural dry dock is world-attached, stays under its primitive cap, and surrounds the ship bounds."
+	)
+
+	editor.set_camera_preset("top")
+	var top_ok := camera.projection == Camera3D.PROJECTION_ORTHOGONAL and editor.get_camera_preset() == "top" and absf(camera.pitch - PI * 0.5) < 0.02
+	editor.set_camera_preset("side")
+	var side_ok := camera.projection == Camera3D.PROJECTION_ORTHOGONAL and editor.get_camera_preset() == "side" and absf(camera.pitch) < 0.02
+	editor.set_camera_preset("front")
+	var front_ok := camera.projection == Camera3D.PROJECTION_ORTHOGONAL and editor.get_camera_preset() == "front" and absf(camera.yaw - PI * 0.5) < 0.02
+	editor.set_camera_preset("hero")
+	_check(
+		top_ok and side_ok and front_ok and editor.get_camera_preset() == "hero"
+		and camera.projection == Camera3D.PROJECTION_PERSPECTIVE and camera._fit_active,
+		"Top, side, and front orthographic presets work and Hero restores the perspective shot."
+	)
+
+	var yaw_before := camera.yaw
+	var distance_before := camera.distance
+	editor.orbit_camera(24.0, -8.0)
+	var orbit_ok := not is_equal_approx(camera.yaw, yaw_before) and editor.get_camera_preset() == "custom" and not camera._fit_active
+	var target_before := camera.target
+	editor.pan_camera(40.0, 10.0)
+	var pan_ok := not camera.target.is_equal_approx(target_before)
+	editor.zoom_camera(1.0)
+	var zoom_ok := camera.distance < distance_before
+	editor.set_camera_preset("hero")
+	editor.fit_camera_to_design()
+	_check(
+		orbit_ok and pan_ok and zoom_ok and editor.get_camera_preset() == "hero" and camera._fit_active,
+		"Shipyard orbit, pan, zoom, and fit-to-design camera controls update the camera state."
+	)
+
+	var dry_dock_key := InputEventKey.new()
+	dry_dock_key.keycode = KEY_D
+	dry_dock_key.pressed = true
+	shipyard._unhandled_key_input(dry_dock_key)
+	var dock_off_ok: bool = not editor.is_dry_dock_enabled() and not editor._dry_dock_host.visible and shipyard._dry_dock_button.text.contains("OFF")
+	shipyard._unhandled_key_input(dry_dock_key)
+	editor.fit_camera_to_design()
+	_check(
+		dock_off_ok and editor.is_dry_dock_enabled() and editor._dry_dock_host.visible
+		and shipyard._dry_dock_button.text.contains("ON"),
+		"Dry Dock hotkey D toggles the cradle off and back on while keeping the dock world-attached."
+	)
+
+func _run_command_card_runtime_checks(battle, session_path: String) -> void:
+	var panel: FloatingPanel = battle._command_panel
+	var available: Vector2 = panel._available_size()
+	var default_rect: Rect2 = panel.get_default_rect()
+	_check(
+		panel != null and panel.is_panel_visible() and not panel.is_collapsed()
+		and panel.is_fully_visible() and default_rect.end.x <= available.x + 0.5
+		and default_rect.end.y <= available.y - 80.0 + 0.5,
+		"Battle command card opens fully visible inside the viewport above the bottom bar."
+	)
+
+	await _check_floating_panel_layout_and_gestures(battle)
+
+	var min_size: Vector2 = panel.get_minimum_panel_size()
+	panel.move_panel_to(available + Vector2(1000.0, 1000.0))
+	var clamp_ok := panel.is_fully_visible() \
+		and absf(panel.position.x + panel.size.x - available.x) < 1.0 \
+		and absf(panel.position.y + panel.size.y - available.y) < 1.0
+	panel.resize_panel_to(Vector2(8.0, 8.0))
+	var min_ok := panel.is_fully_visible() \
+		and panel.size.x >= min_size.x - 0.5 and panel.size.y >= min_size.y - 0.5 \
+		and panel._body_scroll.vertical_scroll_mode == ScrollContainer.SCROLL_MODE_AUTO
+	panel.resize_panel_to(Vector2(420.0, 250.0))
+	panel.move_panel_to(Vector2(180.0, 140.0))
+	panel.set_collapsed(true)
+	var collapsed_ok := panel.is_collapsed() and not panel._body_scroll.visible \
+		and absf(panel.size.y - panel._collapsed_height()) < 1.5
+
+	var toggle_key := InputEventKey.new()
+	toggle_key.keycode = KEY_C
+	toggle_key.pressed = true
+	battle._unhandled_input(toggle_key)
+	var hidden_ok := not panel.is_panel_visible() and not panel.visible
+	var stored_state: Dictionary = RosterStore.get_command_card_state()
+	var saved_ok := bool(stored_state.get("collapsed", false)) \
+		and not bool(stored_state.get("visible", true)) \
+		and _array_pair_close(stored_state.get("size", []), 420.0, 250.0) \
+		and _array_pair_close(stored_state.get("position", []), 180.0, 140.0)
+	_check(
+		clamp_ok and min_ok and collapsed_ok and hidden_ok and saved_ok,
+		"Command card clamps drags to the viewport, enforces minimum resize, collapses to the header, and hides via C with state callbacks."
+	)
+
+	var session_ok := false
+	if FileAccess.file_exists(session_path):
+		var parsed = JSON.parse_string(FileAccess.get_file_as_string(session_path))
+		if parsed is Dictionary and (parsed as Dictionary).get("command_card", {}) is Dictionary:
+			var card: Dictionary = (parsed as Dictionary).get("command_card", {})
+			session_ok = bool(card.get("collapsed", false)) and not bool(card.get("visible", true)) \
+				and _array_pair_close(card.get("size", []), 420.0, 250.0) \
+				and _array_pair_close(card.get("position", []), 180.0, 140.0)
+	var reload_store = RosterStoreScript.new()
+	reload_store.configure_storage(RosterStore.designs_path, RosterStore.fleets_path, RosterStore.legacy_designs_path, session_path)
+	var reloaded: Dictionary = reload_store.get_command_card_state()
+	_check(
+		session_ok and bool(reloaded.get("collapsed", false)) and not bool(reloaded.get("visible", true))
+		and _array_pair_close(reloaded.get("size", []), 420.0, 250.0)
+		and _array_pair_close(reloaded.get("position", []), 180.0, 140.0),
+		"Command card state persists in session.json and reloads through a fresh RosterStore instance."
+	)
+
+	var host_rect_size: Vector2 = battle._hud_root.size if battle._hud_root.size.x > 0.0 else available
+	var restore_host := Control.new()
+	restore_host.size = host_rect_size
+	battle._hud_root.add_child(restore_host)
+	var restored: FloatingPanel = FloatingPanelScript.new()
+	restore_host.add_child(restored)
+	restored.configure("COMMAND CARD  [C]", Vector2(360.0, 240.0), Vector2(300.0, 180.0), 84.0, 16.0)
+	restored.apply_state(reloaded)
+	await get_tree().process_frame
+	var restored_state: Dictionary = restored.get_state()
+	_check(
+		restored.is_collapsed() and not restored.is_panel_visible() and restored.is_fully_visible()
+		and _array_pair_close(restored_state.get("size", []), 420.0, 250.0)
+		and _array_pair_close(restored_state.get("position", []), 180.0, 140.0),
+		"Restored command card opens collapsed, hidden, and at its saved position and expanded size."
+	)
+	restore_host.queue_free()
+
+	panel.reset_to_default()
+	var reset_ok := panel.is_panel_visible() and not panel.is_collapsed() and panel.is_fully_visible() \
+		and bool(panel.get_state().get("anchored", false))
+	battle._unhandled_input(toggle_key)
+	var hide_again_ok := not panel.is_panel_visible()
+	battle._unhandled_input(toggle_key)
+	var show_again_ok := panel.is_panel_visible()
+	_check(
+		reset_ok and hide_again_ok and show_again_ok,
+		"Command card Reset returns to the default anchor and C toggles visibility in both directions."
+	)
+	reload_store.free()
+
+func _check_floating_panel_layout_and_gestures(battle) -> void:
+	var host := Control.new()
+	host.position = Vector2.ZERO
+	host.size = Vector2(1280.0, 720.0)
+	battle._hud_root.add_child(host)
+	var panel: FloatingPanel = FloatingPanelScript.new()
+	host.add_child(panel)
+	panel.configure("COMMAND CARD  [C]", Vector2(360.0, 240.0), Vector2(300.0, 180.0), 84.0, 16.0)
+	panel.apply_state({})
+	await get_tree().process_frame
+
+	var size_ok := true
+	for raw_size in [Vector2(1280.0, 720.0), Vector2(1600.0, 900.0), Vector2(1920.0, 1080.0)]:
+		var target_size: Vector2 = raw_size
+		host.size = target_size
+		panel.apply_state({})
+		await get_tree().process_frame
+		var rect := Rect2(panel.position, panel.size)
+		size_ok = size_ok and panel.is_fully_visible() \
+			and rect.end.x <= target_size.x + 0.5 and rect.end.y <= target_size.y - 84.0 + 0.5
+	_check(size_ok, "Command card default anchor stays fully visible at 1280x720, 1600x900, and 1920x1080.")
+
+	host.size = Vector2(1920.0, 1080.0)
+	panel.apply_state({})
+	await get_tree().process_frame
+	panel.move_panel_to(Vector2(1450.0, 820.0))
+	panel.resize_panel_to(Vector2(420.0, 260.0))
+	host.size = Vector2(1280.0, 720.0)
+	panel._on_viewport_size_changed()
+	await get_tree().process_frame
+	var mid_resize_ok := panel.is_fully_visible() \
+		and Rect2(panel.position, panel.size).end.x <= 1280.5 \
+		and Rect2(panel.position, panel.size).end.y <= 720.5
+	_check(mid_resize_ok, "Command card re-clamps fully into view after a mid-session window resize.")
+
+	host.size = Vector2(1280.0, 720.0)
+	panel.apply_state({})
+	panel.move_panel_to(Vector2(200.0, 160.0))
+	panel.resize_panel_to(Vector2(380.0, 240.0))
+	var press_position := panel.position + Vector2(20.0, 12.0)
+	var press := InputEventMouseButton.new()
+	press.button_index = MOUSE_BUTTON_LEFT
+	press.pressed = true
+	press.position = Vector2(20.0, 12.0)
+	press.global_position = press_position
+	panel._on_header_gui_input(press)
+	var drag_delta := Vector2(44.0, 28.0)
+	var motion := InputEventMouseMotion.new()
+	motion.position = press_position + drag_delta
+	motion.global_position = press_position + drag_delta
+	panel._input(motion)
+	var release := InputEventMouseButton.new()
+	release.button_index = MOUSE_BUTTON_LEFT
+	release.pressed = false
+	release.position = motion.position
+	release.global_position = motion.global_position
+	panel._input(release)
+	var drag_ok := panel.position.is_equal_approx(Vector2(244.0, 188.0)) and not panel._drag_active
+
+	var size_before := panel.size
+	var corner := panel.position + panel.size
+	var resize_press := InputEventMouseButton.new()
+	resize_press.button_index = MOUSE_BUTTON_LEFT
+	resize_press.pressed = true
+	resize_press.position = panel.size
+	resize_press.global_position = corner
+	panel._on_handle_gui_input(resize_press, "se")
+	var resize_motion := InputEventMouseMotion.new()
+	resize_motion.position = corner + Vector2(40.0, 26.0)
+	resize_motion.global_position = corner + Vector2(40.0, 26.0)
+	panel._input(resize_motion)
+	var resize_release := InputEventMouseButton.new()
+	resize_release.button_index = MOUSE_BUTTON_LEFT
+	resize_release.pressed = false
+	resize_release.position = resize_motion.position
+	resize_release.global_position = resize_motion.global_position
+	panel._input(resize_release)
+	var resize_ok := absf(panel.size.x - (size_before.x + 40.0)) < 0.5 \
+		and absf(panel.size.y - (size_before.y + 26.0)) < 0.5
+
+	var corner_min := panel.position + panel.size
+	var min_press := InputEventMouseButton.new()
+	min_press.button_index = MOUSE_BUTTON_LEFT
+	min_press.pressed = true
+	min_press.position = panel.size
+	min_press.global_position = corner_min
+	panel._on_handle_gui_input(min_press, "se")
+	var min_motion := InputEventMouseMotion.new()
+	min_motion.position = corner_min - Vector2(2000.0, 2000.0)
+	min_motion.global_position = corner_min - Vector2(2000.0, 2000.0)
+	panel._input(min_motion)
+	var min_release := InputEventMouseButton.new()
+	min_release.button_index = MOUSE_BUTTON_LEFT
+	min_release.pressed = false
+	min_release.position = min_motion.position
+	min_release.global_position = min_motion.global_position
+	panel._input(min_release)
+	var minimum := panel.get_minimum_panel_size()
+	var min_size_ok := panel.size.x >= minimum.x - 0.5 and panel.size.y >= minimum.y - 0.5
+
+	var drag_offscreen_pos := panel.position + Vector2(10.0, 10.0)
+	var offscreen_press := InputEventMouseButton.new()
+	offscreen_press.button_index = MOUSE_BUTTON_LEFT
+	offscreen_press.pressed = true
+	offscreen_press.position = Vector2(10.0, 10.0)
+	offscreen_press.global_position = drag_offscreen_pos
+	panel._on_header_gui_input(offscreen_press)
+	var offscreen_motion := InputEventMouseMotion.new()
+	offscreen_motion.position = drag_offscreen_pos + Vector2(5000.0, 5000.0)
+	offscreen_motion.global_position = offscreen_motion.position
+	panel._input(offscreen_motion)
+	var offscreen_release := InputEventMouseButton.new()
+	offscreen_release.button_index = MOUSE_BUTTON_LEFT
+	offscreen_release.pressed = false
+	offscreen_release.position = offscreen_motion.position
+	offscreen_release.global_position = offscreen_motion.position
+	panel._input(offscreen_release)
+	var clamp_ok := panel.is_fully_visible() \
+		and absf(panel.position.x + panel.size.x - 1280.0) < 1.0 \
+		and absf(panel.position.y + panel.size.y - 720.0) < 1.0
+	_check(
+		drag_ok and resize_ok and min_size_ok and clamp_ok,
+		"FloatingPanel pointer gestures move by header drag, resize from the corner, enforce minimum size, and clamp off-screen drags."
+	)
+	host.queue_free()
+
+func _array_pair_close(raw_value, first_expected: float, second_expected: float) -> bool:
+	if not (raw_value is Array) or (raw_value as Array).size() != 2:
+		return false
+	return absf(float(raw_value[0]) - first_expected) < 0.5 and absf(float(raw_value[1]) - second_expected) < 0.5
 
 func _run_roster_runtime_checks(main) -> void:
 	get_tree().paused = false

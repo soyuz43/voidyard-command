@@ -1,8 +1,6 @@
 class_name BlueprintPreview
 extends Control
 
-const PANEL_BG := Color("#081728")
-
 var hull: Dictionary = {}
 var stats: Dictionary = {}
 var design_name: String = ""
@@ -12,7 +10,7 @@ var _panel_style: StyleBoxFlat
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	clip_contents = true
-	_panel_style = UiKit.make_box(PANEL_BG, UiKit.COL_BORDER, 1, 10, 0, 0)
+	_panel_style = UiKit.make_box(UiKit.token("ui.blueprint.panel"), UiKit.COL_BORDER, 1, 10, 0, 0)
 	resized.connect(queue_redraw)
 
 func _process(delta: float) -> void:
@@ -52,7 +50,7 @@ func _draw() -> void:
 	var half_l: float = length * 0.5
 	var half_w: float = width * 0.5
 
-	draw_arc(center, maxf(half_l * scale_factor * 0.72, 30.0), 0.0, TAU, 48, Color(UiKit.COL_ACCENT, 0.07 + 0.025 * sin(_phase * 1.6)), 1.0, true)
+	draw_arc(center, maxf(half_l * scale_factor * 0.72, 30.0), 0.0, TAU, 48, UiKit.with_alpha(UiKit.COL_ACCENT, 0.07 + 0.025 * sin(_phase * 1.6)), 1.0, true)
 
 	var shape := PackedVector2Array([
 		Vector2(half_l, 0.0),
@@ -68,34 +66,34 @@ func _draw() -> void:
 	var points := PackedVector2Array()
 	for point in shape:
 		points.append(center + point * scale_factor)
-	draw_colored_polygon(points, Color("#15344f"))
+	draw_colored_polygon(points, UiKit.token("ui.blueprint.hull"))
 	var outline := PackedVector2Array(points)
 	outline.append(points[0])
 	draw_polyline(outline, UiKit.COL_ACCENT, 2.2, true)
 
 	var nose_line_start := _local_to_screen(Vector3(0.0, 0.0, -half_l * 0.70), center, scale_factor)
 	var tail_line_end := _local_to_screen(Vector3(0.0, 0.0, half_l * 0.66), center, scale_factor)
-	draw_line(nose_line_start, tail_line_end, Color(UiKit.COL_ACCENT, 0.28), 1.0, true)
+	draw_line(nose_line_start, tail_line_end, UiKit.with_alpha(UiKit.COL_ACCENT, 0.28), 1.0, true)
 	for side in [-1.0, 1.0]:
 		var wing_front := _local_to_screen(Vector3(side * half_w * 0.78, 0.0, -half_l * 0.10), center, scale_factor)
 		var wing_rear := _local_to_screen(Vector3(side * half_w * 0.78, 0.0, half_l * 0.68), center, scale_factor)
-		draw_line(wing_front, wing_rear, Color(UiKit.COL_ACCENT, 0.22), 1.0, true)
+		draw_line(wing_front, wing_rear, UiKit.with_alpha(UiKit.COL_ACCENT, 0.22), 1.0, true)
 
 	var category_counts: Dictionary = stats.get("category_counts", {})
 	var engine_count: int = int(category_counts.get("engine", 0))
 	for index in range(engine_count):
 		var local := ShipCalculator.engine_hardpoint_local(hull, index, engine_count)
 		var pos := _local_to_screen(local, center, scale_factor)
-		draw_circle(pos, 5.2, Color("#ff8b3d"))
-		draw_circle(pos, 2.6, Color("#ffe1a6"))
+		draw_circle(pos, 5.2, UiKit.token("ship.module.engine"))
+		draw_circle(pos, 2.6, UiKit.token("ui.blueprint.engine.core"))
 
 	var weapons: Array = stats.get("weapons", [])
 	for weapon in weapons:
 		var weapon_local := ShipCalculator.weapon_hardpoint_local(hull, int(weapon.get("visual_index", 0)), weapons.size())
 		var pos := _local_to_screen(weapon_local, center, scale_factor)
-		var weapon_color := Color.from_string(str(weapon.get("color", "")), UiKit.COL_ACCENT)
+		var weapon_color := PaletteData.resolve(str(weapon.get("color", "")), UiKit.COL_ACCENT)
 		draw_line(pos + Vector2(4.0, 0.0), pos + Vector2(14.0, 0.0), weapon_color, 2.0, true)
-		draw_circle(pos, 6.0, Color("#07111d"))
+		draw_circle(pos, 6.0, UiKit.token("ui.blueprint.cockpit"))
 		draw_arc(pos, 6.0, 0.0, TAU, 20, weapon_color, 2.0, true)
 		draw_circle(pos, 2.2, weapon_color)
 
@@ -114,19 +112,19 @@ func _draw_grid() -> void:
 	var index := 0
 	while x < size.x - pad:
 		var alpha := 0.12 if index % 4 != 0 else 0.20
-		draw_line(Vector2(x, pad), Vector2(x, size.y - pad), Color(0.24, 0.52, 0.72, alpha), 1.0)
+		draw_line(Vector2(x, pad), Vector2(x, size.y - pad), UiKit.with_alpha(UiKit.token("ship.grid.major"), alpha), 1.0)
 		x += step
 		index += 1
 	var y := pad
 	index = 0
 	while y < size.y - pad:
 		var alpha := 0.12 if index % 4 != 0 else 0.20
-		draw_line(Vector2(pad, y), Vector2(size.x - pad, y), Color(0.24, 0.52, 0.72, alpha), 1.0)
+		draw_line(Vector2(pad, y), Vector2(size.x - pad, y), UiKit.with_alpha(UiKit.token("ship.grid.major"), alpha), 1.0)
 		y += step
 		index += 1
 
 func _draw_corners() -> void:
-	var color := Color(UiKit.COL_ACCENT, 0.55)
+	var color := UiKit.with_alpha(UiKit.COL_ACCENT, 0.55)
 	var inset := 12.0
 	var length := 18.0
 	draw_line(Vector2(inset, inset + length), Vector2(inset, inset), color, 2.0)

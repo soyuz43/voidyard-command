@@ -15,6 +15,5 @@ func set_drag_rect(rect: Rect2, enabled: bool) -> void:
 func _draw() -> void:
 	if not active:
 		return
-	draw_rect(drag_rect, Color(0.31, 0.83, 1.0, 0.12), true)
-	draw_rect(drag_rect, Color(0.55, 0.92, 1.0, 0.92), false, 1.5)
-
+	draw_rect(drag_rect, UiKit.token("ui.selection.fill"), true)
+	draw_rect(drag_rect, UiKit.token("ui.selection.border"), false, 1.5)

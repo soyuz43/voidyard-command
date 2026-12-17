@@ -29,7 +29,7 @@ func _ensure_ui() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	focus_mode = Control.FOCUS_ALL
 	_overlay = ColorRect.new()
-	_overlay.color = Color(0.01, 0.03, 0.06, 0.78)
+	_overlay.color = UiKit.token("ui.overlay")
 	_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(_overlay)
 	var center := CenterContainer.new()
@@ -203,9 +203,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 func _style_primary(button: Button) -> void:
 	button.add_theme_stylebox_override("normal", UiKit.make_box(UiKit.COL_ACCENT_DARK, UiKit.COL_ACCENT, 1, 8, 12, 8))
 	button.add_theme_stylebox_override("hover", UiKit.make_box(UiKit.COL_ACCENT_HOVER, UiKit.COL_ACCENT, 2, 8, 12, 8))
-	button.add_theme_color_override("font_color", Color.WHITE)
+	button.add_theme_color_override("font_color", UiKit.COL_TEXT_BRIGHT)
 
 func _style_destructive(button: Button) -> void:
-	button.add_theme_stylebox_override("normal", UiKit.make_box(Color("#4a1e24"), UiKit.COL_DANGER, 1, 8, 12, 8))
-	button.add_theme_stylebox_override("hover", UiKit.make_box(Color("#67272f"), UiKit.COL_DANGER, 2, 8, 12, 8))
-	button.add_theme_color_override("font_color", Color.WHITE)
+	button.add_theme_stylebox_override("normal", UiKit.make_box(UiKit.token("ui.danger.bg"), UiKit.COL_DANGER, 1, 8, 12, 8))
+	button.add_theme_stylebox_override("hover", UiKit.make_box(UiKit.token("ui.danger.hover"), UiKit.COL_DANGER, 2, 8, 12, 8))
+	button.add_theme_color_override("font_color", UiKit.COL_TEXT_BRIGHT)

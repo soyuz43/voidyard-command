@@ -25,7 +25,7 @@ Or open `project.godot` in the Godot editor and press F5.
 
 ## Current Vertical Slice
 
-- **Skeleton shipyard:** A freeform girder-graph builder with three hull classes (Kestrel corvette, Bastion frigate, Leviathan destroyer). Hulls map their legacy 8/14/22-slot budgets to graph node, edge, module, mass, and cost limits. Nodes and girders snap to a 3D grid on an XY build plane with Z depth stepping. Girders, panel slabs, modules, node joints, the editor grid, and an optional hull-silhouette view render from data through the shared `ShipVisualBuilder` (primitive-based, with no mesh lofting).
+- **Skeleton shipyard:** A freeform girder-graph builder with three hull classes (Kestrel corvette, Bastion frigate, Leviathan destroyer). Hulls map their legacy 8/14/22-slot budgets to graph node, edge, module, mass, and cost limits. Nodes and girders snap to a 3D grid on an XY build plane with Z depth stepping. Girders, panel slabs, modules, node joints, the editor grid, and an optional hull-silhouette view render from data through the shared `ShipVisualBuilder` (primitive-based, with no mesh lofting). The shipyard opens in a fitted 3/4 perspective hero shot with an orbit camera and a scale-aware procedural dry-dock cradle, gantry, work lights, measurement grid, and warm orbital backdrop.
 - **Girders, materials, and plating:** Four girder types (`keel_beam`, `i_beam`, `truss_strut`, `cross_brace`) and available steel/aluminum materials are data-driven. Titanium and composite rows are reserved in data but hidden from the UI. Panels attach to edge faces, add hull mass and armor, and derive facing normals that feed the combat defense arcs. Outer and inner rings plate independently, making single-hull and double-hull layouts constructible with different mass and facing armor.
 - **Modules and graph stats:** Twenty modules across reactors, engines, shields, weapons, armor, and utility systems mount to graph nodes with a hardpoint orientation. `ShipCalculator.calculate_design()` remains the single source of truth for mass, thrust, speed, turn rate, power, crew, shields, armor, DPS, range, accuracy, cost, and build time.
 - **Structural solver and validation:** A deterministic core-rooted truss solver computes per-edge axial load, bending moment, stress ratio, and safe/marginal/overstressed classification. Overstressed girders, net torque from off-axis thrust, and mass imbalance are actionable warnings; disconnected structure, power deficit, missing engines, crew overflow, and hull budget excesses block launch.
@@ -33,15 +33,16 @@ Or open `project.godot` in the Godot editor and press F5.
 - **Design library and persistence:** Named designs are first-class records in `user://designs.json` (schema v3), each holding a stable ID, name, hull class, nested v2 blueprint, tags, notes, favorite flag, and timestamps. Designs are not tied to hull slots: multiple named designs can share a hull class. Stock designs are read-only data (`data/designs_stock.json`) that open in a preview and require **Duplicate to edit**. On first load, `RosterStore` migrates the legacy per-hull v2 file `user://shipyard_designs.json` into v3 records without modifying the original file.
 - **Fleet roster and deployment:** Fleets in `user://fleets.json` (schema v1) reference design IDs in ordered slots and carry a data-driven `slot_count` (2, 3, or 4). The fleet editor validates empty slots, dangling references, blocking design errors, and non-blocking warnings; summaries reuse `ShipCalculator`. Cost is displayed and summed but **not enforced** (there is no economy yet). Arena spawn layouts in `data/arenas.json` drive 2v2, 3v3, and 4v4 deployment. The deploy screen matches fleets by slot count, spawns the exact roster designs, and attributes post-battle losses by design name.
 - **Battle deployment:** A fleet-built battle on a 3D tactical plane with a fixed 60 Hz simulation, deterministic hit rolls, N-ship victory/defeat detection, and post-battle loss attribution. The battle scene loads graph-built ships through the same `ShipCalculator.calculate_design()` pipeline and renders them through the same `ShipVisualBuilder` graph-to-visual path as the shipyard, with team colors, blueprint-driven silhouettes, scale, and distance-based detail reduction.
-- **Navigation, Quick Battle, and session memory:** The main menu routes to Shipyard, Design Library, Fleet Roster, Deploy, Quick Battle, and Quit. Quick Battle launches a data-driven stock-fleet matchup. The last-used design, player fleet, and enemy fleet are persisted in `user://session.json`.
+- **Navigation, Quick Battle, and session memory:** The main menu routes to Shipyard, Design Library, Fleet Roster, Deploy, Quick Battle, and Quit. Quick Battle launches a data-driven stock-fleet matchup. The last-used design, player fleet, enemy fleet, and battle command-card state are persisted in `user://session.json`.
 - **Fire control:** Every hardpoint mount has a data-driven firing arc (yaw and pitch gimbal limits), traversal rate, range and line-of-sight gates, and a per-mount FSM: `Idle -> Acquiring -> Tracking -> Firing -> Cooldown`. Fixed-forward mounts require ship facing; turreted mounts visibly traverse to track targets instead of snapping.
 - **Directional defense:** Shields are split into fore/starboard/aft/port arcs with independent capacity, regeneration delay, and recharge. Armor is applied per facing, with shield/armor penetration and deflection hooks in the damage pipeline.
 - **Formations:** Line, wedge, and diamond templates with anchor movement, heading-rotated slot offsets, hull-footprint-sized spacing, template cohesion, alignment, arrival behavior, and attack-move holding while members are engaged.
 - **Rules of engagement:** Aggressive, Defensive, Stand Ground, Hold Fire, and Return Fire, each with data-driven acquisition range, scan contexts, pursuit flags/leashes, and weapon-release rules. Return Fire latches retaliation only after taking damage.
-- **Command queue:** Move, attack, attack-move, guard, hold position, and stop orders with preemption, shift-queueing, last-order cancellation, waypoint markers, and a command card preview. Attack-move scans within acquisition range, engages visible threats per ROE, then resumes to its destination even when a threat is line-of-sight blocked.
+- **Command queue:** Move, attack, attack-move, guard, hold position, and stop orders with preemption, shift-queueing, last-order cancellation, waypoint markers, and a floating command card. Attack-move scans within acquisition range, engages visible threats per ROE, then resumes to its destination even when a threat is line-of-sight blocked. The command card can be dragged, resized, collapsed, hidden with `C`, reset, and restored from session state.
 - **Steering:** Seek, arrive, separation, cohesion, alignment, obstacle avoidance, hard obstacle resolution, obstacle-projected destinations, and unit-unit separation keep ships from stacking or clipping.
 - **RTS controls:** Click selection, Shift-click selection, drag-box selection, Ctrl+A select all, ground move, enemy attack, attack-move, shift-queued orders, ROE hotkeys, guard/hold/stop, cancel last, tactical camera, pause, and a live debug overlay.
 - **Visual feedback:** Graph-derived ship visuals with traversing mount pivots, directional shield impact flashes, shield/hull bars, selection rings, move markers, projectiles, explosions, live waypoint lines, detachment banners and camera focus assist, and the F3 tactical/structural/telemetry debug overlay.
+- **Palette and presentation:** Every UI, ship, combat-effect, and shipyard-environment color resolves through `data/palette.json`. The palette uses warm-neutral chrome, a single amber UI accent, warm steel/aluminum hull materials, teal player and crimson enemy teams, and deliberate cyan only for shields. `tests/smoke_test.gd` enforces the blue-dominance guardrail and script-level color-literal policy.
 
 ## Controls
 
@@ -73,9 +74,12 @@ Or open `project.godot` in the Godot editor and press F5.
 | `Mount Module` | Click a node to mount the selected module at the selected normal |
 | `Delete` | Remove the selected object; the core node is protected |
 | Delete / Backspace | Delete the selected object from the keyboard |
-| Right-mouse drag | Orbit camera |
-| Middle-mouse drag or Alt + left drag | Pan camera |
+| Right-mouse drag or middle-mouse drag | Orbit camera |
+| Shift + drag (or Alt + left drag) | Pan camera |
 | Mouse wheel | Zoom |
+| `HERO` / `TOP` / `SIDE` / `FRONT` buttons | Perspective hero or orthographic top/side/front presets |
+| `F` or `FIT [F]` | Fit the camera to the ship and dry dock together |
+| `D` or `DRY DOCK ON/OFF [D]` | Toggle the procedural dry-dock cradle |
 | Ctrl + Z / Ctrl + Shift + Z / Ctrl + Y | Undo / redo (also toolbar buttons) |
 | H | Toggle the hull-silhouette view (also the `SILHOUETTE [H]` toolbar button) |
 | F3 | Toggle the shipyard debug overlay |
@@ -94,6 +98,7 @@ Or open `project.godot` in the Godot editor and press F5.
 | Ctrl + right click ground | Attack-move to that point (scan, engage, resume) |
 | Shift + right click | Append the order to the queue instead of preempting |
 | Command card `ATK-MOVE` | Arm attack-move for the next ground order |
+| `C` | Show or hide the command card (state is preserved) |
 | G | Guard current position |
 | H | Hold position |
 | X | Stop immediately and clear the queue |
@@ -108,6 +113,13 @@ Or open `project.godot` in the Godot editor and press F5.
 | Escape | Clear selection |
 
 `S` is reserved for camera panning; use `X`, the command-card `STOP` button, or the Stop order API to halt ships. Hold `Ctrl` to suppress keyboard camera panning while issuing Ctrl+A / Ctrl+right-click orders.
+
+### Battle Command Card
+
+- Drag the header bar to move the card; it clamps against the viewport and keeps clear of the bottom HUD bar.
+- Drag any edge or corner handle to resize; the command controls reflow inside an internal scroll area and enforce the minimum size.
+- Use `-` / `+` in the header to collapse or expand, and `RESET` to restore the default bottom-right position, size, and expanded state.
+- Press `C` (also shown in the title and bottom HUD hint) to hide or show the card. Position, size, collapsed state, visibility, and default-anchor state persist in `user://session.json` through `RosterStore`.
 
 ## Design Library, Fleet Roster, and Deployment
 
@@ -136,7 +148,7 @@ Or open `project.godot` in the Godot editor and press F5.
 
 - The deploy screen is reachable from the main menu or from the fleet editor (where the player's fleet is preselected and locked). It shows the player fleet, an enemy picker filtered to the same mode size, the derived `NvN` mode label, an arena preview, and Launch.
 - Enemy choices include stock fleets (marked `[STOCK]`) and the player's own fleets (marked `[YOUR FLEET]`) for quick mirror testing. Blocked fleets are visibly marked.
-- Spawn positions come from `data/arenas.json` (`default_arena` / `Derelict Reach`) for the selected mode size: exactly N blue positions and N red positions, symmetric under a half turn with opposing yaws. No spawn arrays or fixed 2-ship counts are hardcoded in battle scripts.
+- Spawn positions come from `data/arenas.json` (`default_arena` / `Derelict Reach`) for the selected mode size: exactly N player positions and N enemy positions, symmetric under a half turn with opposing yaws. The arena schema retains its legacy `blue` / `red` keys for compatibility, while presentation uses the palette's teal player and crimson enemy colors. No spawn arrays or fixed 2-ship counts are hardcoded in battle scripts.
 - `BattleScreen` builds each ship from its fleet slot's design blueprint through the existing model and visual pipeline. Victory/defeat checks read the live N-ship arrays; detached sections never keep a ship alive or become a separate victory condition.
 - The post-battle overlay shows Victory/Defeat, ships lost per side grouped by design name, and buttons for Rematch, Change Enemy, Battle Log, and Return to Menu.
 - Quick Battle launches the stock matchup configured in `data/fleets_stock.json` at the default mode size.
@@ -155,30 +167,52 @@ The ship is represented by a freeform girder graph rather than a list of slots. 
 
 ### Visual Legend and Hull Silhouette
 
-All ship visual parameters live under `visuals` in `data/shipbuilding.json`; the editor and battle scripts do not hardcode per-type visual constants.
+All ship visual parameters live under `visuals` in `data/shipbuilding.json`; color values are `palette:token` references, and the editor and battle scripts do not hardcode per-type visual constants.
 
 | Element | Visual | Data |
 | --- | --- | --- |
-| `keel_beam` | Heaviest primary structural box (0.34 section), teal-blue | `visuals.girder_profiles.keel_beam` |
-| `i_beam` | Medium flanged I-profile (0.26 section, distinct flange and web) | `visuals.girder_profiles.i_beam` |
-| `truss_strut` | Thin green lattice/tube (0.19 section, 4 bays) | `visuals.girder_profiles.truss_strut` |
-| `cross_brace` | Thinnest amber crossed diagonal brace (0.11 section) | `visuals.girder_profiles.cross_brace` |
-| Steel girder | Darker, satin metallic treatment | `visuals.material_treatments.steel` |
-| Aluminum girder | Bright, polished metallic treatment (distinct at a glance) | `visuals.material_treatments.aluminum` |
-| Panel slab | 0.09-unit slab at 56% of the edge span; outer faces use `outer_color` + emissive outer hull skin, inner faces use `inner_color`; outward faces are determined from the graph centroid | `visuals.panel` |
-| Reactor module | Yellow octahedron, strongly emissive | `visuals.modules.reactor` |
-| Engine module | Orange cone | `visuals.modules.engine` |
-| Shield module | Translucent cyan dome | `visuals.modules.shield` |
-| Weapon module | Pink-red turret; turret size scales with weapon damage | `visuals.modules.weapon` |
-| Armor module | Slate slab | `visuals.modules.armor` |
-| Utility module | Green mast | `visuals.modules.utility` |
-| Node joint | Emissive sphere (amber core, pale blue joints); selection uses `visuals.selection` | `visuals.node_joint`, `visuals.selection` |
-| Editor grid | Minor grid, brighter major grid every 4 cells, and a gold axis cue showing the active build plane | `visuals.grid` |
-| Team tint | Friendly cyan `#38c7ff`, hostile red `#ff6157`; applies to combat hulls and detached sections | `visuals.team` |
+| `keel_beam` | Heaviest primary structural box (0.34 section), warm gunmetal (`#827a6f`) | `visuals.girder_profiles.keel_beam` |
+| `i_beam` | Medium flanged I-profile (0.26 section, distinct flange and web), warm light steel (`#9a9082`) | `visuals.girder_profiles.i_beam` |
+| `truss_strut` | Thin muted-sage lattice/tube (0.19 section, 4 bays, `#728c7c`) | `visuals.girder_profiles.truss_strut` |
+| `cross_brace` | Thinnest brass crossed diagonal brace (0.11 section, `#b18a55`) | `visuals.girder_profiles.cross_brace` |
+| Steel girder | Warm gray `#8f8474`, satin metallic treatment | `visuals.material_treatments.steel` |
+| Aluminum girder | Silver-white `#f0ede6`, polished metallic treatment (distinct at a glance) | `visuals.material_treatments.aluminum` |
+| Panel slab | 0.09-unit slab at 56% of the edge span; outer faces use warm hull gray `#81786c` plus a light skin `#c3b9aa`, inner faces use dark umber `#463f37`; outward faces are determined from the graph centroid | `visuals.panel` |
+| Reactor module | Warm yellow-green `#c8c85c` octahedron, strongly emissive | `visuals.modules.reactor` |
+| Engine module | Orange `#d97a3a` cone | `visuals.modules.engine` |
+| Shield module | Deliberate cyan `#45bfd1` translucent dome (the only blue-dominant module category) | `visuals.modules.shield` |
+| Weapon module | Crimson `#c94a58` turret; turret size scales with weapon damage | `visuals.modules.weapon` |
+| Armor module | Neutral steel `#7e7970` slab | `visuals.modules.armor` |
+| Utility module | Muted green `#7d9a66` mast | `visuals.modules.utility` |
+| Node joint | Emissive warm-ivory sphere `#ded3c2` with amber core `#dba64b`; selection uses amber `#e3a64a` | `visuals.node_joint`, `visuals.selection` |
+| Editor grid | Warm umber minor grid `#4d463e`, major grid `#756958` every 4 cells, and an amber axis cue `#d99a3e` showing the active build plane | `visuals.grid` |
+| Team tint | Player teal `#2e9a8c`, enemy crimson `#c94a4f`; applies to combat hulls and detached sections; labels use `#45b8a7` / `#d96768` | `visuals.team` |
 
-Press `H` or the `SILHOUETTE [H]` toolbar button to toggle the **hull-silhouette view**. Skeleton view is the default for editing; silhouette mode adds a filled convex hull (`fill_color`, `fill_alpha`) and an outline (`outline_color`, `outline_width`, `outline_lift`) so the ship's overall mass is legible without staring through girders. Selecting a hull or pressing `Reset` fits the camera to the whole design in profile with depth readable (`ShipyardEditor._fit_camera_to_design()`).
+Press `H` or the `SILHOUETTE [H]` toolbar button to toggle the **hull-silhouette view**. Skeleton view is the default for editing; silhouette mode adds a filled convex hull (`fill_color`, `fill_alpha`) and an outline (`outline_color`, `outline_width`, `outline_lift`) so the ship's overall mass is legible without staring through girders. Selecting a hull or pressing `Reset` invokes `ShipyardEditor.fit_camera_to_design()`, which frames the combined ship + dry-dock bounds in the active preset; the default is the perspective 3/4 hero view.
 
 The same `ShipVisualBuilder.build()` path renders shipyard ships, live battle ships, and detached sections. In battle, distance-based detail reduction (`visuals.detail`: full <= 55, reduced >= 85 with hysteresis) re-runs the same graph builder at reduced detail; it is not a separate mesh path.
+
+### Palette and Theme
+
+`data/palette.json` is the single source of truth for UI, ship, combat-effect, and shipyard-environment colors (151 tokens at schema v1). `PaletteData` loads and caches the file, `UiKit` populates Godot Theme styleboxes and font colors from tokens, and JSON data files refer to colors as `"palette:token"`.
+
+- **UI chrome:** warm-neutral charcoal/umber backgrounds (`ui.bg` `#191612`, `ui.panel` `#221e19`), warm borders (`#51463a` / `#7a654f`), and warm ivory text (`#eee6d8` / `#fbf5e8`) instead of cool blue-gray.
+- **UI accent:** amber `#d99a3e` (hover `#a8752d`, bright `#f0bc66`) is the single accent for focus, selected tools, primary actions, selection, and highlights.
+- **Ship materials:** warm steel `#8f8474` and silver-white aluminum `#f0ede6`, with consistent warm panel hull colors rather than blue-gray steel.
+- **Module categories:** reactor yellow-green, engine orange, weapon crimson, shield cyan, armor neutral steel, utility muted green. Hue separation keeps the six categories readable at a glance.
+- **Teams:** player teal `#2e9a8c` and enemy crimson `#c94a4f`. Neither duplicates the amber UI accent, and the teal team tint is darker and greener than the shield cyan.
+- **Blue guardrail:** a token is blue-dominant when `blue > max(red, green) + 0.015`. Only `fx.shield` and `ship.module.shield` are whitelisted; every other token (149/151, or 98.7%) is non-blue-dominant. `tests/smoke_test.gd` also rejects raw `Color(...)`, `Color.CONSTANT`, and hex literals in UI, combat, and ship-building scripts.
+- **No global cast:** there is no shader, post-process, or fog pass. Shipyard sky, ambient, key, fill, and work-light colors come from palette-backed `data/dry_dock.json` tokens; the battle environment uses the same warm `scene.*` and `battle.*` tokens.
+
+### Shipyard 3D Presentation and Dry Dock
+
+`ShipyardEditor` hosts a dedicated `SubViewport`, `WorldEnvironment`, key/fill directional lights, and a `ShipyardCamera` world-attached to the scene rather than the camera.
+
+- **Default camera:** perspective, 40 degree FOV, 43 degree yaw, 20 degree pitch (`dry_dock.camera`). It reads the ship's bow, hull volume, and top/side plating as a 3/4 hero shot. The orbital backdrop is a warm procedural sky gradient, not pure black.
+- **Orbit controls:** right- or middle-mouse drag orbits, Shift + drag pans, wheel zooms, and `HERO`, `TOP`, `SIDE`, and `FRONT` switch between the perspective hero and orthographic presets. `F` or `FIT [F]` fits the ship and dock together so the cradle is never clipped; this also preserves capital-vs-corvette scale context.
+- **Dry dock structure:** `DryDockBuilder` emits a scale-aware keel cradle (longitudinal saddle plus V-arm stations), support gantry (rails, four pillars, overhead crossbeams, end X-braces, amber accents), three emissive overhead work-light rigs with `OmniLight3D`s, and a thin floor measurement grid with station markers. `D` or `DRY DOCK ON/OFF [D]` toggles the whole dock.
+- **Shared primitives and budget:** all boxes reuse one unit `BoxMesh` across grouped `MultiMeshInstance3D` nodes (`frame`, `frame_light`, `cradle`, `accent`, `light`); measurement lines use one `ImmediateMesh`. Shadows are disabled. At the stock Leviathan size the dock emits **57 primitives** (29 cradle, 17 gantry, 4 accents, 3 lights, 1 measurement), well below the data cap of **160**; the Kestrel emits 41. Generation is deterministic.
+- **Data schema (`data/dry_dock.json`):** `camera` (FOV, preset yaw/pitch, fit padding, orbit/zoom/pan sensitivities, distance/ortho bounds, fallback multipliers); `backdrop` (sky/ground/ambient palette refs, energy, sun angle); `lighting` (key/fill/work-light colors, energies, rotations, counts, ranges); `materials` (five groups with color, metallic, roughness, emission); `measurement` (color, alpha, grid divisions, marker/ratio values); `dimensions` (clearance, station, beam, cradle, gantry, and work-light ratios); `limits` (`min_primitives` 12, `max_primitives` 160). Scripts read every value through `DryDockBuilder.config_*` helpers; missing keys log schema errors.
 
 ### Blueprint v2 Schema
 
@@ -381,9 +415,9 @@ To construct a **double hull**, build and plate an outer girder ring with outwar
 Press `F3` or the `DEBUG` button to toggle the shipyard debug overlay:
 
 - **Stress heatmap:** girders are colored green (safe), yellow (marginal), or red (overstressed) from `stress` colors in `data/shipbuilding.json`.
-- **Thrust arrows:** cyan arrows originate at engine mount nodes and point along each engine's thrust vector.
+- **Thrust arrows:** amber arrows (`ship.debug.thrust`) originate at engine mount nodes and point along each engine's thrust vector.
 - **Node and edge IDs:** text labels identify every joint and girder.
-- **Panel normals:** gold rays show each panel's facing normal.
+- **Panel normals:** pale-gold rays (`ship.debug.normal`) show each panel's facing normal.
 - **Grid:** the active build grid and depth reference lines are highlighted.
 
 Hovering a girder shows a live readout with its ID, material, girder type, length, mass, axial load, bending moment, stress ratio, classification, and accumulated fatigue value.
@@ -585,10 +619,10 @@ Weapon entries in `data/components.json` add:
 
 Press `F3` in battle (or the top-bar `DEBUG [F3]` button) to toggle the tactical and structural debug overlay. The overlay redraws every frame from live simulation state and pauses with the world. The same toggle also shows the `COMBAT TELEMETRY [F3]` HUD panel (documented under `Structural Combat > Combat Telemetry and Focus-Fire Tuning`). The shipyard's separate F3 overlay is documented under `Skeleton Shipbuilder > Shipyard Debug Overlay and Hover Readout`, and the battle structural layer is documented under `Structural Combat > Structural Debug Overlay and Hover`.
 
-- **Firing arcs and mounts:** yaw gimbal arcs (`arc_preview_radius`, `arc_segments`), a vertical pitch gimbal span, the mount's current aim direction, and a target line to its tracked target. Mount colors follow the fire-control FSM: grey Idle, amber Acquiring, cyan Tracking, orange Firing, blue Cooldown.
+- **Firing arcs and mounts:** yaw gimbal arcs (`arc_preview_radius`, `arc_segments`), a vertical pitch gimbal span, the mount's current aim direction, and a target line to its tracked target. Mount colors follow the fire-control FSM: gray Idle, amber Acquiring, deliberate cyan Tracking, orange Firing, muted-green Cooldown.
 - **Directional defenses:** shield arc rings colored from red (empty) to cyan (full), plus gold armor ticks scaled by each facing's mitigation.
-- **Orders and waypoints:** diamond markers and path lines for queued orders, colored by order type (cyan Move, red Attack, amber Attack-Move, green Guard/Hold). Selected ships' order paths are drawn even when the full debug overlay is off.
-- **Formations and steering:** gold formation slot diamonds and anchor-to-destination lines, orange obstacle rings, and steering arrows: green desired velocity, white actual velocity, red separation, blue cohesion, yellow alignment, magenta obstacle avoidance.
+- **Orders and waypoints:** diamond markers and path lines for queued orders, colored by order type (gold Move, crimson Attack, pale-gold Attack-Move, green Guard/Hold). Selected ships' order paths are drawn even when the full debug overlay is off.
+- **Formations and steering:** gold formation slot diamonds and anchor-to-destination lines, orange obstacle rings, and steering arrows: green desired velocity, warm-white actual velocity, red separation, muted-green cohesion, gold alignment, mauve avoidance.
 - **Structural state:** integrity-colored girder lines and bars, intact/breached/destroyed panel outlines, connectivity-island markers, and detached-section linear/angular velocity arrows.
 
 The overlay uses `debug` values for tactical radii/vector scales and `structural.debug` values for structural colors, ratios, markers, hover distance, and detached velocity arrows from `data/combat.json`.
@@ -604,10 +638,13 @@ data/
   designs_stock.json          Read-only stock designs with nested v2 blueprints
   fleets_stock.json           Read-only stock fleets for sizes 2/3/4 plus Quick Battle selection
   arenas.json                 Default arena, mode descriptions, and N-ship spawn layouts for 2v2/3v3/4v4
+  palette.json                Single source of truth for UI, ship, combat, team, and environment color tokens
+  dry_dock.json               Shipyard camera, backdrop, lighting, material, measurement, dimension, and primitive-limit data
 scripts/core/
   ship_catalog.gd             Autoload: parses JSON and exposes catalog queries
   game_state.gd               Autoload: legacy v2 saved-design compatibility and pending trial design
   roster_store.gd             Autoload: design/fleet persistence, migration, validation, compare, session, battle config
+  palette.gd                  PaletteData: palette JSON loader, token resolution, and required-reference validation
 scripts/shipbuilding/
   ship_design.gd              Serializable blueprint v2 model
   skeleton_graph.gd           Grid snapping, node/edge/panel/module graph operations, stable IDs
@@ -618,7 +655,9 @@ scripts/shipbuilding/
   module_mount_system.gd      Node-mounted hardpoint orientation and thrust vectors
   blueprint_serializer.gd     Deterministic v2 serialization and v1-to-v2 migration
   ship_calculator.gd          Graph-driven derived stats, validation, mount metadata, facings
-  shipyard_editor.gd          3D grid editor, camera, tools, undo/redo, debug overlay, hover readout
+  shipyard_editor.gd          3D grid editor, sky/key-fill lighting, tools, undo/redo, debug overlay, hover readout, dock host
+  shipyard_camera.gd          Orbit/pan/zoom, hero and orthographic presets, combined ship+dock fit
+  dry_dock_builder.gd         Deterministic scale-aware dry-dock generator and MultiMesh/ImmediateMesh builder
   ship_visual_builder.gd      Shared graph-to-visual builder: girders, panel slabs, modules, joints, silhouette, LOD
 scripts/combat/
   ship_controller.gd          Component orchestrator: orders, ROE, motion, weapons, structural impacts, visuals
@@ -651,15 +690,17 @@ scripts/ui/
   arena_preview.gd            Data-driven spawn-layout preview
   modal_dialog.gd             Reusable options/confirm/text modal
   battle_screen.gd            Fixed-tick loop, fleet-roster spawn, orders, HUD, result overlay, effects
+  floating_panel.gd           Reusable draggable, resizable, collapsible, clamped, state-persisted panel
   selection_box.gd            Drag selection rectangle
-  ui_theme.gd                 Shared color palette and Theme builder
+  ui_theme.gd                 UiKit: Godot Theme builder backed by PaletteData tokens
 scenes/main.tscn              Root scene
 tests/
-  smoke_test.gd               Data, formula, validation, structural, visual, tuning, and roster checks (302)
-  runtime_smoke.gd / .tscn    Graph shipyard, persistence, roster, deploy, tactical, structural, and GUI-path scenarios (232)
+  smoke_test.gd               Data, formula, validation, structural, visual, palette, dry-dock, and roster checks (320)
+  runtime_smoke.gd / .tscn    Graph shipyard, camera/dock, floating panel, roster, deploy, tactical, and GUI-path scenarios (246)
   focus_fire_probe.gd / .tscn Scripted sustained heavy-weapon telemetry and single-vs-double-hull probe
   gui_verification.gd / .tscn Rendered GUI playthrough harness for shipyard and 2v2 verification captures
   fleet_gui_verification.gd / .tscn Interactive fleet-management click-through captures
+  polish_gui_verification.gd / .tscn Interactive polish capture harness: palette, dry dock, camera presets, command card
 CHANGELOG.md                  Milestone changelog
 ```
 
@@ -790,6 +831,8 @@ The prototype is a foundation, not the full game. The highest-leverage next step
 - Overstressed girders, net torque, and mass imbalance remain build-time warnings; overstress also reduces girder integrity in combat. Fatigue modifies effective integrity only and never causes failure by itself.
 - Stock skeletons are filled to their node budget; use `New Skeleton` or delete stock nodes before expanding a stock frame.
 - Ships use primitive procedural meshes and no audio.
+- The dry dock, gantry, and work-light rigs are deterministic procedural primitives rather than authored hero assets; a later Blender milestone can replace individual dock pieces without touching the shared ship render path.
+- `FloatingPanel` is currently applied only to the battle command card; the battle log and F3 telemetry panel remain fixed HUD elements.
 - Balance and pacing are initial values intended for iteration, not final tuning.
 - There is one arena (`Derelict Reach`) with data-driven spawn layouts for the supported mode sizes; there is no map selection.
 
@@ -801,9 +844,9 @@ The headless test suite runs two scripts:
 .\run.ps1 -Mode test
 ```
 
-- `tests/smoke_test.gd` — **302** data, formula, validation, structural, visual, tuning, and roster checks: all prior 263 checks, plus stock design/fleet data, mode-size and spawn-layout validation, v2-to-v3 migration and idempotence, stable IDs, copy-on-write independence, stock-duplicate metadata cleanup, fleet validation and summary aggregation, deletion/reference policy, dangling-reference load, compare deltas, and Quick Battle configuration.
-- `tests/runtime_smoke.gd` — **232** end-to-end checks: all prior 183 checks, plus full design library create/save/rename/duplicate/delete/reload flow, stock read-only preview and duplicate-to-edit, dirty Save/Discard/Cancel handling, fleet create/add/reorder/remove/save/reload/validation, referenced-design deletion and repair, 2v2/3v3/4v4 roster-faithful deployment and victory/defeat resolution with loss attribution, post-battle navigation, Quick Battle, and session memory.
+- `tests/smoke_test.gd` — **320** data, formula, validation, structural, visual, palette, dry-dock, tuning, and roster checks: all prior 302 checks, plus palette schema/hex validity, the blue-dominance guardrail with documented shield exceptions, palette-reference resolution, no raw hex in JSON, no raw color literals in UI/combat/ship-building scripts, accent/team/material separation, deterministic scale-aware dry-dock generation within its primitive cap, and combined ship+dock camera-fit math.
+- `tests/runtime_smoke.gd` — **246** end-to-end checks: all prior 232 checks, plus runtime theme token application, fitted hero camera and world-attached dry dock, orthographic presets/orbit/pan/zoom/fit, `D` dry-dock toggle, command-card drag/resize/min-size/clamp/collapse/visibility/reset behavior, multi-viewport and mid-session resize safety, command-card persistence through `RosterStore` and fresh session reload, and the post-battle path.
 
 ## Changelog
 
-See `CHANGELOG.md`. Latest entry: fleet management and roster milestone (design library, fleet composition, deploy flow, 2v2/3v3/4v4 mode sizes, stock data, v2-to-v3 migration, Quick Battle, session memory, and extended tests).
+See `CHANGELOG.md`. Latest entry: visual polish milestone (de-blued palette and guardrail, floating battle command card, 3/4 shipyard camera with procedural dry dock and warm orbital backdrop, and extended formula/runtime/GUI verification).

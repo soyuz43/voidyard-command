@@ -275,7 +275,7 @@ func apply_damage(amount: float, hit_position: Vector3 = Vector3.ZERO, impact_di
 		if battle != null and battle.has_method("spawn_impact"):
 			battle.spawn_impact(effect_position, _team_color().lightened(0.28), 0.8)
 	if hull_damage > 0.0 and battle != null and battle.has_method("spawn_impact"):
-		battle.spawn_impact(effect_position, Color("#ffb45c"), 1.0)
+		battle.spawn_impact(effect_position, PaletteData.color("fx.impact"), 1.0)
 	_update_status_bar()
 	if hull_hp <= 0.0:
 		_die()
@@ -713,7 +713,7 @@ func _update_weapons(delta: float, target: ShipController) -> void:
 			var accuracy := float(spec.get("accuracy", 0.0))
 			var did_hit := _roll_hit(accuracy)
 			var muzzle := _get_mount_muzzle_world(index)
-			var bolt_color := Color.from_string(str(spec.get("color", "")), _team_color())
+			var bolt_color := PaletteData.resolve(str(spec.get("color", "")), _team_color())
 			var damage_type := str(spec.get("damage_type", "energy"))
 			var damage_profile := _damage_profile_from_spec(spec)
 			if battle != null and battle.has_method("spawn_weapon_bolt"):
@@ -991,7 +991,7 @@ func _build_visuals() -> void:
 	torus.ring_segments = 6
 	var ring_material := StandardMaterial3D.new()
 	ring_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	ring_material.albedo_color = Color("#66e7ff")
+	ring_material.albedo_color = PaletteData.color("ship.selection")
 	ring_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	ring_material.no_depth_test = true
 	ring_material.render_priority = 1
@@ -1010,7 +1010,7 @@ func _build_visuals() -> void:
 	bubble_mesh.rings = 12
 	var bubble_material := StandardMaterial3D.new()
 	bubble_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	bubble_material.albedo_color = Color(team_color.r, team_color.g, team_color.b, 0.085)
+	bubble_material.albedo_color = PaletteData.with_alpha(team_color, 0.085)
 	bubble_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	bubble_material.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_shield_bubble = MeshInstance3D.new()
@@ -1114,13 +1114,13 @@ func _build_status_bar() -> void:
 	background_mesh.size = Vector2(STATUS_BAR_WIDTH + 0.18, 0.54)
 	var background := MeshInstance3D.new()
 	background.mesh = background_mesh
-	background.material_override = _make_billboard_material(Color(0.01, 0.04, 0.07, 0.82), 2)
+	background.material_override = _make_billboard_material(UiKit.token("ui.overlay"), 2)
 	background.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_status_anchor.add_child(background)
 
 	var shield_mesh := QuadMesh.new()
 	shield_mesh.size = Vector2(STATUS_BAR_WIDTH, STATUS_BAR_HEIGHT)
-	_shield_fill_material = _make_billboard_material(Color("#54d7ff"), 3)
+	_shield_fill_material = _make_billboard_material(PaletteData.color("fx.shield"), 3)
 	_shield_fill = MeshInstance3D.new()
 	_shield_fill.mesh = shield_mesh
 	_shield_fill.material_override = _shield_fill_material
@@ -1130,7 +1130,7 @@ func _build_status_bar() -> void:
 
 	var hull_mesh := QuadMesh.new()
 	hull_mesh.size = Vector2(STATUS_BAR_WIDTH, STATUS_BAR_HEIGHT)
-	_hull_fill_material = _make_billboard_material(Color("#69e28d"), 4)
+	_hull_fill_material = _make_billboard_material(PaletteData.color("fx.hull"), 4)
 	_hull_fill = MeshInstance3D.new()
 	_hull_fill.mesh = hull_mesh
 	_hull_fill.material_override = _hull_fill_material
@@ -1172,11 +1172,11 @@ func _update_status_bar() -> void:
 	_hull_fill.scale.x = maxf(hull_ratio, 0.001)
 	_hull_fill.position.x = -half_width + half_width * hull_ratio
 	if hull_ratio > 0.55:
-		_hull_fill_material.albedo_color = Color("#69e28d")
+		_hull_fill_material.albedo_color = PaletteData.color("fx.hull")
 	elif hull_ratio > 0.28:
-		_hull_fill_material.albedo_color = Color("#ffc45c")
+		_hull_fill_material.albedo_color = PaletteData.color("fx.hull.warn")
 	else:
-		_hull_fill_material.albedo_color = Color("#ff6f73")
+		_hull_fill_material.albedo_color = PaletteData.color("fx.hull.crit")
 
 func _add_box(parent: Node3D, box_size: Vector3, position_on_ship: Vector3, material: Material, rotation_y: float = 0.0) -> MeshInstance3D:
 	var mesh := BoxMesh.new()

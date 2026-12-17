@@ -40,7 +40,7 @@ static func panel_metrics(panel: Dictionary, edge: Dictionary, nodes: Dictionary
 		"armor": float(properties.get("armor", 0.0)),
 		"cost": float(properties.get("cost", 0.0)),
 		"area": float(properties.get("area", 0.0)),
-		"color": str(properties.get("color", "#ffffff"))
+		"color": str(properties.get("color", "palette:ship.material.steel"))
 	}
 
 static func aggregate_panels(source, config: Dictionary = {}, combat_config: Dictionary = {}) -> Dictionary:

@@ -37,14 +37,15 @@ func _ensure_viewport() -> void:
 	var world_environment := WorldEnvironment.new()
 	var environment := Environment.new()
 	environment.background_mode = Environment.BG_COLOR
-	environment.background_color = Color("#06111f")
+	environment.background_color = PaletteData.color("scene.background")
 	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	environment.ambient_light_color = Color("#8fb3d4")
+	environment.ambient_light_color = PaletteData.color("scene.ambient")
 	environment.ambient_light_energy = 0.8
 	world_environment.environment = environment
 	_world_root.add_child(world_environment)
 	var light := DirectionalLight3D.new()
 	light.rotation_degrees = Vector3(-45.0, -35.0, 0.0)
+	light.light_color = PaletteData.color("scene.sun")
 	light.light_energy = 1.5
 	light.shadow_enabled = false
 	_world_root.add_child(light)

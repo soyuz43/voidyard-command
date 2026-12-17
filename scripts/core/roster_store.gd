@@ -33,6 +33,7 @@ var _evaluation_cache: Dictionary = {}
 var _last_design_id: String = ""
 var _last_fleet_id: String = ""
 var _last_enemy_fleet_id: String = ""
+var _command_card_state: Dictionary = {}
 
 func _ready() -> void:
 	reload_all()
@@ -93,13 +94,17 @@ func _load_session() -> void:
 	_last_design_id = ""
 	_last_fleet_id = ""
 	_last_enemy_fleet_id = ""
+	_command_card_state = {}
 	if not FileAccess.file_exists(session_path):
 		return
 	var parsed = JSON.parse_string(FileAccess.get_file_as_string(session_path))
 	if parsed is Dictionary:
-		_last_design_id = str((parsed as Dictionary).get("last_design_id", ""))
-		_last_fleet_id = str((parsed as Dictionary).get("last_fleet_id", ""))
-		_last_enemy_fleet_id = str((parsed as Dictionary).get("last_enemy_fleet_id", ""))
+		var session: Dictionary = parsed
+		_last_design_id = str(session.get("last_design_id", ""))
+		_last_fleet_id = str(session.get("last_fleet_id", ""))
+		_last_enemy_fleet_id = str(session.get("last_enemy_fleet_id", ""))
+		if session.get("command_card", {}) is Dictionary:
+			_command_card_state = _normalize_command_card_state(session.get("command_card", {}))
 
 func _load_user_designs() -> void:
 	user_designs.clear()
@@ -1454,8 +1459,32 @@ func save_session() -> bool:
 	return _write_json(session_path, {
 		"last_design_id": _last_design_id,
 		"last_fleet_id": _last_fleet_id,
-		"last_enemy_fleet_id": _last_enemy_fleet_id
+		"last_enemy_fleet_id": _last_enemy_fleet_id,
+		"command_card": _command_card_state.duplicate(true)
 	})
+
+func get_command_card_state() -> Dictionary:
+	return _command_card_state.duplicate(true)
+
+func set_command_card_state(state: Dictionary, persist: bool = true) -> void:
+	_command_card_state = _normalize_command_card_state(state)
+	if persist:
+		save_session()
+
+func _normalize_command_card_state(raw_state: Dictionary) -> Dictionary:
+	if raw_state.is_empty():
+		return {}
+	var result: Dictionary = {}
+	var raw_position = raw_state.get("position", null)
+	if raw_position is Array and (raw_position as Array).size() == 2:
+		result["position"] = [float(raw_position[0]), float(raw_position[1])]
+	var raw_size = raw_state.get("size", null)
+	if raw_size is Array and (raw_size as Array).size() == 2:
+		result["size"] = [maxf(float(raw_size[0]), 1.0), maxf(float(raw_size[1]), 1.0)]
+	result["collapsed"] = bool(raw_state.get("collapsed", false))
+	result["visible"] = bool(raw_state.get("visible", true))
+	result["anchored"] = bool(raw_state.get("anchored", false))
+	return result
 
 func remember_design(design_id: String) -> void:
 	if design_id.is_empty() or not has_design(design_id):

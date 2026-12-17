@@ -2,6 +2,8 @@ class_name ShipyardEditor
 extends Control
 
 const ShipVisualBuilderScript = preload("res://scripts/shipbuilding/ship_visual_builder.gd")
+const DryDockBuilderScript = preload("res://scripts/shipbuilding/dry_dock_builder.gd")
+const ShipyardCameraScript = preload("res://scripts/shipbuilding/shipyard_camera.gd")
 
 signal graph_changed
 signal selection_changed(selection_type: String, selection_id: String)
@@ -39,6 +41,7 @@ var selection_type: String = ""
 var selection_id: String = ""
 var debug_enabled: bool = false
 var silhouette_enabled: bool = false
+var dry_dock_enabled: bool = true
 var read_only: bool = false
 var hover_text: String = ""
 var hover_type: String = ""
@@ -51,15 +54,21 @@ var _edge_start_node: String = ""
 var _viewport_container: SubViewportContainer
 var _viewport: SubViewport
 var _world_root: Node3D
-var _camera: Camera3D
+var _camera: ShipyardCamera
 var _visual_root: Node3D
 var _debug_root: Node3D
-var _camera_target: Vector3 = Vector3.ZERO
-var _camera_yaw: float = 0.0
-var _camera_pitch: float = 0.18
-var _camera_distance: float = 12.0
+var _dry_dock_host: Node3D
+var _dry_dock_result: Dictionary = {}
+var _dry_dock_bounds_key: String = ""
+var _ship_bounds_min: Vector3 = Vector3(-1.0, -1.0, -0.5)
+var _ship_bounds_max: Vector3 = Vector3(1.0, 1.0, 0.5)
+var _dry_dock_bounds_min: Vector3 = Vector3.ZERO
+var _dry_dock_bounds_max: Vector3 = Vector3.ZERO
+var _has_ship_bounds: bool = false
+var _has_dry_dock_bounds: bool = false
 var _dragging_orbit: bool = false
 var _dragging_pan: bool = false
+var _left_pan_active: bool = false
 var _last_mouse: Vector2 = Vector2.ZERO
 var _status_banner: Label
 var _last_debug_counts: Dictionary = {}
@@ -71,6 +80,11 @@ func _ready() -> void:
 	_build_viewport()
 
 func _build_viewport() -> void:
+	var dry_dock_config: Dictionary = DryDockBuilderScript.load_config()
+	var backdrop: Dictionary = DryDockBuilderScript.config_dictionary(dry_dock_config, "backdrop", "dry_dock")
+	var lighting: Dictionary = DryDockBuilderScript.config_dictionary(dry_dock_config, "lighting", "dry_dock")
+	var backdrop_path := "dry_dock.backdrop"
+	var lighting_path := "dry_dock.lighting"
 	_viewport_container = SubViewportContainer.new()
 	_viewport_container.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_viewport_container.stretch = true
@@ -87,33 +101,76 @@ func _build_viewport() -> void:
 	_viewport.add_child(_world_root)
 	var environment := WorldEnvironment.new()
 	var env := Environment.new()
-	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color("#06111f")
+	var sky_material := ProceduralSkyMaterial.new()
+	sky_material.sky_top_color = PaletteData.resolve_required(
+		DryDockBuilderScript.config_string(backdrop, "sky_top", backdrop_path), "dry_dock.backdrop.sky_top"
+	)
+	sky_material.sky_horizon_color = PaletteData.resolve_required(
+		DryDockBuilderScript.config_string(backdrop, "sky_horizon", backdrop_path), "dry_dock.backdrop.sky_horizon"
+	)
+	sky_material.ground_bottom_color = PaletteData.resolve_required(
+		DryDockBuilderScript.config_string(backdrop, "ground_bottom", backdrop_path), "dry_dock.backdrop.ground_bottom"
+	)
+	sky_material.ground_horizon_color = PaletteData.resolve_required(
+		DryDockBuilderScript.config_string(backdrop, "ground_horizon", backdrop_path), "dry_dock.backdrop.ground_horizon"
+	)
+	sky_material.sun_angle_max = DryDockBuilderScript.config_float(backdrop, "sun_angle_max", backdrop_path)
+	var sky := Sky.new()
+	sky.sky_material = sky_material
+	env.background_mode = Environment.BG_SKY
+	env.sky = sky
+	env.background_energy_multiplier = DryDockBuilderScript.config_float(backdrop, "sky_energy", backdrop_path)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color("#7fa6c8")
-	env.ambient_light_energy = 0.65
+	env.ambient_light_color = PaletteData.resolve_required(
+		DryDockBuilderScript.config_string(backdrop, "ambient_color", backdrop_path), "dry_dock.backdrop.ambient_color"
+	)
+	env.ambient_light_energy = DryDockBuilderScript.config_float(backdrop, "ambient_energy", backdrop_path)
+	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	environment.environment = env
 	_world_root.add_child(environment)
-	var light := DirectionalLight3D.new()
-	light.rotation_degrees = Vector3(-42.0, -32.0, 0.0)
-	light.light_energy = 1.25
-	_world_root.add_child(light)
-	_camera = Camera3D.new()
-	_camera.fov = 45.0
-	_camera.near = 0.05
-	_camera.far = 500.0
+	var key_light := _make_directional_light(
+		DryDockBuilderScript.config_string(lighting, "key_color", lighting_path),
+		DryDockBuilderScript.config_float(lighting, "key_energy", lighting_path),
+		DryDockBuilderScript.config_array(lighting, "key_rotation_deg", lighting_path)
+	)
+	key_light.name = "ShipyardKeyLight"
+	_world_root.add_child(key_light)
+	var fill_light := _make_directional_light(
+		DryDockBuilderScript.config_string(lighting, "fill_color", lighting_path),
+		DryDockBuilderScript.config_float(lighting, "fill_energy", lighting_path),
+		DryDockBuilderScript.config_array(lighting, "fill_rotation_deg", lighting_path)
+	)
+	fill_light.name = "ShipyardFillLight"
+	_world_root.add_child(fill_light)
+	_camera = ShipyardCameraScript.new()
+	_camera.name = "ShipyardCamera"
 	_world_root.add_child(_camera)
+	_camera.configure(DryDockBuilderScript.config_dictionary(dry_dock_config, "camera", "dry_dock"))
+	_camera.current = true
 	_visual_root = Node3D.new()
 	_world_root.add_child(_visual_root)
 	_debug_root = Node3D.new()
 	_world_root.add_child(_debug_root)
+	_dry_dock_host = Node3D.new()
+	_dry_dock_host.name = "DryDockHost"
+	_world_root.add_child(_dry_dock_host)
 	_status_banner = Label.new()
 	_status_banner.position = Vector2(12.0, 10.0)
 	_status_banner.add_theme_font_size_override("font_size", 12)
-	_status_banner.add_theme_color_override("font_color", Color("#9fc4dc"))
+	_status_banner.add_theme_color_override("font_color", UiKit.COL_MUTED)
 	_status_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_status_banner)
-	_update_camera_transform()
+
+func _make_directional_light(color_token: String, energy: float, rotation_values) -> DirectionalLight3D:
+	var light := DirectionalLight3D.new()
+	var euler := Vector3.ZERO
+	if rotation_values is Array and (rotation_values as Array).size() >= 3:
+		euler = Vector3(float(rotation_values[0]), float(rotation_values[1]), float(rotation_values[2]))
+	light.rotation_degrees = euler
+	light.light_color = PaletteData.resolve_required(color_token, "dry_dock.lighting")
+	light.light_energy = energy
+	light.shadow_enabled = false
+	return light
 
 func set_design(p_design: ShipDesign) -> void:
 	design = p_design
@@ -128,8 +185,8 @@ func set_design(p_design: ShipDesign) -> void:
 	_edge_start_node = ""
 	selection_type = ""
 	selection_id = ""
-	_fit_camera_to_design()
 	_rebuild_visuals()
+	_fit_camera_to_design()
 
 func set_read_only(value: bool) -> void:
 	read_only = value
@@ -349,23 +406,42 @@ func snap_screen_position(screen_position: Vector2) -> Vector3:
 	return SkeletonGraph.snap_position(point, grid_unit, int(config.get("serialization_precision", 4)))
 
 func orbit_camera(delta_x: float, delta_y: float) -> void:
-	_camera_yaw -= delta_x * 0.008
-	_camera_pitch = clampf(_camera_pitch - delta_y * 0.008, -1.35, 1.35)
-	_update_camera_transform()
+	if _camera != null:
+		_camera.orbit(delta_x, delta_y)
 
 func pan_camera(delta_x: float, delta_y: float) -> void:
-	var right := _camera.global_transform.basis.x
-	var up := _camera.global_transform.basis.y
-	var scale_factor := _camera_distance * 0.0014
-	_camera_target += (-right * delta_x + up * delta_y) * scale_factor
-	_update_camera_transform()
+	if _camera != null:
+		_camera.pan(delta_x, delta_y)
 
 func zoom_camera(wheel_amount: float) -> void:
-	_camera_distance = clampf(_camera_distance * (0.9 if wheel_amount > 0.0 else 1.1), 2.0, 80.0)
-	_update_camera_transform()
+	if _camera != null:
+		_camera.zoom(wheel_amount)
 
 func fit_camera_to_design() -> void:
 	_fit_camera_to_design()
+
+func set_camera_preset(preset_name: String) -> void:
+	if _camera == null:
+		return
+	_camera.set_preset(preset_name)
+	_fit_camera_to_design()
+
+func get_camera_preset() -> String:
+	return _camera.preset if _camera != null else ""
+
+func set_dry_dock_enabled(value: bool) -> void:
+	dry_dock_enabled = value
+	if _dry_dock_host != null:
+		_dry_dock_host.visible = dry_dock_enabled
+
+func toggle_dry_dock() -> void:
+	set_dry_dock_enabled(not dry_dock_enabled)
+
+func is_dry_dock_enabled() -> bool:
+	return dry_dock_enabled
+
+func get_dry_dock_result() -> Dictionary:
+	return _dry_dock_result
 
 func get_hover_text_for_edge(edge_id: String) -> String:
 	if edge_id.is_empty():
@@ -437,42 +513,56 @@ func _after_mutation(emit_signal: bool = true) -> void:
 func _update_camera_transform() -> void:
 	if _camera == null:
 		return
-	var horizontal := cos(_camera_pitch) * _camera_distance
-	var offset := Vector3(sin(_camera_yaw) * horizontal, sin(_camera_pitch) * _camera_distance, cos(_camera_yaw) * horizontal)
-	_camera.position = _camera_target + offset
-	_camera.look_at(_camera_target, Vector3.UP)
+	_camera.update_camera_transform()
 
 func _fit_camera_to_design() -> void:
-	if _graph == null or _graph.nodes.is_empty():
-		_camera_target = Vector3.ZERO
-		_camera_distance = 12.0
-		_update_camera_transform()
+	if _camera == null:
 		return
-	var minimum := Vector3(INF, INF, INF)
-	var maximum := Vector3(-INF, -INF, -INF)
-	for node in _graph.nodes:
-		var point := SkeletonGraph.array_to_vector(node.get("pos", []))
-		minimum = minimum.min(point)
-		maximum = maximum.max(point)
-	_camera_target = (minimum + maximum) * 0.5
-	_camera_distance = clampf((maximum - minimum).length() * 1.8 + 4.0, 5.0, 70.0)
-	# Default framing is a profile view with a small yaw so the depth axis reads
-	# instead of collapsing the ship into a flat silhouette.
-	_camera_yaw = 0.42
-	_camera_pitch = 0.24
-	_update_camera_transform()
+	if not _has_ship_bounds and _graph != null and not _graph.nodes.is_empty():
+		var minimum := Vector3(INF, INF, INF)
+		var maximum := Vector3(-INF, -INF, -INF)
+		for node in _graph.nodes:
+			var point := SkeletonGraph.array_to_vector(node.get("pos", []))
+			minimum = minimum.min(point)
+			maximum = maximum.max(point)
+		_ship_bounds_min = minimum - Vector3.ONE * 0.35
+		_ship_bounds_max = maximum + Vector3.ONE * 0.35
+		_has_ship_bounds = true
+	_camera.set_bounds(
+		_ship_bounds_min,
+		_ship_bounds_max,
+		_dry_dock_bounds_min,
+		_dry_dock_bounds_max,
+		_has_dry_dock_bounds
+	)
+	_camera.fit_to_bounds(dry_dock_enabled and _has_dry_dock_bounds)
 
 func _on_viewport_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mouse_button: InputEventMouseButton = event
-		if mouse_button.button_index == MOUSE_BUTTON_RIGHT:
-			_dragging_orbit = mouse_button.pressed
+		var pan_modifier := mouse_button.shift_pressed or mouse_button.alt_pressed
+		if mouse_button.button_index == MOUSE_BUTTON_RIGHT or mouse_button.button_index == MOUSE_BUTTON_MIDDLE:
+			if not mouse_button.pressed:
+				_dragging_orbit = false
+				_dragging_pan = false
+			elif pan_modifier:
+				_dragging_pan = true
+				_dragging_orbit = false
+			else:
+				_dragging_orbit = true
+				_dragging_pan = false
 			_last_mouse = mouse_button.position
 			_viewport_container.accept_event()
 			return
-		if mouse_button.button_index == MOUSE_BUTTON_MIDDLE or (mouse_button.button_index == MOUSE_BUTTON_LEFT and mouse_button.alt_pressed):
+		if mouse_button.button_index == MOUSE_BUTTON_LEFT and pan_modifier:
+			_left_pan_active = mouse_button.pressed
 			_dragging_pan = mouse_button.pressed
 			_last_mouse = mouse_button.position
+			_viewport_container.accept_event()
+			return
+		if mouse_button.button_index == MOUSE_BUTTON_LEFT and not mouse_button.pressed and _left_pan_active:
+			_left_pan_active = false
+			_dragging_pan = false
 			_viewport_container.accept_event()
 			return
 		if mouse_button.pressed and mouse_button.button_index == MOUSE_BUTTON_WHEEL_UP:
@@ -483,7 +573,7 @@ func _on_viewport_input(event: InputEvent) -> void:
 			zoom_camera(-1.0)
 			_viewport_container.accept_event()
 			return
-		if mouse_button.pressed and mouse_button.button_index == MOUSE_BUTTON_LEFT and not mouse_button.alt_pressed:
+		if mouse_button.pressed and mouse_button.button_index == MOUSE_BUTTON_LEFT:
 			_handle_left_click(mouse_button.position)
 			_viewport_container.accept_event()
 	elif event is InputEventMouseMotion:
@@ -676,14 +766,81 @@ func _rebuild_visuals() -> void:
 	_build_ship_visuals(edge_results)
 	if debug_enabled:
 		_build_debug_overlay(edge_results)
+	_update_ship_bounds_from_visuals()
+	_rebuild_dry_dock_if_needed()
+	_update_camera_bounds()
+
+func _update_ship_bounds_from_visuals() -> void:
+	var bounds_min := Vector3(INF, INF, INF)
+	var bounds_max := Vector3(-INF, -INF, -INF)
+	var found := false
+	var visual_root = _last_visual_result.get("root", null)
+	if visual_root is Node3D:
+		for raw_child in (visual_root as Node3D).find_children("*", "MeshInstance3D", true, false):
+			var mesh_instance := raw_child as MeshInstance3D
+			if mesh_instance == null or mesh_instance.mesh == null:
+				continue
+			var local_aabb := mesh_instance.get_aabb()
+			var mesh_transform := mesh_instance.global_transform
+			for x in [local_aabb.position.x, local_aabb.end.x]:
+				for y in [local_aabb.position.y, local_aabb.end.y]:
+					for z in [local_aabb.position.z, local_aabb.end.z]:
+						var point: Vector3 = mesh_transform * Vector3(x, y, z)
+						bounds_min = bounds_min.min(point)
+						bounds_max = bounds_max.max(point)
+						found = true
+	if not found and _graph != null and not _graph.nodes.is_empty():
+		var joint_radius: float = maxf(float(config.get("visuals", {}).get("node_joint", {}).get("radius", 0.15)), 0.1)
+		for node in _graph.nodes:
+			var point := SkeletonGraph.array_to_vector(node.get("pos", []))
+			bounds_min = bounds_min.min(point - Vector3.ONE * joint_radius)
+			bounds_max = bounds_max.max(point + Vector3.ONE * joint_radius)
+			found = true
+	if not found:
+		bounds_min = Vector3(-1.0, -1.0, -0.5)
+		bounds_max = Vector3(1.0, 1.0, 0.5)
+	_ship_bounds_min = bounds_min
+	_ship_bounds_max = bounds_max
+	_has_ship_bounds = true
+
+func _rebuild_dry_dock_if_needed() -> void:
+	if _dry_dock_host == null or not _has_ship_bounds:
+		return
+	var bounds_key := "%.4f|%.4f|%.4f|%.4f|%.4f|%.4f" % [
+		_ship_bounds_min.x, _ship_bounds_min.y, _ship_bounds_min.z,
+		_ship_bounds_max.x, _ship_bounds_max.y, _ship_bounds_max.z
+	]
+	if bounds_key == _dry_dock_bounds_key and _dry_dock_host.get_child_count() > 0:
+		_dry_dock_host.visible = dry_dock_enabled
+		return
+	_dry_dock_bounds_key = bounds_key
+	_clear_children(_dry_dock_host)
+	var ship_bounds := AABB(_ship_bounds_min, _ship_bounds_max - _ship_bounds_min)
+	_dry_dock_result = DryDockBuilderScript.build(_dry_dock_host, ship_bounds)
+	var dock_bounds: AABB = _dry_dock_result.get("dock_bounds", ship_bounds)
+	_dry_dock_bounds_min = dock_bounds.position
+	_dry_dock_bounds_max = dock_bounds.position + dock_bounds.size
+	_has_dry_dock_bounds = true
+	_dry_dock_host.visible = dry_dock_enabled
+
+func _update_camera_bounds() -> void:
+	if _camera == null or not _has_ship_bounds:
+		return
+	_camera.set_bounds(
+		_ship_bounds_min,
+		_ship_bounds_max,
+		_dry_dock_bounds_min,
+		_dry_dock_bounds_max,
+		_has_dry_dock_bounds
+	)
 
 func _build_grid() -> void:
 	var grid_config: Dictionary = config.get("visuals", {}).get("grid", {})
 	var extent := float(grid_config.get("extent", 10.0))
 	var major_every := maxi(int(grid_config.get("major_every", 4)), 1)
-	var minor_color := Color.from_string(str(grid_config.get("minor_color", "#2a5d86")), Color("#2a5d86"))
+	var minor_color := PaletteData.resolve(str(grid_config.get("minor_color", "palette:ship.grid.minor")), PaletteData.color("ship.grid.minor"))
 	minor_color.a = float(grid_config.get("minor_alpha", 0.22))
-	var major_color := Color.from_string(str(grid_config.get("major_color", "#5fb4e6")), Color("#5fb4e6"))
+	var major_color := PaletteData.resolve(str(grid_config.get("major_color", "palette:ship.grid.major")), PaletteData.color("ship.grid.major"))
 	major_color.a = float(grid_config.get("major_alpha", 0.52))
 	_visual_root.add_child(_build_grid_mesh(minor_color, extent, grid_unit, false))
 	_visual_root.add_child(_build_grid_mesh(major_color, extent, grid_unit * float(major_every), false))
@@ -691,7 +848,7 @@ func _build_grid() -> void:
 	_last_debug_counts["grid_lines"] = int(ceil(2.0 * extent / maxf(grid_unit, 0.001))) * 2 + 2
 
 func _build_axis_cue(grid_config: Dictionary, extent: float) -> void:
-	var axis_color := Color.from_string(str(grid_config.get("axis_color", "#ffd166")), Color("#ffd166"))
+	var axis_color := PaletteData.resolve(str(grid_config.get("axis_color", "palette:ship.grid.axis")), PaletteData.color("ship.grid.axis"))
 	axis_color.a = float(grid_config.get("axis_alpha", 0.85))
 	var width := maxf(float(grid_config.get("axis_width", 0.035)), 0.005)
 	var material := _make_unshaded_material(axis_color)
@@ -772,7 +929,7 @@ func _apply_hover_highlight(result: Dictionary) -> void:
 			return
 	var holder = bucket.get(hover_id, null)
 	if holder is Node3D:
-		ShipVisualBuilderScript.tint_holder(holder, Color("#ffffff"), 0.9)
+		ShipVisualBuilderScript.tint_holder(holder, PaletteData.color("ship.hover"), 0.9)
 
 func get_visual_result() -> Dictionary:
 	return _last_visual_result
@@ -786,11 +943,13 @@ func set_silhouette_enabled(value: bool) -> void:
 		_rebuild_visuals()
 
 func _build_debug_overlay(edge_results: Dictionary) -> void:
-	var debug_grid := _build_grid_mesh(Color(0.38, 0.86, 1.0, 0.48), 10.0, grid_unit, true)
+	var grid_config: Dictionary = config.get("visuals", {}).get("grid", {})
+	var debug_extent: float = maxf(float(grid_config.get("extent", 10.0)), 1.0)
+	var debug_grid := _build_grid_mesh(PaletteData.color("ship.debug.grid"), debug_extent, grid_unit, true)
 	_debug_root.add_child(debug_grid)
-	_last_debug_counts["grid_lines"] = int(ceil(20.0 / grid_unit)) * 2 + 2
+	_last_debug_counts["grid_lines"] = int(ceil(debug_extent * 2.0 / grid_unit)) * 2 + 2
 	var normal_mesh := ImmediateMesh.new()
-	var normal_material := _make_unshaded_material(Color("#ffd66b"))
+	var normal_material := _make_unshaded_material(PaletteData.color("ship.debug.normal"))
 	normal_mesh.surface_begin(Mesh.PRIMITIVE_LINES, normal_material)
 	var panel_metrics: Dictionary = {}
 	for raw_metric in stats.get("load_result", {}).get("panel_result", {}).get("panels", []):
@@ -813,7 +972,7 @@ func _build_debug_overlay(edge_results: Dictionary) -> void:
 	_debug_root.add_child(normal_instance)
 
 	var arrow_mesh := ImmediateMesh.new()
-	var arrow_material := _make_unshaded_material(Color("#64f0ff"))
+	var arrow_material := _make_unshaded_material(PaletteData.color("ship.debug.thrust"))
 	arrow_mesh.surface_begin(Mesh.PRIMITIVE_LINES, arrow_material)
 	for source_entry in stats.get("load_result", {}).get("thrust_sources", []):
 		var origin: Vector3 = source_entry.get("origin", Vector3.ZERO)
@@ -843,7 +1002,7 @@ func _build_debug_overlay(edge_results: Dictionary) -> void:
 	for node in _graph.nodes:
 		var node_id := str(node.get("id", ""))
 		var position := SkeletonGraph.array_to_vector(node.get("pos", [])) + Vector3(0.0, 0.16, 0.0)
-		_debug_root.add_child(_make_id_label(node_id, position, Color("#b8f4ff")))
+		_debug_root.add_child(_make_id_label(node_id, position, PaletteData.color("ship.debug.node_id")))
 		_last_debug_counts["node_ids"] = int(_last_debug_counts.get("node_ids", 0)) + 1
 	for edge in _graph.edges:
 		var edge_id := str(edge.get("id", ""))
@@ -853,7 +1012,7 @@ func _build_debug_overlay(edge_results: Dictionary) -> void:
 			continue
 		var midpoint := (SkeletonGraph.array_to_vector(first.get("pos", [])) + SkeletonGraph.array_to_vector(second.get("pos", []))) * 0.5
 		var result: Dictionary = edge_results.get(edge_id, {})
-		_debug_root.add_child(_make_id_label(edge_id, midpoint + Vector3(0.0, -0.14, 0.0), Color("#f7dc8a")))
+		_debug_root.add_child(_make_id_label(edge_id, midpoint + Vector3(0.0, -0.14, 0.0), PaletteData.color("ship.debug.edge_id")))
 		_last_debug_counts["edge_ids"] = int(_last_debug_counts.get("edge_ids", 0)) + 1
 
 func _build_grid_mesh(color: Color, extent: float, step: float, full_depth: bool) -> MeshInstance3D:

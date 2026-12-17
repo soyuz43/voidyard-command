@@ -38,7 +38,7 @@
       "section_modulus": 0.08,
       "stiffness": 1.0,
       "cost_per_length": 18.0,
-      "color": "#9fc4dc",
+      "color": "palette:ship.girder.keel",
       "visual_thickness": 0.18
     },
     "i_beam": {
@@ -49,7 +49,7 @@
       "section_modulus": 0.04,
       "stiffness": 0.78,
       "cost_per_length": 11.0,
-      "color": "#78a9c8",
+      "color": "palette:ship.girder.i_beam",
       "visual_thickness": 0.14
     },
     "truss_strut": {
@@ -60,7 +60,7 @@
       "section_modulus": 0.015,
       "stiffness": 0.48,
       "cost_per_length": 7.0,
-      "color": "#5f9b8d",
+      "color": "palette:ship.girder.truss",
       "visual_thickness": 0.12
     },
     "cross_brace": {
@@ -71,7 +71,7 @@
       "section_modulus": 0.008,
       "stiffness": 0.35,
       "cost_per_length": 5.0,
-      "color": "#8d7f66",
+      "color": "palette:ship.girder.cross_brace",
       "visual_thickness": 0.10
     }
   },
@@ -86,7 +86,7 @@
       "endurance_threshold": 0.4,
       "panel_density": 60.0,
       "panel_armor_density": 120.0,
-      "color": "#a8bfd1",
+      "color": "palette:ship.material.steel",
       "available": true,
       "reserved": false
     },
@@ -100,7 +100,7 @@
       "endurance_threshold": 0.0,
       "panel_density": 39.0,
       "panel_armor_density": 60.0,
-      "color": "#d4e0e9",
+      "color": "palette:ship.material.aluminum",
       "available": true,
       "reserved": false
     },
@@ -114,7 +114,7 @@
       "endurance_threshold": 0.46,
       "panel_density": 48.0,
       "panel_armor_density": 145.0,
-      "color": "#7d92a8",
+      "color": "palette:ship.material.titanium",
       "available": false,
       "reserved": true
     },
@@ -128,31 +128,31 @@
       "endurance_threshold": 0.52,
       "panel_density": 32.0,
       "panel_armor_density": 170.0,
-      "color": "#6b7b8f",
+      "color": "palette:ship.material.composite",
       "available": false,
       "reserved": true
     }
   },
   "visuals": {
     "girder_profiles": {
-      "keel_beam": { "shape": "box", "width": 0.34, "depth": 0.34, "color": "#2f6f9e", "emission": 0.30, "weight": 4 },
-      "i_beam": { "shape": "i_profile", "width": 0.26, "depth": 0.26, "flange": 0.075, "web": 0.065, "color": "#4f93c4", "emission": 0.14, "weight": 3 },
-      "truss_strut": { "shape": "lattice", "width": 0.19, "depth": 0.19, "member": 0.042, "bays": 4, "color": "#3fae8f", "emission": 0.10, "weight": 2 },
-      "cross_brace": { "shape": "crossed", "width": 0.11, "depth": 0.11, "member": 0.038, "color": "#c9923f", "emission": 0.06, "weight": 1 }
+      "keel_beam": { "shape": "box", "width": 0.34, "depth": 0.34, "color": "palette:ship.girder.keel", "emission": 0.30, "weight": 4 },
+      "i_beam": { "shape": "i_profile", "width": 0.26, "depth": 0.26, "flange": 0.075, "web": 0.065, "color": "palette:ship.girder.i_beam", "emission": 0.14, "weight": 3 },
+      "truss_strut": { "shape": "lattice", "width": 0.19, "depth": 0.19, "member": 0.042, "bays": 4, "color": "palette:ship.girder.truss", "emission": 0.10, "weight": 2 },
+      "cross_brace": { "shape": "crossed", "width": 0.11, "depth": 0.11, "member": 0.038, "color": "palette:ship.girder.cross_brace", "emission": 0.06, "weight": 1 }
     },
     "material_treatments": {
-      "steel": { "tint": "#6f8194", "tint_strength": 0.22, "brightness": 0.80, "saturation": 1.05, "metallic": 0.72, "roughness": 0.46 },
-      "aluminum": { "tint": "#f2f6fa", "tint_strength": 0.28, "brightness": 1.50, "saturation": 0.55, "metallic": 0.95, "roughness": 0.16 },
-      "titanium": { "tint": "#5d6f86", "tint_strength": 0.35, "brightness": 0.95, "saturation": 0.90, "metallic": 0.84, "roughness": 0.30 },
-      "composite": { "tint": "#333c4a", "tint_strength": 0.55, "brightness": 0.62, "saturation": 0.80, "metallic": 0.10, "roughness": 0.72 }
+      "steel": { "tint": "palette:ship.material.steel", "tint_strength": 0.22, "brightness": 0.80, "saturation": 1.05, "metallic": 0.72, "roughness": 0.46 },
+      "aluminum": { "tint": "palette:ship.material.aluminum", "tint_strength": 0.28, "brightness": 1.50, "saturation": 0.55, "metallic": 0.95, "roughness": 0.16 },
+      "titanium": { "tint": "palette:ship.material.titanium", "tint_strength": 0.35, "brightness": 0.95, "saturation": 0.90, "metallic": 0.84, "roughness": 0.30 },
+      "composite": { "tint": "palette:ship.material.composite", "tint_strength": 0.55, "brightness": 0.62, "saturation": 0.80, "metallic": 0.10, "roughness": 0.72 }
     },
     "panel": {
       "visual_thickness": 0.09,
       "min_visual_thickness": 0.045,
       "visual_span_scale": 0.56,
-      "outer_color": "#7d9db8",
-      "inner_color": "#33475c",
-      "outer_skin_color": "#b9d6ea",
+      "outer_color": "palette:ship.panel.outer",
+      "inner_color": "palette:ship.panel.inner",
+      "outer_skin_color": "palette:ship.panel.skin",
       "outer_skin_thickness": 0.014,
       "alpha": 1.0,
       "metallic": 0.58,
@@ -160,49 +160,49 @@
     },
     "node_joint": {
       "radius": 0.135,
-      "color": "#cfe3f2",
-      "core_color": "#f3c94f",
-      "selected_color": "#7df9ff",
-      "pending_color": "#ffb35c",
+      "color": "palette:ship.joint",
+      "core_color": "palette:ship.joint.core",
+      "selected_color": "palette:ship.joint.selected",
+      "pending_color": "palette:ship.joint.pending",
       "radial_segments": 12,
       "rings": 6,
       "emission": 0.45
     },
     "modules": {
-      "reactor": { "shape": "octa", "size": [0.36, 0.36, 0.36], "color": "#ffd166", "emission": 1.5 },
-      "engine": { "shape": "cone", "size": [0.32, 0.48, 0.32], "color": "#ff8c42", "emission": 1.1 },
-      "shield": { "shape": "dome", "size": [0.32, 0.22, 0.32], "color": "#5ad8ff", "emission": 0.9, "transparent": true },
-      "weapon": { "shape": "turret", "size": [0.26, 0.17, 0.44], "color": "#ff5b7f", "emission": 0.7, "damage_scale": { "base": 0.72, "per_damage": 0.0052, "min": 0.72, "max": 1.55 } },
-      "armor": { "shape": "slab", "size": [0.40, 0.11, 0.40], "color": "#8fa9bd", "emission": 0.0 },
-      "utility": { "shape": "mast", "size": [0.12, 0.36, 0.12], "color": "#9be37a", "emission": 0.45 }
+      "reactor": { "shape": "octa", "size": [0.36, 0.36, 0.36], "color": "palette:ship.module.reactor", "emission": 1.5 },
+      "engine": { "shape": "cone", "size": [0.32, 0.48, 0.32], "color": "palette:ship.module.engine", "emission": 1.1 },
+      "shield": { "shape": "dome", "size": [0.32, 0.22, 0.32], "color": "palette:ship.module.shield", "emission": 0.9, "transparent": true },
+      "weapon": { "shape": "turret", "size": [0.26, 0.17, 0.44], "color": "palette:ship.module.weapon", "emission": 0.7, "damage_scale": { "base": 0.72, "per_damage": 0.0052, "min": 0.72, "max": 1.55 } },
+      "armor": { "shape": "slab", "size": [0.40, 0.11, 0.40], "color": "palette:ship.module.armor", "emission": 0.0 },
+      "utility": { "shape": "mast", "size": [0.12, 0.36, 0.12], "color": "palette:ship.module.utility", "emission": 0.45 }
     },
     "team": {
       "tint_strength": 0.40,
       "emission_strength": 0.55,
-      "player_color": "#38c7ff",
-      "enemy_color": "#ff6157",
-      "player_label_color": "#4fd3ff",
-      "enemy_label_color": "#ff6f73"
+      "player_color": "palette:ship.team.player",
+      "enemy_color": "palette:ship.team.enemy",
+      "player_label_color": "palette:ship.team.player.label",
+      "enemy_label_color": "palette:ship.team.enemy.label"
     },
-    "selection": { "color": "#7df9ff", "emission": 1.2 },
+    "selection": { "color": "palette:ship.selection", "emission": 1.2 },
     "battle_node_joints": false,
     "detail": { "full_distance": 55.0, "reduced_distance": 85.0 },
     "hull_silhouette": {
-      "fill_color": "#4a8fc4",
+      "fill_color": "palette:ship.hull.fill",
       "fill_alpha": 0.55,
-      "outline_color": "#c8f1ff",
+      "outline_color": "palette:ship.hull.outline",
       "outline_width": 0.16,
       "outline_alpha": 1.0,
       "outline_lift": 0.24
     },
     "grid": {
       "extent": 12.0,
-      "minor_color": "#2a5d86",
+      "minor_color": "palette:ship.grid.minor",
       "minor_alpha": 0.22,
-      "major_color": "#5fb4e6",
+      "major_color": "palette:ship.grid.major",
       "major_alpha": 0.52,
       "major_every": 4,
-      "axis_color": "#ffd166",
+      "axis_color": "palette:ship.grid.axis",
       "axis_alpha": 0.85,
       "axis_width": 0.035
     }
@@ -210,9 +210,9 @@
   "stress": {
     "overstressed_ratio": 1.0,
     "zero_load_epsilon": 0.0001,
-    "safe_color": "#53d18b",
-    "marginal_color": "#f3c94f",
-    "overstressed_color": "#f05a5a"
+    "safe_color": "palette:ship.stress.safe",
+    "marginal_color": "palette:ship.stress.marginal",
+    "overstressed_color": "palette:ship.stress.overstressed"
   },
   "panel": {
     "span": 1.0,
