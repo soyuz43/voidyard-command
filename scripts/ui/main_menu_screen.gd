@@ -76,7 +76,7 @@ func refresh_summary() -> void:
 func _build_background() -> void:
 	var gradient := Gradient.new()
 	gradient.offsets = PackedFloat32Array([0.0, 0.55, 1.0])
-	gradient.colors = PackedColorArray([Color("#0b2036"), Color("#071321"), Color("#02060d")])
+	gradient.colors = PackedColorArray([PaletteData.color("backdrop.mid"), PaletteData.color("backdrop.deep"), PaletteData.color("ui.bg.deep")])
 	var texture := GradientTexture2D.new()
 	texture.gradient = gradient
 	texture.width = 512

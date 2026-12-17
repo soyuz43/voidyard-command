@@ -31,7 +31,7 @@ func configure(p_record: Dictionary, p_compact: bool = false, p_compare_selected
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_style_normal = UiKit.make_box(UiKit.COL_PANEL, UiKit.COL_BORDER, 1, 10, 10, 8)
 	_style_active = UiKit.make_box(UiKit.COL_PANEL_ALT, UiKit.COL_ACCENT, 2, 10, 10, 8)
-	_style_compare = UiKit.make_box(Color("#103346"), UiKit.COL_GOOD, 2, 10, 10, 8)
+	_style_compare = UiKit.make_box(UiKit.token("ui.compare.bg"), UiKit.COL_GOOD, 2, 10, 10, 8)
 	add_theme_stylebox_override("panel", _current_style())
 	if not gui_input.is_connected(_on_gui_input):
 		gui_input.connect(_on_gui_input)
@@ -92,13 +92,13 @@ func _build() -> void:
 	if is_stock:
 		subline.add_child(_badge_label("STOCK", UiKit.COL_ACCENT, UiKit.COL_ACCENT_DARK))
 	var badge_color := UiKit.COL_GOOD
-	var badge_bg := Color("#123d25")
+	var badge_bg := UiKit.token("ui.badge.good.bg")
 	if str(badge.get("status", "")) == "warning":
 		badge_color = UiKit.COL_WARN
-		badge_bg = Color("#483716")
+		badge_bg = UiKit.token("ui.badge.warn.bg")
 	elif str(badge.get("status", "")) == "blocked":
 		badge_color = UiKit.COL_DANGER
-		badge_bg = Color("#4a1e24")
+		badge_bg = UiKit.token("ui.badge.danger.bg")
 	var validation_label := _badge_label(str(badge.get("label", "OK")), badge_color, badge_bg)
 	var tooltip_parts := PackedStringArray()
 	for error in badge.get("errors", []):

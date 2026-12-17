@@ -14,6 +14,7 @@ const StructuralGeometryScript = preload("res://scripts/combat/structural_geomet
 const FormationGroupScript = preload("res://scripts/combat/components/formation_group.gd")
 const OrderQueueComponentScript = preload("res://scripts/combat/components/order_queue_component.gd")
 const CombatTelemetryScript = preload("res://scripts/combat/combat_telemetry.gd")
+const FloatingPanelScript = preload("res://scripts/ui/floating_panel.gd")
 
 const TEAM_PLAYER := 0
 const TEAM_ENEMY := 1
@@ -65,6 +66,7 @@ var _result_overlay: ColorRect
 var _result_title: Label
 var _result_summary: Label
 var _command_status_label: Label
+var _command_panel: FloatingPanel
 var _roe_option: OptionButton
 var _formation_option: OptionButton
 var _attack_move_button: Button
@@ -223,16 +225,16 @@ func _setup_environment() -> void:
 	var world_environment := WorldEnvironment.new()
 	var environment := Environment.new()
 	environment.background_mode = Environment.BG_COLOR
-	environment.background_color = Color("#02060d")
+	environment.background_color = PaletteData.color("scene.background")
 	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	environment.ambient_light_color = Color("#6d8fb5")
+	environment.ambient_light_color = PaletteData.color("scene.ambient")
 	environment.ambient_light_energy = 0.55
 	environment.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	world_environment.environment = environment
 	_world.add_child(world_environment)
 	var light := DirectionalLight3D.new()
 	light.rotation_degrees = Vector3(-52.0, -35.0, 0.0)
-	light.light_color = Color("#d5e8ff")
+	light.light_color = PaletteData.color("scene.sun")
 	light.light_energy = 1.25
 	light.shadow_enabled = false
 	_world.add_child(light)
@@ -241,7 +243,7 @@ func _setup_arena() -> void:
 	var plane_mesh := PlaneMesh.new()
 	plane_mesh.size = Vector2(_arena_half_x * 2.0, _arena_half_z * 2.0)
 	var plane_material := StandardMaterial3D.new()
-	plane_material.albedo_color = Color("#081a2c")
+	plane_material.albedo_color = PaletteData.color("battle.ground")
 	plane_material.metallic = 0.15
 	plane_material.roughness = 0.82
 	var plane_instance := MeshInstance3D.new()
@@ -253,7 +255,7 @@ func _setup_arena() -> void:
 	var grid := ImmediateMesh.new()
 	var grid_material := StandardMaterial3D.new()
 	grid_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	grid_material.albedo_color = Color(0.26, 0.56, 0.78, 0.38)
+	grid_material.albedo_color = PaletteData.color("battle.grid")
 	grid_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	grid_material.cull_mode = BaseMaterial3D.CULL_DISABLED
 	grid.surface_begin(Mesh.PRIMITIVE_LINES, grid_material)
@@ -275,9 +277,9 @@ func _setup_arena() -> void:
 
 	var border_material := StandardMaterial3D.new()
 	border_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	border_material.albedo_color = Color("#2c8ab8")
+	border_material.albedo_color = PaletteData.color("battle.border")
 	border_material.emission_enabled = true
-	border_material.emission = Color("#2c8ab8")
+	border_material.emission = PaletteData.color("battle.border")
 	border_material.emission_energy_multiplier = 0.55
 	_add_world_box(Vector3(_arena_half_x * 2.0 + 0.5, 0.12, 0.32), Vector3(0.0, -1.16, -_arena_half_z), border_material)
 	_add_world_box(Vector3(_arena_half_x * 2.0 + 0.5, 0.12, 0.32), Vector3(0.0, -1.16, _arena_half_z), border_material)
@@ -293,9 +295,9 @@ func _setup_starfield() -> void:
 	star_mesh.rings = 2
 	var star_material := StandardMaterial3D.new()
 	star_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	star_material.albedo_color = Color("#d7ecff")
+	star_material.albedo_color = PaletteData.color("battle.star")
 	star_material.emission_enabled = true
-	star_material.emission = Color("#9fd8ff")
+	star_material.emission = PaletteData.color("battle.star.emission")
 	star_material.emission_energy_multiplier = 1.8
 	var multimesh := MultiMesh.new()
 	multimesh.transform_format = MultiMesh.TRANSFORM_3D
@@ -323,7 +325,7 @@ func _setup_starfield() -> void:
 	planet_mesh.radial_segments = 48
 	planet_mesh.rings = 24
 	var planet_material := StandardMaterial3D.new()
-	planet_material.albedo_color = Color("#123b55")
+	planet_material.albedo_color = PaletteData.color("battle.planet")
 	planet_material.metallic = 0.05
 	planet_material.roughness = 0.92
 	var planet := MeshInstance3D.new()
@@ -484,40 +486,31 @@ func _build_bottom_bar() -> void:
 	_selection_label.clip_text = true
 	_selection_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	row.add_child(_selection_label)
-	var help_label := _make_label("RMB Move  |  Ctrl+RMB Attack-Move  |  Shift Queue  |  1-5 ROE  |  G Guard  |  H Hold  |  X Stop  |  F3 Debug", 11, UiKit.COL_MUTED)
+	var help_label := _make_label("RMB Move  |  Ctrl+RMB Attack-Move  |  Shift Queue  |  1-5 ROE  |  G Guard  |  H Hold  |  X Stop  |  C Card  |  F3 Debug", 11, UiKit.COL_MUTED)
 	help_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	row.add_child(help_label)
 
 func _build_command_card() -> void:
-	var margin := MarginContainer.new()
-	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_hud_root.add_child(margin)
-	margin.anchor_left = 1.0
-	margin.anchor_top = 1.0
-	margin.anchor_right = 1.0
-	margin.anchor_bottom = 1.0
-	margin.offset_left = -352.0
-	margin.offset_top = -300.0
-	margin.offset_right = -16.0
-	margin.offset_bottom = -82.0
+	_command_panel = FloatingPanelScript.new()
+	_command_panel.name = "CommandCard"
+	_hud_root.add_child(_command_panel)
+	_command_panel.configure("COMMAND CARD  [C]", Vector2(360.0, 240.0), Vector2(300.0, 180.0), 84.0, 16.0)
+	_command_panel.apply_state(RosterStore.get_command_card_state())
+	_command_panel.state_changed.connect(_on_command_card_state_changed)
+	var content := _command_panel.content_container()
 
-	var panel := PanelContainer.new()
-	panel.mouse_filter = Control.MOUSE_FILTER_STOP
-	margin.add_child(panel)
-	var content := VBoxContainer.new()
-	content.add_theme_constant_override("separation", 7)
-	panel.add_child(content)
-
-	var header := HBoxContainer.new()
-	header.add_theme_constant_override("separation", 8)
-	content.add_child(header)
-	var title := _make_label("COMMAND CARD", 12, UiKit.COL_ACCENT)
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	header.add_child(title)
+	var formation_row := HBoxContainer.new()
+	formation_row.add_theme_constant_override("separation", 8)
+	content.add_child(formation_row)
+	var formation_label := _make_label("FORMATION", 11, UiKit.COL_MUTED)
+	formation_row.add_child(formation_label)
 	_formation_option = OptionButton.new()
+	_formation_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_formation_option.fit_to_longest_item = false
+	_formation_option.clip_text = true
 	_formation_option.tooltip_text = "Formation template used for group ground orders."
 	_formation_option.item_selected.connect(_on_formation_template_selected)
-	header.add_child(_formation_option)
+	formation_row.add_child(_formation_option)
 
 	var roe_row := HBoxContainer.new()
 	roe_row.add_theme_constant_override("separation", 8)
@@ -530,8 +523,9 @@ func _build_command_card() -> void:
 	_roe_option.item_selected.connect(_on_roe_selected)
 	roe_row.add_child(_roe_option)
 
-	var button_row := HBoxContainer.new()
-	button_row.add_theme_constant_override("separation", 5)
+	var button_row := HFlowContainer.new()
+	button_row.add_theme_constant_override("h_separation", 5)
+	button_row.add_theme_constant_override("v_separation", 5)
 	content.add_child(button_row)
 	_attack_move_button = Button.new()
 	_attack_move_button.text = "ATK-MOVE"
@@ -574,6 +568,17 @@ func _build_command_card() -> void:
 		_roe_option.add_item(str(state.get("label", str(stance).capitalize())), index)
 		_roe_option.set_item_metadata(index, str(stance))
 
+func _on_command_card_state_changed(state: Dictionary) -> void:
+	RosterStore.set_command_card_state(state, true)
+
+func _toggle_command_card_visibility() -> void:
+	if _command_panel != null:
+		_command_panel.toggle_visibility()
+
+func _reset_command_card() -> void:
+	if _command_panel != null:
+		_command_panel.reset_to_default()
+
 func _build_battle_log_panel() -> void:
 	var margin := MarginContainer.new()
 	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -585,7 +590,7 @@ func _build_battle_log_panel() -> void:
 	margin.offset_left = -516.0
 	margin.offset_top = 134.0
 	margin.offset_right = -16.0
-	margin.offset_bottom = 432.0
+	margin.offset_bottom = 374.0
 	var panel := PanelContainer.new()
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	margin.add_child(panel)
@@ -637,7 +642,7 @@ func _build_detachment_banner() -> void:
 	_detachment_banner_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_detachment_banner_panel.visible = false
 	margin.add_child(_detachment_banner_panel)
-	_detachment_banner_label = _make_label("", 14, Color("#ffd166"))
+	_detachment_banner_label = _make_label("", 14, PaletteData.color("ui.accent.bright"))
 	_detachment_banner_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_detachment_banner_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_detachment_banner_label.clip_text = true
@@ -679,7 +684,7 @@ func _build_pause_overlay() -> void:
 
 func _build_result_overlay() -> void:
 	_result_overlay = ColorRect.new()
-	_result_overlay.color = Color(0.01, 0.03, 0.06, 0.82)
+	_result_overlay.color = UiKit.token("ui.overlay")
 	_result_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
 	_result_overlay.visible = false
 	_hud_root.add_child(_result_overlay)
@@ -741,6 +746,9 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 			elif key.keycode == KEY_F3:
 				_toggle_debug_overlay()
+				get_viewport().set_input_as_handled()
+			elif key.keycode == KEY_C:
+				_toggle_command_card_visibility()
 				get_viewport().set_input_as_handled()
 			elif key.keycode == KEY_ESCAPE and not _finished:
 				_clear_selection()
@@ -905,13 +913,13 @@ func _issue_order_at(screen_position: Vector2, append: bool = false, attack_move
 	if clicked != null and clicked.team == TEAM_ENEMY:
 		for ship in selected:
 			ship.issue_attack(clicked, append)
-		_spawn_move_marker(clicked.global_position, Color("#ff7a6b"))
+		_spawn_move_marker(clicked.global_position, PaletteData.color("fx.attack_move"))
 		return
 	var ground = _ground_point(screen_position)
 	if ground == null:
 		return
 	var destination: Vector3 = _issue_group_ground_order(selected, ground, append, attack_move)
-	_spawn_move_marker(destination, Color("#ffc857") if attack_move else Color("#55e1ff"))
+	_spawn_move_marker(destination, PaletteData.color("fx.attack_move") if attack_move else PaletteData.color("fx.move"))
 
 func _issue_group_ground_order(members: Array[ShipController], point: Vector3, append: bool, attack_move: bool) -> Vector3:
 	if members.is_empty():
@@ -1538,12 +1546,12 @@ func _parse_spawn_points(raw) -> Array[Vector3]:
 
 func _build_obstacle_visuals() -> void:
 	var rock_material := StandardMaterial3D.new()
-	rock_material.albedo_color = Color("#253a48")
+	rock_material.albedo_color = PaletteData.color("battle.rock")
 	rock_material.metallic = 0.25
 	rock_material.roughness = 0.88
 	var rim_material := StandardMaterial3D.new()
 	rim_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	rim_material.albedo_color = Color(1.0, 0.48, 0.24, 0.55)
+	rim_material.albedo_color = PaletteData.color("battle.rock.rim")
 	rim_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	for obstacle in _obstacles:
 		var radius := float(obstacle.get("radius", 0.0))
@@ -1645,7 +1653,7 @@ func spawn_impact(spawn_position: Vector3, color: Color, scale_multiplier: float
 	_world.add_child(flash)
 	var tween := create_tween().set_parallel(true)
 	tween.tween_property(flash, "scale", Vector3.ONE * 2.1, 0.18)
-	tween.tween_property(material, "albedo_color", Color(color.r, color.g, color.b, 0.0), 0.18)
+	tween.tween_property(material, "albedo_color", PaletteData.with_alpha(color, 0.0), 0.18)
 	tween.finished.connect(flash.queue_free)
 
 func spawn_explosion(spawn_position: Vector3, color: Color, radius: float) -> void:
@@ -1654,7 +1662,7 @@ func spawn_explosion(spawn_position: Vector3, color: Color, radius: float) -> vo
 		if direction.length_squared() < 0.01:
 			direction = Vector3.UP
 		var offset := direction.normalized() * randf_range(0.0, radius * 0.42)
-		var flash_color := color.lerp(Color("#ffd27a"), randf_range(0.15, 0.55))
+		var flash_color := color.lerp(PaletteData.color("fx.flash"), randf_range(0.15, 0.55))
 		spawn_impact(spawn_position + offset, flash_color, maxf(1.0, radius * randf_range(0.30, 0.48)))
 
 func _spawn_move_marker(point: Vector3, color: Color) -> void:
@@ -1678,7 +1686,7 @@ func _spawn_move_marker(point: Vector3, color: Color) -> void:
 	_world.add_child(marker)
 	var tween := create_tween().set_parallel(true)
 	tween.tween_property(marker, "scale", Vector3.ONE * 1.5, 0.45)
-	tween.tween_property(material, "albedo_color", Color(color.r, color.g, color.b, 0.0), 0.45)
+	tween.tween_property(material, "albedo_color", PaletteData.with_alpha(color, 0.0), 0.45)
 	tween.finished.connect(marker.queue_free)
 
 func _add_world_box(box_size: Vector3, spawn_position: Vector3, material: Material) -> MeshInstance3D:

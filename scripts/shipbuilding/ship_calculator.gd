@@ -189,7 +189,7 @@ static func calculate(hull: Dictionary, assignments: Dictionary, components: Dic
 				"projectile_speed": float(component.get("projectile_speed", 140.0)),
 				"base_accuracy": float(component.get("accuracy", 0.85)),
 				"accuracy": 0.0,
-				"color": str(component.get("color", "#67e8ff"))
+				"color": str(component.get("color", "palette:fx.muzzle"))
 			})
 
 	var base_mass: float = float(hull.get("base_mass", 0.0))
@@ -477,7 +477,7 @@ static func calculate_graph(hull: Dictionary, source, components: Dictionary, co
 				"projectile_speed": float(component.get("projectile_speed", 140.0)),
 				"base_accuracy": float(component.get("accuracy", 0.85)),
 				"accuracy": 0.0,
-				"color": str(component.get("color", "#67e8ff"))
+				"color": str(component.get("color", "palette:fx.muzzle"))
 			})
 
 	var total_mass := float(load_result.get("total_mass", 0.0))

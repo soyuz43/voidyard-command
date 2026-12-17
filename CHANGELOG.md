@@ -1,5 +1,46 @@
 # Changelog
 
+## [0.7.0] - 2026-12-17
+
+### Added
+
+- `data/palette.json` (151 tokens, schema v1) as the single source of truth for UI chrome, accents, ship materials, module categories, team colors, combat effects, and shipyard/battle environment colors. `PaletteData` loads and resolves tokens at runtime; `UiKit` now builds the Godot theme from palette entries, and data files reference tokens as `"palette:token"`.
+- Blue-dominance guardrail in `tests/smoke_test.gd`: a color is rejected when `blue > max(red, green) + 0.015` unless it appears in the palette whitelist. Only `fx.shield` and `ship.module.shield` are whitelisted. The suite also rejects unresolved palette references, raw hex outside `palette.json`, and raw `Color(...)`/`Color.CONSTANT` literals in UI, combat, and ship-building scripts.
+- Reusable `FloatingPanel` control with header dragging, eight edge/corner resize handles, minimum-size enforcement, internal scroll reflow, collapse/expand, visibility toggle, reset-to-default, viewport clamping, and state-change callbacks.
+- Battle command card now uses `FloatingPanel`: drag by header, resize from any edge/corner, collapse with `-`/`+`, hide/show with `C`, and reset with `RESET`. Full card state (`position`, `size`, `collapsed`, `visible`, `default_anchor`) persists in the existing `user://session.json` through `RosterStore` and is restored on launch.
+- `ShipyardCamera` with perspective 3/4 hero framing, right/middle-mouse orbit, Shift/Alt pan, wheel zoom, orthographic top/side/front presets, and combined ship + dry-dock fit-to-view (`F`).
+- Deterministic, scale-aware `DryDockBuilder` and `data/dry_dock.json` schema. The procedural dock emits a keel cradle, support gantry, amber accents, three emissive work-light rigs with `OmniLight3D`s, and a measurement grid. All dimensions, lighting, camera, backdrop, materials, and limits are data-driven.
+- Warm procedural sky backdrop plus ambient, key, and fill lighting in the shipyard. No shadows are enabled, and all boxes share one unit `BoxMesh` across grouped `MultiMeshInstance3D` nodes; measurement lines share one `ImmediateMesh`.
+- Interactive polish verification harness (`tests/polish_gui_verification.gd` / `.tscn`) covering palette/theme application, shipyard camera presets, dry-dock scaling/toggle, command-card viewport safety and interaction, and the full main-menu -> shipyard -> library -> roster -> deploy -> battle -> post-battle click-through. It produced 15 captures under `.userdata/captures/polish_*.png` and passed 20/20 checks.
+
+### Changed
+
+- Replaced the prior cool-blue visual language with a deliberate warm-neutral palette. The pre-fix audit found 86 of 128 unique raw color definitions (67.2%) and 139 of 245 color occurrences (56.7%) strictly blue-dominant. After migration, only 2 of 151 palette tokens (1.3%) are blue-dominant, both documented shield exceptions; 149 of 151 tokens (98.7%) are non-blue-dominant.
+- **UI accent rationale:** amber `#d99a3e` (bright `#f0bc66`, hover `#a8752d`) replaces the former cyan `#4fd3ff`. Amber provides high contrast against warm charcoal chrome, reads as industrial shipyard instrumentation rather than generic sci-fi blue, and remains distinct from all six module-category hues.
+- **Team-color rationale:** player is teal `#2e9a8c` and enemy is crimson `#c94a4f`, replacing blue `#38c7ff` vs red `#ff6157`. Teal retains conventional friendly/enemy readability without reusing the amber UI accent or shield cyan; crimson is a darker, less neon hostile hue.
+- **Ship material rationale:** steel is warm gray `#8f8474`, aluminum is silver-white `#f0ede6`, titanium/composite and panel colors are warm neutrals, and hull skin is `#c3b9aa`. The former blue-gray steel/aluminum and blue outer skin are gone. Reactor yellow-green, engine orange, weapon crimson, shield cyan, armor steel, and utility muted green remain hue-separated.
+- Rebuilt the shipyard environment from a solid `#06111f` void and ambient-only setup into a warm orbital dock bay with directional key/fill lighting and a gradient sky, so the ship reads as a 3D volume from the default hero shot.
+- Fit-to-view frames the **ship and dry dock together**. This preserves capital-vs-corvette scale context and prevents the cradle/gantry from being cropped, at the cost of a slightly wider hero frame than ship-only fitting.
+- All UI screens (main menu, shipyard, design library, fleet roster, deploy, battle HUD/command card/battle log/minimap/telemetry, post-battle), shared ship visuals, combat effects, and environment lighting now resolve colors through palette tokens. Arena preview and deploy copy now say player/enemy rather than blue/red.
+- Battle command card default geometry is a 360x240 panel anchored 16 px from the right edge and 84 px above the bottom HUD. It fits at 1280x720, 1600x900, and 1920x1080 logical layouts, reflows through its internal scroll area at minimum size, and clamps after mid-session window resizes.
+
+### Tests
+
+- Formula suite extended from 302 to **320** checks (+18): palette schema/hex validity, blue-dominance guardrail with documented exceptions, accent/team/material separation, palette-reference resolution, no raw hex outside the palette, no raw color literals in UI/combat/ship-building scripts, deterministic scale-aware dry-dock generation under the primitive cap, and combined ship+dock fit math.
+- Runtime suite extended from 232 to **246** checks (+14): palette-backed theme application, fitted hero presentation and world-attached dry dock, orthographic presets, orbit/pan/zoom/fit, `D` toggle, command-card drag/resize/min-size/clamp/collapse/visibility/reset, multi-viewport sizing, mid-session resize safety, and fresh-store persistence round-trip through `user://session.json`.
+- Headless regression result: **320 formula checks and 246 runtime checks passed**.
+- GUI regression result: **20 checks, 0 failed, 15 captures** using `Godot_v4.7.2-stable_win64.exe`.
+
+### Performance
+
+- Stock Leviathan dry dock: **57 primitives** (29 cradle, 17 gantry, 4 accents, 3 lights, 1 measurement) against the data cap of 160. Stock Kestrel: **41 primitives**.
+- Captured in the GUI harness on the NVIDIA RTX 3050 test host: main-menu baseline **20.0 FPS**, Leviathan shipyard with dry dock **20.0 FPS**, and with the dock hidden **20.0 FPS**. Equal values indicate the capture host/harness is throttled at 20 FPS; the dock adds no measurable frame-cost delta in this run.
+
+### Known Limits / Deferred
+
+- The dry dock uses procedural primitives rather than authored hero assets. If it needs more visual richness later, a subsequent Blender milestone can replace selected gantry/light-rig pieces without touching the shared ship render path.
+- `FloatingPanel` is applied only to the command card in this milestone. The battle log and F3 telemetry panel remain fixed HUD elements and are candidates for reuse in a later pass.
+
 ## [0.6.0] - 2026-12-16
 
 ### Added

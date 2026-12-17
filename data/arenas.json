@@ -5,7 +5,7 @@
 		"default_arena": {
 			"id": "default_arena",
 			"name": "Derelict Reach",
-			"description": "Open engagement lane between two derelict hulks. Blue deploys aft, red deploys forward.",
+			"description": "Open engagement lane between two derelict hulks. Player deploys aft, enemy deploys forward.",
 			"blue_yaw_deg": 0.0,
 			"red_yaw_deg": 180.0,
 			"mode_descriptions": {

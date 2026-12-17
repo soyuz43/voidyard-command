@@ -44,6 +44,8 @@ var _normal_option: OptionButton
 var _depth_spin: SpinBox
 var _debug_button: Button
 var _silhouette_button: Button
+var _dry_dock_button: Button
+var _camera_preset_buttons: Dictionary = {}
 var _undo_button: Button
 var _redo_button: Button
 var _tool_buttons: Dictionary = {}
@@ -107,7 +109,7 @@ func _build_ui() -> void:
 func _build_background() -> void:
 	var gradient := Gradient.new()
 	gradient.offsets = PackedFloat32Array([0.0, 0.55, 1.0])
-	gradient.colors = PackedColorArray([Color("#0b2036"), Color("#071321"), Color("#02060d")])
+	gradient.colors = PackedColorArray([PaletteData.color("backdrop.mid"), PaletteData.color("backdrop.deep"), PaletteData.color("ui.bg.deep")])
 	var texture := GradientTexture2D.new()
 	texture.gradient = gradient
 	texture.width = 512
@@ -228,7 +230,7 @@ func _build_left_panel(body: HBoxContainer) -> void:
 	_depth_spin.step = 0.5
 	controls.add_child(_make_field_label("Build Plane Depth (Z)"))
 	controls.add_child(_depth_spin)
-	var hint := _make_wrapped_label("Orbit: RMB drag\nPan: MMB or Alt+LMB\nZoom: Wheel\nUndo: Ctrl+Z / Redo: Ctrl+Y", 11, UiKit.COL_MUTED)
+	var hint := _make_wrapped_label("Orbit: RMB / MMB drag\nPan: Shift+drag or Alt+LMB\nZoom: Wheel\nFit: F  |  Dry Dock: D\nUndo: Ctrl+Z / Redo: Ctrl+Y", 11, UiKit.COL_MUTED)
 	controls.add_child(hint)
 	_populate_builder_options()
 
@@ -289,7 +291,7 @@ func _build_center_panel(body: HBoxContainer) -> void:
 	center.add_theme_constant_override("separation", 8)
 	body.add_child(center)
 	_stock_banner = PanelContainer.new()
-	_stock_banner.add_theme_stylebox_override("panel", UiKit.make_box(Color("#3a2f14"), UiKit.COL_WARN, 1, 8, 10, 6))
+	_stock_banner.add_theme_stylebox_override("panel", UiKit.make_box(UiKit.token("ui.badge.warn.bg"), UiKit.COL_WARN, 1, 8, 10, 6))
 	_stock_banner.visible = false
 	center.add_child(_stock_banner)
 	var stock_row := HBoxContainer.new()
@@ -334,6 +336,20 @@ func _build_center_panel(body: HBoxContainer) -> void:
 	_silhouette_button.tooltip_text = "Toggle the filled hull-silhouette view (H). Skeleton view is the default for editing."
 	_silhouette_button.pressed.connect(_on_silhouette_pressed)
 	toolbar.add_child(_silhouette_button)
+	for entry in [["HERO", "hero"], ["TOP", "top"], ["SIDE", "side"], ["FRONT", "front"]]:
+		var preset_id := str(entry[1])
+		var view_button := _make_small_button(str(entry[0]), _on_camera_preset_pressed.bind(preset_id))
+		view_button.tooltip_text = "Switch shipyard camera to the %s view." % str(entry[0]).capitalize()
+		toolbar.add_child(view_button)
+		_camera_preset_buttons[preset_id] = view_button
+	var fit_button := _make_small_button("FIT [F]", _on_fit_camera_pressed)
+	fit_button.tooltip_text = "Fit the ship and dry dock together in the viewport (F)."
+	toolbar.add_child(fit_button)
+	_dry_dock_button = Button.new()
+	_dry_dock_button.text = "DRY DOCK ON [D]"
+	_dry_dock_button.tooltip_text = "Toggle the procedural dry-dock cradle (D)."
+	_dry_dock_button.pressed.connect(_on_dry_dock_pressed)
+	toolbar.add_child(_dry_dock_button)
 	var editor_panel := PanelContainer.new()
 	editor_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	editor_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -752,6 +768,29 @@ func _sync_silhouette_button() -> void:
 	_silhouette_button.set_pressed_no_signal(_editor.silhouette_enabled)
 	_silhouette_button.text = "SILHOUETTE ON [H]" if _editor.silhouette_enabled else "SILHOUETTE [H]"
 
+func _on_camera_preset_pressed(preset_name: String) -> void:
+	if _editor == null:
+		return
+	_editor.set_camera_preset(preset_name)
+	_status_label.text = "Camera: %s view." % preset_name.capitalize()
+
+func _on_fit_camera_pressed() -> void:
+	if _editor == null:
+		return
+	_editor.fit_camera_to_design()
+	_status_label.text = "Camera fitted to ship and dry dock."
+
+func _on_dry_dock_pressed() -> void:
+	if _editor == null:
+		return
+	_editor.toggle_dry_dock()
+	_sync_dry_dock_button()
+
+func _sync_dry_dock_button() -> void:
+	if _dry_dock_button == null or _editor == null:
+		return
+	_dry_dock_button.text = "DRY DOCK ON [D]" if _editor.is_dry_dock_enabled() else "DRY DOCK OFF [D]"
+
 func _on_name_changed(new_text: String) -> void:
 	if _syncing_ui or _design == null or _is_stock_design_active():
 		return
@@ -1140,6 +1179,12 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	elif key_event.keycode == KEY_H:
 		_on_silhouette_pressed()
 		get_viewport().set_input_as_handled()
+	elif key_event.keycode == KEY_F:
+		_on_fit_camera_pressed()
+		get_viewport().set_input_as_handled()
+	elif key_event.keycode == KEY_D:
+		_on_dry_dock_pressed()
+		get_viewport().set_input_as_handled()
 
 func _update_module_summary() -> void:
 	if _module_summary_label == null:
@@ -1175,13 +1220,13 @@ func _set_stat(key: String, text: String, color: Color = UiKit.COL_TEXT) -> void
 func _style_primary_button(button: Button) -> void:
 	button.add_theme_stylebox_override("normal", UiKit.make_box(UiKit.COL_ACCENT_DARK, UiKit.COL_ACCENT, 1, 9, 14, 10))
 	button.add_theme_stylebox_override("hover", UiKit.make_box(UiKit.COL_ACCENT_HOVER, UiKit.COL_ACCENT, 2, 9, 14, 10))
-	button.add_theme_stylebox_override("pressed", UiKit.make_box(Color("#0f4b68"), UiKit.COL_ACCENT, 1, 9, 14, 10))
-	button.add_theme_stylebox_override("focus", UiKit.make_box(Color(0, 0, 0, 0), UiKit.COL_ACCENT, 2, 9, 14, 10))
-	button.add_theme_stylebox_override("disabled", UiKit.make_box(Color(0.06, 0.10, 0.14, 0.8), Color(0.18, 0.27, 0.34, 0.8), 1, 9, 14, 10))
-	button.add_theme_color_override("font_color", Color.WHITE)
-	button.add_theme_color_override("font_hover_color", Color.WHITE)
-	button.add_theme_color_override("font_pressed_color", Color.WHITE)
-	button.add_theme_color_override("font_disabled_color", Color(UiKit.COL_MUTED, 0.55))
+	button.add_theme_stylebox_override("pressed", UiKit.make_box(UiKit.COL_ACCENT_DARK, UiKit.COL_ACCENT, 1, 9, 14, 10))
+	button.add_theme_stylebox_override("focus", UiKit.make_box(UiKit.COL_TRANSPARENT, UiKit.COL_ACCENT, 2, 9, 14, 10))
+	button.add_theme_stylebox_override("disabled", UiKit.make_box(UiKit.COL_DISABLED_BG, UiKit.COL_DISABLED_BORDER, 1, 9, 14, 10))
+	button.add_theme_color_override("font_color", UiKit.COL_TEXT_BRIGHT)
+	button.add_theme_color_override("font_hover_color", UiKit.COL_TEXT_BRIGHT)
+	button.add_theme_color_override("font_pressed_color", UiKit.COL_TEXT_BRIGHT)
+	button.add_theme_color_override("font_disabled_color", UiKit.with_alpha(UiKit.COL_MUTED, 0.55))
 
 func _make_section_label(text: String) -> Label:
 	return _make_label(text, 11, UiKit.COL_ACCENT)

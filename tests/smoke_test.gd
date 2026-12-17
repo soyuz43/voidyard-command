@@ -19,6 +19,8 @@ const StructuralCombatScript = preload("res://scripts/combat/structural_combat.g
 const StructuralGeometryScript = preload("res://scripts/combat/structural_geometry.gd")
 const CombatTelemetryScript = preload("res://scripts/combat/combat_telemetry.gd")
 const ShipVisualBuilderScript = preload("res://scripts/shipbuilding/ship_visual_builder.gd")
+const DryDockBuilderScript = preload("res://scripts/shipbuilding/dry_dock_builder.gd")
+const ShipyardCameraScript = preload("res://scripts/shipbuilding/shipyard_camera.gd")
 
 class DummyFormationMember:
 	extends RefCounted
@@ -329,6 +331,7 @@ func _initialize() -> void:
 
 	_run_graph_checks(hulls, components, combat, shipbuilding)
 	_run_visual_and_tuning_checks(hulls, components, combat, shipbuilding)
+	_run_palette_and_dry_dock_checks(shipbuilding, components, combat)
 	_run_roster_formula_checks.call_deferred(hulls, components, combat, shipbuilding)
 
 func _run_visual_and_tuning_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
@@ -534,6 +537,267 @@ func _run_visual_and_tuning_checks(hulls: Array, components: Dictionary, combat:
 		and absf(float(single_result.get("panel_mass", 0.0)) - float(double_result.get("panel_mass", 0.0))) < 0.001,
 		"An equal-panel-mass double hull requires measurably more heavy fire before its inner girder is damaged or severed."
 	)
+
+func _run_palette_and_dry_dock_checks(shipbuilding: Dictionary, components: Dictionary, combat: Dictionary) -> void:
+	var palette_doc = _load_json("res://data/palette.json")
+	var dry_dock_doc = _load_json("res://data/dry_dock.json")
+	_check(
+		palette_doc is Dictionary and dry_dock_doc is Dictionary,
+		"Palette and dry-dock data files parse as JSON objects."
+	)
+	if not (palette_doc is Dictionary) or not (dry_dock_doc is Dictionary):
+		return
+	var palette: Dictionary = palette_doc
+	var dry_dock: Dictionary = dry_dock_doc
+	var colors: Dictionary = palette.get("colors", {}) if palette.get("colors", {}) is Dictionary else {}
+	var guardrail: Dictionary = palette.get("blue_guardrail", {}) if palette.get("blue_guardrail", {}) is Dictionary else {}
+	var margin := float(guardrail.get("dominant_margin", 0.015))
+	var exceptions: Dictionary = guardrail.get("exceptions", {}) if guardrail.get("exceptions", {}) is Dictionary else {}
+
+	_check(
+		int(palette.get("schema_version", 0)) == 1 and colors.size() >= 100
+		and colors.has("ui.accent") and colors.has("ship.team.player")
+		and colors.has("ship.team.enemy") and colors.has("ship.module.shield"),
+		"Palette defines schema v1, broad coverage, UI accent, team colors, and shield accent tokens."
+	)
+
+	var invalid_colors: Array[String] = []
+	var blue_violations: Array[String] = []
+	var blue_allowed: Array[String] = []
+	for raw_key in colors.keys():
+		var token := str(raw_key)
+		var hex_value := str(colors.get(raw_key, ""))
+		if not _is_valid_hex_color(hex_value):
+			invalid_colors.append("%s=%s" % [token, hex_value])
+			continue
+		var value := Color.from_string(hex_value, Color.MAGENTA)
+		if _is_blue_dominant(value, margin):
+			if exceptions.has(token):
+				blue_allowed.append(token)
+			else:
+				blue_violations.append("%s=%s" % [token, hex_value])
+	_check(invalid_colors.is_empty(), "Every palette token is a valid #RRGGBB or #RRGGBBAA color literal.")
+	_check(
+		blue_violations.is_empty(),
+		"Palette guardrail rejects accidental blue-dominant colors outside explicit exceptions: %s" % str(blue_violations)
+	)
+	var whitelist_ok := blue_allowed.size() == exceptions.size()
+	for raw_exception in exceptions.keys():
+		if not blue_allowed.has(str(raw_exception)):
+			whitelist_ok = false
+	_check(
+		whitelist_ok and blue_allowed.has("ship.module.shield") and blue_allowed.has("fx.shield"),
+		"Blue whitelist contains only documented, actually blue-dominant shield tokens."
+	)
+
+	var palette_refs: Array[String] = []
+	_collect_palette_refs(shipbuilding, palette_refs)
+	_collect_palette_refs(components, palette_refs)
+	_collect_palette_refs(combat, palette_refs)
+	_collect_palette_refs(dry_dock, palette_refs)
+	var missing_refs: Array[String] = []
+	for raw_ref in palette_refs:
+		var token := str(raw_ref).trim_prefix("palette:")
+		if not colors.has(token):
+			missing_refs.append(token)
+	_check(
+		not palette_refs.is_empty() and missing_refs.is_empty(),
+		"All data-driven ship, UI, combat, and dry-dock palette references resolve to palette tokens."
+	)
+	var stray_hex: Array[String] = []
+	_collect_hex_literals(shipbuilding, stray_hex)
+	_collect_hex_literals(components, stray_hex)
+	_collect_hex_literals(combat, stray_hex)
+	_collect_hex_literals(dry_dock, stray_hex)
+	_check(stray_hex.is_empty(), "Non-palette JSON data contains no raw color literals: %s" % str(stray_hex))
+	var stray_script_colors: Array[String] = _find_raw_script_colors([
+		"res://scripts/ui",
+		"res://scripts/combat",
+		"res://scripts/shipbuilding"
+	])
+	_check(
+		stray_script_colors.is_empty(),
+		"UI, combat, and ship-visual scripts contain no hardcoded color literals: %s" % str(stray_script_colors)
+	)
+
+	var ui_accent := _palette_color(colors, "ui.accent")
+	var player_team := _palette_color(colors, "ship.team.player")
+	var enemy_team := _palette_color(colors, "ship.team.enemy")
+	var shield_cyan := _palette_color(colors, "ship.module.shield")
+	var steel := _palette_color(colors, "ship.material.steel")
+	var aluminum := _palette_color(colors, "ship.material.aluminum")
+	_check(
+		not _is_blue_dominant(ui_accent, margin)
+		and not _is_blue_dominant(player_team, margin)
+		and not _is_blue_dominant(enemy_team, margin)
+		and not _is_blue_dominant(steel, margin)
+		and not _is_blue_dominant(aluminum, margin),
+		"UI accent, team colors, steel, and aluminum are not blue-dominant."
+	)
+	_check(
+		_color_distance(player_team, enemy_team) > 0.25
+		and _color_distance(ui_accent, player_team) > 0.25
+		and _color_distance(ui_accent, enemy_team) > 0.25
+		and _color_distance(shield_cyan, player_team) > 0.15
+		and _color_distance(shield_cyan, enemy_team) > 0.15,
+		"UI accent, player teal, enemy crimson, and shield cyan remain visually distinct."
+	)
+
+	var dimensions: Dictionary = dry_dock.get("dimensions", {}) if dry_dock.get("dimensions", {}) is Dictionary else {}
+	var camera_settings: Dictionary = dry_dock.get("camera", {}) if dry_dock.get("camera", {}) is Dictionary else {}
+	var limit_primitives := int(dry_dock.get("limits", {}).get("max_primitives", 0))
+	_check(
+		int(dry_dock.get("schema_version", 0)) == 1 and not dimensions.is_empty()
+		and camera_settings.has("fov") and camera_settings.has("hero_yaw_deg") and camera_settings.has("hero_pitch_deg")
+		and not dry_dock.get("materials", {}).is_empty() and not dry_dock.get("lighting", {}).is_empty()
+		and limit_primitives >= 32,
+		"Dry-dock config defines schema, dimensions, hero camera, materials, lighting, and a primitive cap."
+	)
+
+	var small_bounds := AABB(Vector3(-2.0, -0.5, -0.5), Vector3(4.0, 1.0, 1.0))
+	var large_bounds := AABB(Vector3(-12.0, -3.0, -2.0), Vector3(24.0, 6.0, 4.0))
+	var small_first: Dictionary = DryDockBuilderScript.generate(small_bounds)
+	var small_second: Dictionary = DryDockBuilderScript.generate(small_bounds)
+	var large_result: Dictionary = DryDockBuilderScript.generate(large_bounds)
+	var small_dock_bounds: AABB = small_first.get("dock_bounds", AABB())
+	var large_dock_bounds: AABB = large_result.get("dock_bounds", AABB())
+	_check(
+		str(small_first.get("signature", "")) == str(small_second.get("signature", ""))
+		and str(small_first.get("transforms", [])) == str(small_second.get("transforms", []))
+		and int(small_first.get("primitive_count", -1)) == int(small_second.get("primitive_count", -2)),
+		"Dry-dock generation is deterministic for identical ship bounds."
+	)
+	_check(
+		large_dock_bounds.size.x > small_dock_bounds.size.x
+		and large_dock_bounds.size.z >= small_dock_bounds.size.z
+		and int(large_result.get("counts", {}).get("cradle", 0)) > int(small_first.get("counts", {}).get("cradle", 0)),
+		"Dry-dock cradle and footprint scale up with ship bounds."
+	)
+	_check(
+		int(small_first.get("primitive_count", 0)) > 0 and int(large_result.get("primitive_count", 0)) <= limit_primitives
+		and int(small_first.get("counts", {}).get("cradle", 0)) > 0
+		and int(small_first.get("counts", {}).get("gantry", 0)) > 0
+		and int(small_first.get("counts", {}).get("lights", 0)) >= 1
+		and int(small_first.get("counts", {}).get("measurement", 0)) == 1,
+		"Dry dock emits keel cradle, gantry, work lights, and measurement geometry within its primitive cap."
+	)
+	_check(
+		small_dock_bounds.position.x <= small_bounds.position.x + 0.001
+		and small_dock_bounds.position.y <= small_bounds.position.y + 0.001
+		and small_dock_bounds.end.x >= small_bounds.end.x - 0.001
+		and small_dock_bounds.end.y >= small_bounds.end.y - 0.001,
+		"Dry-dock bounds enclose the ship's bounding box."
+	)
+	var capped_config := dry_dock.duplicate(true)
+	(capped_config.get("limits", {}) as Dictionary)["max_primitives"] = 36
+	var capped_result: Dictionary = DryDockBuilderScript.generate(large_bounds, capped_config)
+	_check(
+		int(capped_result.get("primitive_count", 999)) == 36,
+		"Dry-dock primitive cap is enforced from data for oversized ships."
+	)
+
+	var ship_min := DryDockBuilderScript.bounds_min_from(small_bounds)
+	var ship_max := DryDockBuilderScript.bounds_max_from(small_bounds)
+	var dock_min := DryDockBuilderScript.bounds_min_from(small_dock_bounds)
+	var dock_max := DryDockBuilderScript.bounds_max_from(small_dock_bounds)
+	var combined_min := ship_min.min(dock_min)
+	var combined_max := ship_max.max(dock_max)
+	var aspect := 16.0 / 9.0
+	var ship_fit: Dictionary = ShipyardCameraScript.compute_fit(ship_min, ship_max, aspect, Camera3D.PROJECTION_PERSPECTIVE, camera_settings)
+	var combined_fit: Dictionary = ShipyardCameraScript.compute_fit(
+		combined_min, combined_max, aspect, Camera3D.PROJECTION_PERSPECTIVE, camera_settings,
+		float(camera_settings.get("dock_fit_padding", 1.12))
+	)
+	var ortho_fit: Dictionary = ShipyardCameraScript.compute_fit(
+		combined_min, combined_max, aspect, Camera3D.PROJECTION_ORTHOGONAL, camera_settings,
+		float(camera_settings.get("dock_fit_padding", 1.12))
+	)
+	var combined_radius := float(combined_fit.get("radius", 0.0))
+	var perspective_distance := float(combined_fit.get("distance", 0.0))
+	var limiting_half_fov := float(combined_fit.get("limiting_half_fov", 0.0))
+	var ortho_size := float(ortho_fit.get("ortho_size", 0.0))
+	_check(
+		combined_radius > float(ship_fit.get("radius", 0.0))
+		and perspective_distance > float(ship_fit.get("distance", 0.0))
+		and (combined_fit.get("center", Vector3.ZERO) as Vector3).is_equal_approx((combined_min + combined_max) * 0.5),
+		"Fit-to-design frames the combined ship and dry-dock bounds rather than the ship alone."
+	)
+	_check(
+		perspective_distance * sin(limiting_half_fov) >= combined_radius - 0.001
+		and ortho_size >= combined_radius * 2.0 - 0.001
+		and ortho_size * aspect >= combined_radius * 2.0 - 0.001,
+		"Camera fit math covers the combined bounds in both perspective and orthographic projections."
+	)
+
+func _is_valid_hex_color(value: String) -> bool:
+	if not value.begins_with("#") or (value.length() != 7 and value.length() != 9):
+		return false
+	var digits := "0123456789abcdefABCDEF"
+	for index in range(1, value.length()):
+		if digits.find(value[index]) < 0:
+			return false
+	return true
+
+func _is_blue_dominant(value: Color, margin: float) -> bool:
+	return value.b > maxf(value.r, value.g) + margin
+
+func _palette_color(colors: Dictionary, token: String) -> Color:
+	return Color.from_string(str(colors.get(token, "#ff00ff")), Color.MAGENTA)
+
+func _color_distance(first: Color, second: Color) -> float:
+	return Vector3(first.r, first.g, first.b).distance_to(Vector3(second.r, second.g, second.b))
+
+func _collect_palette_refs(value, refs: Array[String]) -> void:
+	if value is Dictionary:
+		for raw_child in (value as Dictionary).values():
+			_collect_palette_refs(raw_child, refs)
+	elif value is Array:
+		for raw_child in value:
+			_collect_palette_refs(raw_child, refs)
+	elif value is String and str(value).begins_with("palette:"):
+		refs.append(str(value).trim_prefix("palette:"))
+
+func _collect_hex_literals(value, findings: Array[String]) -> void:
+	if value is Dictionary:
+		for raw_child in (value as Dictionary).values():
+			_collect_hex_literals(raw_child, findings)
+	elif value is Array:
+		for raw_child in value:
+			_collect_hex_literals(raw_child, findings)
+	elif value is String and str(value).begins_with("#"):
+		findings.append(str(value))
+
+func _find_raw_script_colors(root_paths: Array[String]) -> Array[String]:
+	var files: Array[String] = []
+	for root_path in root_paths:
+		_collect_gd_files(root_path, files)
+	var hex_pattern := RegEx.new()
+	hex_pattern.compile("#[0-9a-fA-F]{6}")
+	var named_pattern := RegEx.new()
+	named_pattern.compile("Color\\.[A-Z_]{2,}")
+	var findings: Array[String] = []
+	for file_path in files:
+		if not FileAccess.file_exists(file_path):
+			continue
+		var lines := FileAccess.get_file_as_string(file_path).split("\n")
+		for index in range(lines.size()):
+			var line := str(lines[index])
+			if line.contains("Color(") or hex_pattern.search(line) != null or named_pattern.search(line) != null:
+				findings.append("%s:%d" % [file_path, index + 1])
+	return findings
+
+func _collect_gd_files(directory_path: String, output: Array[String]) -> void:
+	var directory := DirAccess.open(directory_path)
+	if directory == null:
+		return
+	for raw_file in directory.get_files():
+		var file_name := str(raw_file)
+		if file_name.ends_with(".gd"):
+			output.append(directory_path.path_join(file_name))
+	for raw_directory in directory.get_directories():
+		var child_name := str(raw_directory)
+		if not child_name.begins_with("."):
+			_collect_gd_files(directory_path.path_join(child_name), output)
 
 func _run_graph_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
 	_check(int(shipbuilding.get("schema_version", 0)) == 2, "Shipbuilding data declares schema version 2.")

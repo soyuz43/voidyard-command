@@ -139,7 +139,7 @@ func _build_top_bar(page: VBoxContainer) -> void:
 
 func _build_readonly_banner(page: VBoxContainer) -> void:
 	_readonly_banner = PanelContainer.new()
-	_readonly_banner.add_theme_stylebox_override("panel", UiKit.make_box(Color("#3a2f14"), UiKit.COL_WARN, 1, 8, 10, 6))
+	_readonly_banner.add_theme_stylebox_override("panel", UiKit.make_box(UiKit.token("ui.badge.warn.bg"), UiKit.COL_WARN, 1, 8, 10, 6))
 	_readonly_banner.visible = false
 	page.add_child(_readonly_banner)
 	var row := HBoxContainer.new()
@@ -335,7 +335,7 @@ func _build_slot_card(index: int, design_id: String, state: Dictionary, is_stock
 	var border := UiKit.COL_ACCENT if selected else UiKit.COL_BORDER
 	var bg := UiKit.COL_PANEL_ALT if selected else UiKit.COL_PANEL
 	if status == "missing" or status == "blocked":
-		border = UiKit.COL_DANGER if selected else Color("#8a3a40")
+		border = UiKit.COL_DANGER if selected else UiKit.token("ui.danger.border")
 	card.add_theme_stylebox_override("panel", UiKit.make_box(bg, border, 2 if selected else 1, 10, 10, 8))
 	card.gui_input.connect(_on_slot_card_input.bind(index))
 	var row := HBoxContainer.new()
@@ -392,15 +392,15 @@ func _build_slot_card(index: int, design_id: String, state: Dictionary, is_stock
 	if bool(record.get("is_stock", false)):
 		name_row.add_child(_badge("STOCK", UiKit.COL_ACCENT, UiKit.COL_ACCENT_DARK))
 	var badge_color := UiKit.COL_GOOD
-	var badge_bg := Color("#123d25")
+	var badge_bg := UiKit.token("ui.badge.good.bg")
 	var badge_text := "OK"
 	if status == "warning":
 		badge_color = UiKit.COL_WARN
-		badge_bg = Color("#483716")
+		badge_bg = UiKit.token("ui.badge.warn.bg")
 		badge_text = "WARN"
 	elif status == "blocked":
 		badge_color = UiKit.COL_DANGER
-		badge_bg = Color("#4a1e24")
+		badge_bg = UiKit.token("ui.badge.danger.bg")
 		badge_text = "BLOCKED"
 	name_row.add_child(_badge(badge_text, badge_color, badge_bg))
 	var hull: Dictionary = Catalog.get_hull(str(record.get("hull_class", "")))
@@ -812,11 +812,11 @@ func _badge(text: String, color: Color, bg: Color) -> Label:
 func _style_primary(button: Button) -> void:
 	button.add_theme_stylebox_override("normal", UiKit.make_box(UiKit.COL_ACCENT_DARK, UiKit.COL_ACCENT, 1, 9, 14, 10))
 	button.add_theme_stylebox_override("hover", UiKit.make_box(UiKit.COL_ACCENT_HOVER, UiKit.COL_ACCENT, 2, 9, 14, 10))
-	button.add_theme_stylebox_override("pressed", UiKit.make_box(Color("#0f4b68"), UiKit.COL_ACCENT, 1, 9, 14, 10))
-	button.add_theme_stylebox_override("disabled", UiKit.make_box(Color(0.06, 0.10, 0.14, 0.8), Color(0.18, 0.27, 0.34, 0.8), 1, 9, 14, 10))
-	button.add_theme_color_override("font_color", Color.WHITE)
-	button.add_theme_color_override("font_hover_color", Color.WHITE)
-	button.add_theme_color_override("font_disabled_color", Color(UiKit.COL_MUTED, 0.55))
+	button.add_theme_stylebox_override("pressed", UiKit.make_box(UiKit.COL_ACCENT_DARK, UiKit.COL_ACCENT, 1, 9, 14, 10))
+	button.add_theme_stylebox_override("disabled", UiKit.make_box(UiKit.COL_DISABLED_BG, UiKit.COL_DISABLED_BORDER, 1, 9, 14, 10))
+	button.add_theme_color_override("font_color", UiKit.COL_TEXT_BRIGHT)
+	button.add_theme_color_override("font_hover_color", UiKit.COL_TEXT_BRIGHT)
+	button.add_theme_color_override("font_disabled_color", UiKit.with_alpha(UiKit.COL_MUTED, 0.55))
 
 func _wrapped_label(text: String, font_size: int, color: Color) -> Label:
 	var label := _label(text, font_size, color)

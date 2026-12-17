@@ -214,7 +214,7 @@ func _refresh_all() -> void:
 	var arena := RosterStore.get_arena(arena_id)
 	_arena_preview.configure(arena, arena_id, mode_size)
 	var layout := RosterStore.get_spawn_layout(arena_id, mode_size)
-	_arena_note_label.text = "Arena data: data/arenas.json  |  %s  |  %d blue / %d red spawn points for %dv%d" % [arena_id, (layout.get("blue", []) as Array).size(), (layout.get("red", []) as Array).size(), mode_size, mode_size] if not layout.is_empty() else "No spawn layout for this mode size."
+	_arena_note_label.text = "Arena data: data/arenas.json  |  %s  |  %d player / %d enemy spawn points for %dv%d" % [arena_id, (layout.get("blue", []) as Array).size(), (layout.get("red", []) as Array).size(), mode_size, mode_size] if not layout.is_empty() else "No spawn layout for this mode size."
 	_quick_button.visible = _show_quick_battle
 	var quick := RosterStore.get_quick_battle_config() if _show_quick_battle else {}
 	if _show_quick_battle and bool(quick.get("ok", false)):
@@ -461,11 +461,11 @@ func _unhandled_key_input(event: InputEvent) -> void:
 func _style_primary(button: Button) -> void:
 	button.add_theme_stylebox_override("normal", UiKit.make_box(UiKit.COL_ACCENT_DARK, UiKit.COL_ACCENT, 1, 9, 14, 10))
 	button.add_theme_stylebox_override("hover", UiKit.make_box(UiKit.COL_ACCENT_HOVER, UiKit.COL_ACCENT, 2, 9, 14, 10))
-	button.add_theme_stylebox_override("pressed", UiKit.make_box(Color("#0f4b68"), UiKit.COL_ACCENT, 1, 9, 14, 10))
-	button.add_theme_stylebox_override("disabled", UiKit.make_box(Color(0.06, 0.10, 0.14, 0.8), Color(0.18, 0.27, 0.34, 0.8), 1, 9, 14, 10))
-	button.add_theme_color_override("font_color", Color.WHITE)
-	button.add_theme_color_override("font_hover_color", Color.WHITE)
-	button.add_theme_color_override("font_disabled_color", Color(UiKit.COL_MUTED, 0.55))
+	button.add_theme_stylebox_override("pressed", UiKit.make_box(UiKit.COL_ACCENT_DARK, UiKit.COL_ACCENT, 1, 9, 14, 10))
+	button.add_theme_stylebox_override("disabled", UiKit.make_box(UiKit.COL_DISABLED_BG, UiKit.COL_DISABLED_BORDER, 1, 9, 14, 10))
+	button.add_theme_color_override("font_color", UiKit.COL_TEXT_BRIGHT)
+	button.add_theme_color_override("font_hover_color", UiKit.COL_TEXT_BRIGHT)
+	button.add_theme_color_override("font_disabled_color", UiKit.with_alpha(UiKit.COL_MUTED, 0.55))
 
 func _label(text: String, font_size: int, color: Color) -> Label:
 	var label := Label.new()

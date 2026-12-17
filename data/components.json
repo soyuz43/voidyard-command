@@ -129,7 +129,7 @@
       "crew": 1,
       "cost": 180,
       "build_time": 2,
-      "color": "#59e6ff"
+      "color": "palette:fx.weapon.laser"
     },
     {
       "id": "plasma_battery",
@@ -152,7 +152,7 @@
       "crew": 2,
       "cost": 360,
       "build_time": 4,
-      "color": "#ff5bc8"
+      "color": "palette:fx.weapon.plasma"
     },
     {
       "id": "rail_cannon",
@@ -175,7 +175,7 @@
       "crew": 4,
       "cost": 520,
       "build_time": 5,
-      "color": "#ffc857"
+      "color": "palette:fx.weapon.rail"
     },
     {
       "id": "missile_pod",
@@ -198,7 +198,7 @@
       "crew": 2,
       "cost": 430,
       "build_time": 4,
-      "color": "#ff8747"
+      "color": "palette:fx.weapon.missile"
     },
     {
       "id": "ceramic_plating",

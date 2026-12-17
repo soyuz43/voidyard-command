@@ -66,8 +66,8 @@ static func effective_girder(girder_type: String, material_id: String, config: D
 		"stiffness_multiplier": stiffness_multiplier,
 		"has_endurance_limit": bool(material.get("has_endurance_limit", false)),
 		"endurance_threshold": float(material.get("endurance_threshold", 0.0)),
-		"color": str(girder.get("color", material.get("color", "#ffffff"))),
-		"material_color": str(material.get("color", "#ffffff")),
+		"color": PaletteData.resolved_hex(str(girder.get("color", material.get("color", "palette:ship.material.steel"))), PaletteData.hex("ship.material.steel")),
+		"material_color": PaletteData.resolved_hex(str(material.get("color", "palette:ship.material.steel")), PaletteData.hex("ship.material.steel")),
 		"visual_thickness": float(girder.get("visual_thickness", 0.1))
 	}
 
@@ -88,7 +88,7 @@ static func panel_properties(material_id: String, thickness: float, length: floa
 		"mass": mass,
 		"armor": armor,
 		"cost": cost,
-		"color": str(material.get("color", "#ffffff"))
+		"color": PaletteData.resolved_hex(str(material.get("color", "palette:ship.material.steel")), PaletteData.hex("ship.material.steel"))
 	}
 
 static func classify_stress(material_id: String, stress_ratio: float, config: Dictionary = {}) -> String:
@@ -109,13 +109,13 @@ static func stress_color(classification: String, config: Dictionary = {}) -> Col
 	var stress_config: Dictionary = load_config(config).get("stress", {})
 	match classification:
 		"safe":
-			return Color.from_string(str(stress_config.get("safe_color", "#53d18b")), Color.GREEN)
+			return PaletteData.resolve(str(stress_config.get("safe_color", "palette:ship.stress.safe")), PaletteData.color("ship.stress.safe"))
 		"marginal":
-			return Color.from_string(str(stress_config.get("marginal_color", "#f3c94f")), Color.YELLOW)
+			return PaletteData.resolve(str(stress_config.get("marginal_color", "palette:ship.stress.marginal")), PaletteData.color("ship.stress.marginal"))
 		"overstressed":
-			return Color.from_string(str(stress_config.get("overstressed_color", "#f05a5a")), Color.RED)
+			return PaletteData.resolve(str(stress_config.get("overstressed_color", "palette:ship.stress.overstressed")), PaletteData.color("ship.stress.overstressed"))
 		_:
-			return Color.WHITE
+			return PaletteData.color("ui.text")
 
 static func fatigue_config(config: Dictionary = {}) -> Dictionary:
 	return load_config(config).get("fatigue", {})

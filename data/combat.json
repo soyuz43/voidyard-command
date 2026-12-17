@@ -141,15 +141,15 @@
       "heavy_damage_threshold": 70.0
     },
     "debug": {
-      "integrity_low_color": "#f05a5a",
-      "integrity_mid_color": "#f3c94f",
-      "integrity_high_color": "#53d18b",
+      "integrity_low_color": "palette:ui.danger",
+      "integrity_mid_color": "palette:ui.warn",
+      "integrity_high_color": "palette:ui.good",
       "integrity_mid_ratio": 0.5,
       "integrity_high_ratio": 0.75,
-      "panel_intact_color": "#53d7ff",
-      "panel_breached_color": "#ffc857",
-      "panel_destroyed_color": "#f05a5a",
-      "island_colors": ["#53d18b", "#ffc857", "#66d9ff", "#ff7ac8", "#c7a8ff"],
+      "panel_intact_color": "palette:fx.panel.intact",
+      "panel_breached_color": "palette:fx.panel.breached",
+      "panel_destroyed_color": "palette:ui.danger",
+      "island_colors": ["palette:fx.island.1", "palette:fx.island.2", "palette:fx.island.3", "palette:fx.island.4", "palette:fx.island.5"],
       "detached_velocity_scale": 2.0,
       "hover_max_distance": 12.0,
       "island_marker_radius": 0.35

@@ -121,7 +121,7 @@ static func build(parent: Node3D, options: Dictionary) -> Dictionary:
 		var core_id := MaterialLibraryScript.get_core_node_id(config)
 		for node_id in _sorted_keys(node_positions):
 			var position: Vector3 = node_positions[node_id] - offset
-			var color := Color.from_string(str(joint_config.get("core_color", "#f3c94f")), Color("#f3c94f")) if node_id == core_id else Color.from_string(str(joint_config.get("color", "#cfe3f2")), Color("#cfe3f2"))
+			var color := PaletteData.resolve(str(joint_config.get("core_color", "palette:ship.joint.core")), PaletteData.color("ship.joint.core")) if node_id == core_id else PaletteData.resolve(str(joint_config.get("color", "palette:ship.joint")), PaletteData.color("ship.joint"))
 			if selection_type == "node" and selection_id == node_id:
 				color = _selection_color(visuals)
 			var joint := _make_joint(joint_config, color, detail)
@@ -166,25 +166,25 @@ static func _sorted_keys(entries: Dictionary) -> Array[String]:
 	return keys
 
 static func _selection_color(visuals: Dictionary) -> Color:
-	return Color.from_string(str(visuals.get("selection", {}).get("color", "#7df9ff")), Color("#7df9ff"))
+	return PaletteData.resolve(str(visuals.get("selection", {}).get("color", "palette:ship.selection")), PaletteData.color("ship.selection"))
 
 static func _girder_profile(visuals: Dictionary, girder_type: String) -> Dictionary:
 	var profiles: Dictionary = visuals.get("girder_profiles", {})
 	if profiles.has(girder_type):
 		return profiles[girder_type]
-	return profiles.get("i_beam", {"shape": "box", "width": 0.2, "depth": 0.2, "color": "#78a9c8"})
+	return profiles.get("i_beam", {"shape": "box", "width": 0.2, "depth": 0.2, "color": "palette:ship.girder.i_beam"})
 
 static func _material_treatment(visuals: Dictionary, material_id: String) -> Dictionary:
 	var treatments: Dictionary = visuals.get("material_treatments", {})
 	if treatments.has(material_id):
 		return treatments[material_id]
-	return treatments.get("steel", {"tint": "#6f8194", "tint_strength": 0.3, "brightness": 0.85, "metallic": 0.7, "roughness": 0.45})
+	return treatments.get("steel", {"tint": "palette:ship.material.steel", "tint_strength": 0.3, "brightness": 0.85, "metallic": 0.7, "roughness": 0.45})
 
 static func girder_color(visuals: Dictionary, girder_type: String, material_id: String, team_color = null) -> Color:
 	var profile := _girder_profile(visuals, girder_type)
 	var treatment := _material_treatment(visuals, material_id)
-	var base := Color.from_string(str(profile.get("color", "#78a9c8")), Color("#78a9c8"))
-	var tint := Color.from_string(str(treatment.get("tint", "#ffffff")), Color.WHITE)
+	var base := PaletteData.resolve(str(profile.get("color", "palette:ship.girder.i_beam")), PaletteData.color("ship.girder.i_beam"))
+	var tint := PaletteData.resolve(str(treatment.get("tint", "palette:ship.material.steel")), PaletteData.color("ship.material.steel"))
 	var color := base.lerp(tint, clampf(float(treatment.get("tint_strength", 0.3)), 0.0, 1.0))
 	# Adjust value and saturation in HSV so the girder type keeps its hue: a
 	# bright aluminum girder must still read as the same girder type as its
@@ -200,21 +200,21 @@ static func girder_color(visuals: Dictionary, girder_type: String, material_id: 
 static func team_color(config: Dictionary, team: int) -> Color:
 	var visuals: Dictionary = MaterialLibraryScript.load_config(config).get("visuals", {})
 	var team_config: Dictionary = visuals.get("team", {})
-	var fallback := Color("#38c7ff") if team == 0 else Color("#ff6157")
+	var fallback := PaletteData.color("ship.team.player") if team == 0 else PaletteData.color("ship.team.enemy")
 	var key := "player_color" if team == 0 else "enemy_color"
 	var raw := str(team_config.get(key, ""))
 	if raw.is_empty():
 		return fallback
-	return Color.from_string(raw, fallback)
+	return PaletteData.resolve(raw, fallback)
 
 static func team_label_color(visuals: Dictionary, team: int) -> Color:
 	var team_config: Dictionary = visuals.get("team", {})
-	var fallback := Color("#4fd3ff") if team == 0 else Color("#ff6f73")
+	var fallback := PaletteData.color("ship.team.player.label") if team == 0 else PaletteData.color("ship.team.enemy.label")
 	var key := "player_label_color" if team == 0 else "enemy_label_color"
 	var raw := str(team_config.get(key, ""))
 	if raw.is_empty():
 		return fallback
-	return Color.from_string(raw, fallback)
+	return PaletteData.resolve(raw, fallback)
 
 static func _material_for(visuals: Dictionary, girder_type: String, material_id: String, team_color, cache: Dictionary) -> StandardMaterial3D:
 	var key := "%s|%s|%s" % [girder_type, material_id, str(team_color)]
@@ -302,6 +302,9 @@ static func _segment_transform(from: Vector3, to: Vector3) -> Transform3D:
 	var y_axis := direction.cross(x_axis).normalized()
 	return Transform3D(Basis(x_axis, y_axis, direction), (from + to) * 0.5)
 
+static func segment_transform(from: Vector3, to: Vector3) -> Transform3D:
+	return _segment_transform(from, to)
+
 static func _build_panel(metric: Dictionary, visuals: Dictionary, detail: String, team_color, offset: Vector3, centroid: Vector3, cache: Dictionary) -> Node3D:
 	var half: Vector3 = metric.get("half_extents", Vector3.ZERO)
 	if half.x <= EPSILON or half.y <= EPSILON:
@@ -323,12 +326,12 @@ static func _build_panel(metric: Dictionary, visuals: Dictionary, detail: String
 	var material: StandardMaterial3D = cache.get(key, null)
 	if material == null:
 		material = StandardMaterial3D.new()
-		var base := Color.from_string(str(panel_config.get("outer_color" if outward else "inner_color", "#7d9db8")), Color("#7d9db8"))
-		var tint := Color.from_string(str(treatment.get("tint", "#ffffff")), Color.WHITE)
+		var base := PaletteData.resolve(str(panel_config.get("outer_color" if outward else "inner_color", "palette:ship.panel.outer")), PaletteData.color("ship.panel.outer"))
+		var tint := PaletteData.resolve(str(treatment.get("tint", "palette:ship.material.steel")), PaletteData.color("ship.material.steel"))
 		var color := base.lerp(tint, clampf(float(treatment.get("tint_strength", 0.3)) * 0.6, 0.0, 1.0))
 		if team_color is Color:
 			color = color.lerp(team_color, clampf(float(visuals.get("team", {}).get("tint_strength", 0.4)) * 0.8, 0.0, 1.0))
-		material.albedo_color = Color(color.r, color.g, color.b, clampf(float(panel_config.get("alpha", 1.0)), 0.0, 1.0))
+		material.albedo_color = PaletteData.with_alpha(color, float(panel_config.get("alpha", 1.0)))
 		material.metallic = clampf(float(panel_config.get("metallic", 0.58)), 0.0, 1.0)
 		material.roughness = clampf(float(panel_config.get("roughness", 0.44)), 0.0, 1.0)
 		if material.albedo_color.a < 0.999:
@@ -342,7 +345,7 @@ static func _build_panel(metric: Dictionary, visuals: Dictionary, detail: String
 		var skin_material: StandardMaterial3D = cache.get(skin_key, null)
 		if skin_material == null:
 			skin_material = StandardMaterial3D.new()
-			var skin_color := Color.from_string(str(panel_config.get("outer_skin_color", "#b9d6ea")), Color("#b9d6ea"))
+			var skin_color := PaletteData.resolve(str(panel_config.get("outer_skin_color", "palette:ship.panel.skin")), PaletteData.color("ship.panel.skin"))
 			if team_color is Color:
 				skin_color = skin_color.lerp(team_color, 0.35)
 			skin_material.albedo_color = skin_color
@@ -359,12 +362,12 @@ static func _build_panel(metric: Dictionary, visuals: Dictionary, detail: String
 static func _build_module(module: Dictionary, ordinal: int, visuals: Dictionary, detail: String, team_color, offset: Vector3, cache: Dictionary) -> Node3D:
 	var category := str(module.get("category", "utility"))
 	var shapes: Dictionary = visuals.get("modules", {})
-	var spec: Dictionary = shapes.get(category, shapes.get("utility", {"shape": "slab", "size": [0.24, 0.24, 0.24], "color": "#d6e8f5"}))
+	var spec: Dictionary = shapes.get(category, shapes.get("utility", {"shape": "slab", "size": [0.24, 0.24, 0.24], "color": "palette:ship.module.utility"}))
 	var size_array: Array = spec.get("size", [0.24, 0.24, 0.24])
 	var size := Vector3(float(size_array[0]), float(size_array[1]), float(size_array[2]))
 	if category == "weapon":
 		size *= _weapon_scale(spec, module)
-	var color := Color.from_string(str(spec.get("color", "#d6e8f5")), Color("#d6e8f5"))
+	var color := PaletteData.resolve(str(spec.get("color", "palette:ship.module.utility")), PaletteData.color("ship.module.utility"))
 	if team_color is Color and category != "weapon":
 		color = color.lerp(team_color, 0.25)
 	var key := "module|%s|%s" % [category, str(team_color)]
@@ -503,8 +506,8 @@ static func _build_silhouette(node_positions: Dictionary, visuals: Dictionary, o
 	fill_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	fill_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	fill_material.cull_mode = BaseMaterial3D.CULL_DISABLED
-	var fill_color := Color.from_string(str(config.get("fill_color", "#1f4468")), Color("#1f4468"))
-	fill_material.albedo_color = Color(fill_color.r, fill_color.g, fill_color.b, clampf(float(config.get("fill_alpha", 0.38)), 0.0, 1.0))
+	var fill_color := PaletteData.resolve(str(config.get("fill_color", "palette:ship.hull.fill")), PaletteData.color("ship.hull.fill"))
+	fill_material.albedo_color = PaletteData.with_alpha(fill_color, float(config.get("fill_alpha", 0.38)))
 	fill_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES, fill_material)
 	for index in range(1, hull.size() - 1):
 		for corner in [hull[0], hull[index], hull[index + 1]]:
@@ -520,8 +523,8 @@ static func _build_silhouette(node_positions: Dictionary, visuals: Dictionary, o
 	var outline_material := StandardMaterial3D.new()
 	outline_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	outline_material.cull_mode = BaseMaterial3D.CULL_DISABLED
-	var outline_color := Color.from_string(str(config.get("outline_color", "#8fdcff")), Color("#8fdcff"))
-	outline_material.albedo_color = Color(outline_color.r, outline_color.g, outline_color.b, clampf(float(config.get("outline_alpha", 0.95)), 0.0, 1.0))
+	var outline_color := PaletteData.resolve(str(config.get("outline_color", "palette:ship.hull.outline")), PaletteData.color("ship.hull.outline"))
+	outline_material.albedo_color = PaletteData.with_alpha(outline_color, float(config.get("outline_alpha", 0.95)))
 	outline_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	var band := maxf(float(config.get("outline_width", 0.07)), 0.01)
 	var outline_lift := maxf(float(config.get("outline_lift", 0.24)), 0.02)
@@ -623,6 +626,4 @@ static func tint_holder(holder: Node3D, color: Color, emission: float) -> void:
 			(child as MeshInstance3D).material_override = material
 		elif child is Node3D:
 			tint_holder(child, color, emission)
-
-
 
