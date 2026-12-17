@@ -1,5 +1,48 @@
 # Changelog
 
+## [0.6.0] - 2026-12-16
+
+### Added
+
+- First-class design library backed by `user://designs.json` (schema v3): named designs with immutable IDs, hull class, nested v2 blueprint, tags, notes, favorite flag, timestamps, deterministic ordering, and CRUD (`create_design`, `save_designs`, `rename_design`, `duplicate_design`, `delete_design`, metadata updates).
+- `RosterStore` autoload owning all `user://` design/fleet IO, stable ID allocation, validation, summary aggregation, compare-mode deltas, reference integrity, session memory, and battle-config construction. `ShipCalculator` remains the single stat source for per-design analysis and fleet totals.
+- Legacy migration from `user://shipyard_designs.json` (v2 per-hull blueprints) to `user://designs.json` (v3 design records). Migration preserves the nested blueprint, leaves the original file untouched, and is idempotent.
+- `user://fleets.json` (schema v1) fleet records with `slot_count`, ordered design-ID slots, empty-slot support, stock protection, duplicate/reference tracking, and validation.
+- Read-only stock data in `data/designs_stock.json` (three stock hull designs) and `data/fleets_stock.json` (at least one stock fleet per supported mode size plus Quick Battle configuration).
+- Design Library screen with live `ShipVisualBuilder` SubViewport thumbnails, search/hull/favorite filters, name/hull/modified/cost/favorite sorting, validation badges, favorite/rename/duplicate/delete/notes/tags actions, and 2-3 design compare mode with direction-aware deltas.
+- Fleet Roster screen with three-region layout (searchable design library, slot cards, summary/validation/notes), size-driven creation (2/3/4), slot add/replace/remove/reorder, duplicate-slot allowance, stock-fleet read-only protection, and deploy gating.
+- Data-driven mode sizes and arena spawn layouts in `data/arenas.json` for 2v2, 3v3, and 4v4, with symmetric blue/red positions and opposing yaws.
+- Deploy screen with matching-size enemy filtering (stock and own fleets), arena preview, derived `NvN` display, and Launch.
+- Battle spawn now reads the player and enemy fleet rosters and builds each ship from its referenced design blueprint. Victory/defeat, HUD counts, and post-battle loss attribution are N-ship generic and report losses by design name.
+- Post-battle overlay actions: Rematch, Change Enemy, Battle Log, and Return to Menu.
+- Main menu, Design Library navigation, Quick Battle, and last-used design/fleet/enemy-fleet memory in `user://session.json`.
+- Reusable `ModalDialog`, `DesignCard`, `DesignLibraryList`, `DesignThumbnail`, and `ArenaPreview` UI components.
+- Fleet-management GUI verification harness (`tests/fleet_gui_verification.gd` / `.tscn`) with click-through captures under `.userdata/captures/`.
+
+### Changed
+
+- Shipyard now edits a selected design record rather than a per-hull slot. Stock designs open as read-only previews with **Duplicate to edit**; Save As and Duplicate create fresh records while preserving the source and fleet references.
+- Unsaved shipyard and fleet edits trigger Save / Discard / Cancel prompts before switching designs/fleets, leaving the screen, or deploying.
+- Design deletion of referenced designs is blocked with the referencing fleet list and a **Remove from fleets and delete** option that leaves slots empty. Stock designs and stock fleets cannot be deleted.
+- Dangling design references in fleet files load with visible invalid-slot warnings and block deployment instead of crashing or being silently dropped.
+- Mode sizes are derived from arena data rather than hardcoded. Battle spawn loops, victory checks, HUD counts, and AI target selection operate over N ships; the legacy 2v2 trial config remains as a compatibility adapter.
+- Fleet cost is displayed and summed in roster/deploy UI but is not enforced; no economy or budget system was added.
+- F3 telemetry/HUD labels the active `NvN` fleet matchup.
+
+### Tests
+
+- Formula suite extended from 263 to **302** checks: stock data, migration losslessness/idempotence, stable IDs, copy-on-write independence, stock-duplicate metadata cleanup, fleet validation and summaries, deletion policy, dangling references, compare deltas, spawn layouts for sizes 2/3/4, and Quick Battle config.
+- Runtime suite extended from 183 to **232** checks: end-to-end design library persistence, stock read-only preview and duplicate-to-edit, dirty prompts, fleet roster editing/reload, referenced-design deletion and repair, 2v2/3v3/4v4 roster-faithful deployment and resolution with loss attribution, post-battle navigation, Quick Battle, and session memory.
+
+### Migration
+
+- On first load without `user://designs.json`, `RosterStore` reads `user://shipyard_designs.json` v2, creates one v3 design record per existing hull blueprint (`migrated_<hull>` ID, original name or hull default, `migrated` tag, `is_stock: false`), writes `designs.json`, and leaves the legacy file untouched. Subsequent launches do not re-migrate because `designs.json` now exists.
+- Existing v1 slot blueprints inside legacy data continue to migrate to v2 graph blueprints through `BlueprintSerializer.migrate_v1()` before being stored inside a v3 design record.
+
+### Non-Goals Preserved
+
+- No changes to strategic layer, economy, planets, production, tech, campaign AI, combat mechanics, modules, hull classes, or arena count.
+
 ## [0.5.0] - 2026-12-16
 
 ### Added

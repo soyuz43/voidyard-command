@@ -1,0 +1,53 @@
+{
+	"schema_version": 1,
+	"quick_battle": {
+		"player_fleet_id": "stock_fleet_2_picket",
+		"enemy_fleet_id": "stock_fleet_2_battleline"
+	},
+	"fleets": [
+		{
+			"id": "stock_fleet_2_picket",
+			"name": "Picket Patrol",
+			"is_stock": true,
+			"slot_count": 2,
+			"slots": ["stock_kestrel_corvette", "stock_bastion_frigate"],
+			"notes": "Fast picket screening a line frigate. Stock 2v2 opponent.",
+			"favorite": false,
+			"created_at": "2026-01-01T00:00:00Z",
+			"updated_at": "2026-01-01T00:00:00Z"
+		},
+		{
+			"id": "stock_fleet_2_battleline",
+			"name": "Bastion Battleline",
+			"is_stock": true,
+			"slot_count": 2,
+			"slots": ["stock_bastion_frigate", "stock_bastion_frigate"],
+			"notes": "Two balanced line frigates. Stock 2v2 opponent.",
+			"favorite": false,
+			"created_at": "2026-01-01T00:00:00Z",
+			"updated_at": "2026-01-01T00:00:00Z"
+		},
+		{
+			"id": "stock_fleet_3_line",
+			"name": "Line Squadron",
+			"is_stock": true,
+			"slot_count": 3,
+			"slots": ["stock_kestrel_corvette", "stock_bastion_frigate", "stock_bastion_frigate"],
+			"notes": "A picket corvette and two line frigates. Stock 3v3 opponent.",
+			"favorite": false,
+			"created_at": "2026-01-01T00:00:00Z",
+			"updated_at": "2026-01-01T00:00:00Z"
+		},
+		{
+			"id": "stock_fleet_4_taskforce",
+			"name": "Leviathan Task Force",
+			"is_stock": true,
+			"slot_count": 4,
+			"slots": ["stock_kestrel_corvette", "stock_bastion_frigate", "stock_leviathan_destroyer", "stock_leviathan_destroyer"],
+			"notes": "Screening corvette, line frigate, and two capital destroyers. Stock 4v4 opponent.",
+			"favorite": false,
+			"created_at": "2026-01-01T00:00:00Z",
+			"updated_at": "2026-01-01T00:00:00Z"
+		}
+	]
+}

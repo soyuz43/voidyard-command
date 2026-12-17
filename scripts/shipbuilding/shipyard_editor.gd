@@ -39,6 +39,7 @@ var selection_type: String = ""
 var selection_id: String = ""
 var debug_enabled: bool = false
 var silhouette_enabled: bool = false
+var read_only: bool = false
 var hover_text: String = ""
 var hover_type: String = ""
 var hover_id: String = ""
@@ -130,11 +131,23 @@ func set_design(p_design: ShipDesign) -> void:
 	_fit_camera_to_design()
 	_rebuild_visuals()
 
+func set_read_only(value: bool) -> void:
+	read_only = value
+	if read_only:
+		active_tool = TOOL_SELECT
+		_edge_start_node = ""
+	_update_status_banner()
+
 func set_stats(p_stats: Dictionary) -> void:
 	stats = p_stats
 	_rebuild_visuals()
 
 func set_tool(tool: String) -> void:
+	if read_only and tool != TOOL_SELECT:
+		active_tool = TOOL_SELECT
+		_edge_start_node = ""
+		_update_status_banner()
+		return
 	if TOOL_LABELS.has(tool):
 		active_tool = tool
 		_edge_start_node = ""
@@ -164,7 +177,7 @@ func clear_selection() -> void:
 	select_object("", "")
 
 func add_node_at_grid(position: Vector3) -> Dictionary:
-	if design == null:
+	if design == null or read_only:
 		return {}
 	_push_undo()
 	var node := _graph.add_node(position)
@@ -176,7 +189,7 @@ func add_node_at_grid(position: Vector3) -> Dictionary:
 	return node
 
 func add_edge_between(node_a: String, node_b: String, material_id: String = "", girder_type: String = "") -> Dictionary:
-	if design == null:
+	if design == null or read_only:
 		return {}
 	_push_undo()
 	var material := material_id if not material_id.is_empty() else selected_material
@@ -190,7 +203,7 @@ func add_edge_between(node_a: String, node_b: String, material_id: String = "", 
 	return edge
 
 func plate_edge(edge_id: String, face: String = "", material_id: String = "", thickness: float = -1.0) -> Dictionary:
-	if design == null:
+	if design == null or read_only:
 		return {}
 	_push_undo()
 	var resolved_face := face if not face.is_empty() else selected_panel_face
@@ -205,7 +218,7 @@ func plate_edge(edge_id: String, face: String = "", material_id: String = "", th
 	return panel
 
 func mount_module(node_id: String, component_id: String = "", normal_face: String = "") -> Dictionary:
-	if design == null:
+	if design == null or read_only:
 		return {}
 	_push_undo()
 	var component := component_id if not component_id.is_empty() else selected_module_type
@@ -219,6 +232,8 @@ func mount_module(node_id: String, component_id: String = "", normal_face: Strin
 	return module
 
 func update_selected_edge(material_id: String, girder_type: String) -> bool:
+	if read_only:
+		return false
 	if selection_type != "edge" or selection_id.is_empty():
 		return false
 	if MaterialLibrary.effective_girder(girder_type, material_id, config).is_empty():
@@ -235,6 +250,8 @@ func update_selected_edge(material_id: String, girder_type: String) -> bool:
 	return true
 
 func update_selected_panel(face: String, material_id: String, thickness: float) -> bool:
+	if read_only:
+		return false
 	if selection_type != "panel" or selection_id.is_empty():
 		return false
 	var panel_index := -1
@@ -253,6 +270,8 @@ func update_selected_panel(face: String, material_id: String, thickness: float) 
 	return true
 
 func update_selected_module(component_id: String, normal_face: String) -> bool:
+	if read_only:
+		return false
 	if selection_type != "module" or selection_id.is_empty() or component_id.is_empty():
 		return false
 	var normal := SkeletonGraph.face_normal(normal_face)
@@ -272,6 +291,8 @@ func update_selected_module(component_id: String, normal_face: String) -> bool:
 	return true
 
 func delete_selection() -> bool:
+	if read_only:
+		return false
 	if selection_type.is_empty() or selection_id.is_empty():
 		return false
 	_push_undo()
@@ -295,7 +316,7 @@ func delete_selection() -> bool:
 	return true
 
 func undo() -> bool:
-	if _undo_stack.is_empty() or design == null:
+	if read_only or _undo_stack.is_empty() or design == null:
 		return false
 	_redo_stack.append(_snapshot())
 	var snapshot: Dictionary = _undo_stack.pop_back()
@@ -303,7 +324,7 @@ func undo() -> bool:
 	return true
 
 func redo() -> bool:
-	if _redo_stack.is_empty() or design == null:
+	if read_only or _redo_stack.is_empty() or design == null:
 		return false
 	_undo_stack.append(_snapshot())
 	var snapshot: Dictionary = _redo_stack.pop_back()
@@ -480,6 +501,12 @@ func _handle_left_click(screen_position: Vector2) -> void:
 	if design == null:
 		return
 	var hit := hit_test(screen_position)
+	if read_only:
+		if hit.is_empty():
+			clear_selection()
+		else:
+			select_object(str(hit.get("type", "")), str(hit.get("id", "")))
+		return
 	match active_tool:
 		TOOL_SELECT:
 			if hit.is_empty():
@@ -624,6 +651,8 @@ func _update_status_banner() -> void:
 	var suffix := ""
 	if not _edge_start_node.is_empty():
 		suffix = " | edge start: %s" % _edge_start_node
+	if read_only:
+		suffix = " | READ-ONLY PREVIEW"
 	_status_banner.text = "%s | depth Z %.2f | grid %.2f%s" % [str(TOOL_LABELS.get(active_tool, active_tool)), depth_offset, grid_unit, suffix]
 
 func _rebuild_visuals() -> void:

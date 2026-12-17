@@ -1,0 +1,2357 @@
+{
+	"designs": [
+		{
+			"blueprint": {
+				"edges": [
+					{
+						"a": "n001",
+						"b": "n003",
+						"girder_type": "i_beam",
+						"id": "e001",
+						"material": "steel",
+						"section_rating": 180000.0
+					},
+					{
+						"a": "n002",
+						"b": "n004",
+						"girder_type": "i_beam",
+						"id": "e002",
+						"material": "steel",
+						"section_rating": 180000.0
+					},
+					{
+						"a": "n003",
+						"b": "n005",
+						"girder_type": "i_beam",
+						"id": "e003",
+						"material": "steel",
+						"section_rating": 180000.0
+					},
+					{
+						"a": "n005",
+						"b": "n007",
+						"girder_type": "i_beam",
+						"id": "e004",
+						"material": "steel",
+						"section_rating": 180000.0
+					},
+					{
+						"a": "n006",
+						"b": "n008",
+						"girder_type": "i_beam",
+						"id": "e005",
+						"material": "steel",
+						"section_rating": 180000.0
+					},
+					{
+						"a": "n007",
+						"b": "n009",
+						"girder_type": "i_beam",
+						"id": "e006",
+						"material": "steel",
+						"section_rating": 180000.0
+					},
+					{
+						"a": "n008",
+						"b": "n010",
+						"girder_type": "i_beam",
+						"id": "e007",
+						"material": "steel",
+						"section_rating": 180000.0
+					},
+					{
+						"a": "n001",
+						"b": "n002",
+						"girder_type": "i_beam",
+						"id": "e008",
+						"material": "steel",
+						"section_rating": 180000.0
+					},
+					{
+						"a": "n005",
+						"b": "n006",
+						"girder_type": "i_beam",
+						"id": "e009",
+						"material": "steel",
+						"section_rating": 180000.0
+					},
+					{
+						"a": "n011",
+						"b": "n001",
+						"girder_type": "cross_brace",
+						"id": "e010",
+						"material": "aluminum",
+						"section_rating": 72000.0
+					},
+					{
+						"a": "n011",
+						"b": "n002",
+						"girder_type": "cross_brace",
+						"id": "e011",
+						"material": "aluminum",
+						"section_rating": 72000.0
+					},
+					{
+						"a": "core",
+						"b": "n005",
+						"girder_type": "cross_brace",
+						"id": "e012",
+						"material": "aluminum",
+						"section_rating": 72000.0
+					},
+					{
+						"a": "core",
+						"b": "n006",
+						"girder_type": "cross_brace",
+						"id": "e013",
+						"material": "aluminum",
+						"section_rating": 72000.0
+					}
+				],
+				"fatigue": {},
+				"grid_unit": 0.5,
+				"hull_class": "kestrel_corvette",
+				"modules": [
+					{
+						"id": "m001",
+						"node": "n002",
+						"normal": [
+							0.0,
+							0.0,
+							1.0
+						],
+						"type": "ceramic_plating"
+					},
+					{
+						"id": "m002",
+						"node": "n011",
+						"normal": [
+							1.0,
+							0.0,
+							0.0
+						],
+						"type": "ion_drive"
+					},
+					{
+						"id": "m003",
+						"node": "n011",
+						"normal": [
+							1.0,
+							0.0,
+							0.0
+						],
+						"type": "ion_drive"
+					},
+					{
+						"id": "m004",
+						"node": "core",
+						"normal": [
+							0.0,
+							1.0,
+							0.0
+						],
+						"type": "fusion_core"
+					},
+					{
+						"id": "m005",
+						"node": "n001",
+						"normal": [
+							0.0,
+							1.0,
+							0.0
+						],
+						"type": "deflector_mk1"
+					},
+					{
+						"id": "m006",
+						"node": "n005",
+						"normal": [
+							0.0,
+							1.0,
+							0.0
+						],
+						"type": "targeting_uplink"
+					},
+					{
+						"id": "m007",
+						"node": "n009",
+						"normal": [
+							1.0,
+							0.0,
+							0.0
+						],
+						"type": "pulse_laser"
+					},
+					{
+						"id": "m008",
+						"node": "n007",
+						"normal": [
+							1.0,
+							0.0,
+							0.0
+						],
+						"type": "pulse_laser"
+					}
+				],
+				"nodes": [
+					{
+						"id": "core",
+						"pos": [
+							0.0,
+							0.0,
+							0.0
+						]
+					},
+					{
+						"id": "n001",
+						"pos": [
+							-2.0,
+							0.5,
+							0.0
+						]
+					},
+					{
+						"id": "n002",
+						"pos": [
+							-2.0,
+							-0.5,
+							0.0
+						]
+					},
+					{
+						"id": "n003",
+						"pos": [
+							-1.0,
+							0.5,
+							0.0
+						]
+					},
+					{
+						"id": "n004",
+						"pos": [
+							-1.0,
+							-0.5,
+							0.0
+						]
+					},
+					{
+						"id": "n005",
+						"pos": [
+							0.0,
+							0.5,
+							0.0
+						]
+					},
+					{
+						"id": "n006",
+						"pos": [
+							0.0,
+							-0.5,
+							0.0
+						]
+					},
+					{
+						"id": "n007",
+						"pos": [
+							1.0,
+							0.5,
+							0.0
+						]
+					},
+					{
+						"id": "n008",
+						"pos": [
+							1.0,
+							-0.5,
+							0.0
+						]
+					},
+					{
+						"id": "n009",
+						"pos": [
+							2.0,
+							0.0,
+							0.0
+						]
+					},
+					{
+						"id": "n010",
+						"pos": [
+							2.0,
+							0.0,
+							0.0
+						]
+					},
+					{
+						"id": "n011",
+						"pos": [
+							-2.0,
+							0.0,
+							0.0
+						]
+					}
+				],
+				"panels": [
+					{
+						"edge": "e001",
+						"face": "+z",
+						"id": "p001",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e001",
+						"face": "-z",
+						"id": "p002",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e002",
+						"face": "+z",
+						"id": "p003",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e002",
+						"face": "-z",
+						"id": "p004",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e003",
+						"face": "+z",
+						"id": "p005",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e003",
+						"face": "-z",
+						"id": "p006",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e004",
+						"face": "+z",
+						"id": "p007",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e004",
+						"face": "-z",
+						"id": "p008",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e005",
+						"face": "+z",
+						"id": "p009",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e005",
+						"face": "-z",
+						"id": "p010",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e006",
+						"face": "+z",
+						"id": "p011",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e006",
+						"face": "-z",
+						"id": "p012",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e007",
+						"face": "+z",
+						"id": "p013",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e007",
+						"face": "-z",
+						"id": "p014",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e008",
+						"face": "-x",
+						"id": "p015",
+						"material": "steel",
+						"thickness": 0.1
+					}
+				],
+				"version": 2
+			},
+			"created_at": "2026-01-01T00:00:00Z",
+			"favorite": false,
+			"hull_class": "kestrel_corvette",
+			"id": "stock_kestrel_corvette",
+			"is_stock": true,
+			"name": "Kestrel Skirmisher",
+			"notes": "Read-only stock design built from the standard Kestrel-class Corvette frame.",
+			"tags": [
+				"stock",
+				"picket",
+				"fast"
+			],
+			"updated_at": "2026-01-01T00:00:00Z"
+		},
+		{
+			"blueprint": {
+				"edges": [
+					{
+						"a": "n001",
+						"b": "n003",
+						"girder_type": "keel_beam",
+						"id": "e001",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n002",
+						"b": "n004",
+						"girder_type": "keel_beam",
+						"id": "e002",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n003",
+						"b": "n005",
+						"girder_type": "keel_beam",
+						"id": "e003",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n004",
+						"b": "n006",
+						"girder_type": "keel_beam",
+						"id": "e004",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n005",
+						"b": "n007",
+						"girder_type": "keel_beam",
+						"id": "e005",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n006",
+						"b": "n008",
+						"girder_type": "keel_beam",
+						"id": "e006",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n007",
+						"b": "n009",
+						"girder_type": "keel_beam",
+						"id": "e007",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n009",
+						"b": "n011",
+						"girder_type": "keel_beam",
+						"id": "e008",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n010",
+						"b": "n012",
+						"girder_type": "keel_beam",
+						"id": "e009",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n011",
+						"b": "n013",
+						"girder_type": "keel_beam",
+						"id": "e010",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n012",
+						"b": "n014",
+						"girder_type": "keel_beam",
+						"id": "e011",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n013",
+						"b": "n015",
+						"girder_type": "keel_beam",
+						"id": "e012",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n014",
+						"b": "n016",
+						"girder_type": "keel_beam",
+						"id": "e013",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n015",
+						"b": "n017",
+						"girder_type": "keel_beam",
+						"id": "e014",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n016",
+						"b": "n018",
+						"girder_type": "keel_beam",
+						"id": "e015",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n001",
+						"b": "n002",
+						"girder_type": "keel_beam",
+						"id": "e016",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n005",
+						"b": "n006",
+						"girder_type": "keel_beam",
+						"id": "e017",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n009",
+						"b": "n010",
+						"girder_type": "keel_beam",
+						"id": "e018",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n013",
+						"b": "n014",
+						"girder_type": "keel_beam",
+						"id": "e019",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n017",
+						"b": "n018",
+						"girder_type": "keel_beam",
+						"id": "e020",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n019",
+						"b": "n001",
+						"girder_type": "cross_brace",
+						"id": "e021",
+						"material": "aluminum",
+						"section_rating": 72000.0
+					},
+					{
+						"a": "n019",
+						"b": "n002",
+						"girder_type": "cross_brace",
+						"id": "e022",
+						"material": "aluminum",
+						"section_rating": 72000.0
+					},
+					{
+						"a": "core",
+						"b": "n009",
+						"girder_type": "cross_brace",
+						"id": "e023",
+						"material": "aluminum",
+						"section_rating": 72000.0
+					},
+					{
+						"a": "core",
+						"b": "n010",
+						"girder_type": "cross_brace",
+						"id": "e024",
+						"material": "aluminum",
+						"section_rating": 72000.0
+					}
+				],
+				"fatigue": {},
+				"grid_unit": 0.5,
+				"hull_class": "bastion_frigate",
+				"modules": [
+					{
+						"id": "m001",
+						"node": "n002",
+						"normal": [
+							0.0,
+							0.0,
+							1.0
+						],
+						"type": "ceramic_plating"
+					},
+					{
+						"id": "m002",
+						"node": "n004",
+						"normal": [
+							0.0,
+							0.0,
+							1.0
+						],
+						"type": "composite_plating"
+					},
+					{
+						"id": "m003",
+						"node": "n019",
+						"normal": [
+							1.0,
+							0.0,
+							0.0
+						],
+						"type": "plasma_drive"
+					},
+					{
+						"id": "m004",
+						"node": "n019",
+						"normal": [
+							1.0,
+							0.0,
+							0.0
+						],
+						"type": "plasma_drive"
+					},
+					{
+						"id": "m005",
+						"node": "core",
+						"normal": [
+							0.0,
+							1.0,
+							0.0
+						],
+						"type": "fusion_core"
+					},
+					{
+						"id": "m006",
+						"node": "core",
+						"normal": [
+							0.0,
+							1.0,
+							0.0
+						],
+						"type": "fusion_core"
+					},
+					{
+						"id": "m007",
+						"node": "n001",
+						"normal": [
+							0.0,
+							1.0,
+							0.0
+						],
+						"type": "deflector_mk1"
+					},
+					{
+						"id": "m008",
+						"node": "n003",
+						"normal": [
+							0.0,
+							1.0,
+							0.0
+						],
+						"type": "deflector_mk2"
+					},
+					{
+						"id": "m009",
+						"node": "n009",
+						"normal": [
+							0.0,
+							1.0,
+							0.0
+						],
+						"type": "targeting_uplink"
+					},
+					{
+						"id": "m010",
+						"node": "n011",
+						"normal": [
+							0.0,
+							1.0,
+							0.0
+						],
+						"type": "damage_control"
+					},
+					{
+						"id": "m011",
+						"node": "n017",
+						"normal": [
+							1.0,
+							0.0,
+							0.0
+						],
+						"type": "pulse_laser"
+					},
+					{
+						"id": "m012",
+						"node": "n015",
+						"normal": [
+							1.0,
+							0.0,
+							0.0
+						],
+						"type": "pulse_laser"
+					},
+					{
+						"id": "m013",
+						"node": "n013",
+						"normal": [
+							1.0,
+							0.0,
+							0.0
+						],
+						"type": "plasma_battery"
+					},
+					{
+						"id": "m014",
+						"node": "n011",
+						"normal": [
+							1.0,
+							0.0,
+							0.0
+						],
+						"type": "plasma_battery"
+					}
+				],
+				"nodes": [
+					{
+						"id": "core",
+						"pos": [
+							0.0,
+							0.0,
+							0.0
+						]
+					},
+					{
+						"id": "n001",
+						"pos": [
+							-4.0,
+							1.0,
+							0.0
+						]
+					},
+					{
+						"id": "n002",
+						"pos": [
+							-4.0,
+							-1.0,
+							0.0
+						]
+					},
+					{
+						"id": "n003",
+						"pos": [
+							-3.0,
+							1.0,
+							0.0
+						]
+					},
+					{
+						"id": "n004",
+						"pos": [
+							-3.0,
+							-1.0,
+							0.0
+						]
+					},
+					{
+						"id": "n005",
+						"pos": [
+							-2.0,
+							1.0,
+							0.0
+						]
+					},
+					{
+						"id": "n006",
+						"pos": [
+							-2.0,
+							-1.0,
+							0.0
+						]
+					},
+					{
+						"id": "n007",
+						"pos": [
+							-1.0,
+							1.0,
+							0.0
+						]
+					},
+					{
+						"id": "n008",
+						"pos": [
+							-1.0,
+							-1.0,
+							0.0
+						]
+					},
+					{
+						"id": "n009",
+						"pos": [
+							0.0,
+							1.0,
+							0.0
+						]
+					},
+					{
+						"id": "n010",
+						"pos": [
+							0.0,
+							-1.0,
+							0.0
+						]
+					},
+					{
+						"id": "n011",
+						"pos": [
+							1.0,
+							1.0,
+							0.0
+						]
+					},
+					{
+						"id": "n012",
+						"pos": [
+							1.0,
+							-1.0,
+							0.0
+						]
+					},
+					{
+						"id": "n013",
+						"pos": [
+							2.0,
+							1.0,
+							0.0
+						]
+					},
+					{
+						"id": "n014",
+						"pos": [
+							2.0,
+							-1.0,
+							0.0
+						]
+					},
+					{
+						"id": "n015",
+						"pos": [
+							3.0,
+							1.0,
+							0.0
+						]
+					},
+					{
+						"id": "n016",
+						"pos": [
+							3.0,
+							-1.0,
+							0.0
+						]
+					},
+					{
+						"id": "n017",
+						"pos": [
+							4.0,
+							1.0,
+							0.0
+						]
+					},
+					{
+						"id": "n018",
+						"pos": [
+							4.0,
+							-1.0,
+							0.0
+						]
+					},
+					{
+						"id": "n019",
+						"pos": [
+							-4.0,
+							0.0,
+							0.0
+						]
+					}
+				],
+				"panels": [
+					{
+						"edge": "e001",
+						"face": "+z",
+						"id": "p001",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e001",
+						"face": "-z",
+						"id": "p002",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e002",
+						"face": "+z",
+						"id": "p003",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e002",
+						"face": "-z",
+						"id": "p004",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e003",
+						"face": "+z",
+						"id": "p005",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e003",
+						"face": "-z",
+						"id": "p006",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e004",
+						"face": "+z",
+						"id": "p007",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e004",
+						"face": "-z",
+						"id": "p008",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e005",
+						"face": "+z",
+						"id": "p009",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e005",
+						"face": "-z",
+						"id": "p010",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e006",
+						"face": "+z",
+						"id": "p011",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e006",
+						"face": "-z",
+						"id": "p012",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e007",
+						"face": "+z",
+						"id": "p013",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e007",
+						"face": "-z",
+						"id": "p014",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e008",
+						"face": "+z",
+						"id": "p015",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e008",
+						"face": "-z",
+						"id": "p016",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e009",
+						"face": "+z",
+						"id": "p017",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e009",
+						"face": "-z",
+						"id": "p018",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e010",
+						"face": "+z",
+						"id": "p019",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e010",
+						"face": "-z",
+						"id": "p020",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e011",
+						"face": "+z",
+						"id": "p021",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e011",
+						"face": "-z",
+						"id": "p022",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e012",
+						"face": "+z",
+						"id": "p023",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e012",
+						"face": "-z",
+						"id": "p024",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e013",
+						"face": "+z",
+						"id": "p025",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e013",
+						"face": "-z",
+						"id": "p026",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e014",
+						"face": "+z",
+						"id": "p027",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e014",
+						"face": "-z",
+						"id": "p028",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e015",
+						"face": "+z",
+						"id": "p029",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e015",
+						"face": "-z",
+						"id": "p030",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e016",
+						"face": "-x",
+						"id": "p031",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e020",
+						"face": "+x",
+						"id": "p032",
+						"material": "steel",
+						"thickness": 0.1
+					}
+				],
+				"version": 2
+			},
+			"created_at": "2026-01-01T00:00:00Z",
+			"favorite": false,
+			"hull_class": "bastion_frigate",
+			"id": "stock_bastion_frigate",
+			"is_stock": true,
+			"name": "Bastion Line Cruiser",
+			"notes": "Read-only stock design built from the standard Bastion-class Frigate frame.",
+			"tags": [
+				"stock",
+				"line",
+				"balanced"
+			],
+			"updated_at": "2026-01-01T00:00:00Z"
+		},
+		{
+			"blueprint": {
+				"edges": [
+					{
+						"a": "n001",
+						"b": "n003",
+						"girder_type": "keel_beam",
+						"id": "e001",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n002",
+						"b": "n004",
+						"girder_type": "keel_beam",
+						"id": "e002",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n003",
+						"b": "n005",
+						"girder_type": "keel_beam",
+						"id": "e003",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n004",
+						"b": "n006",
+						"girder_type": "keel_beam",
+						"id": "e004",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n005",
+						"b": "n007",
+						"girder_type": "keel_beam",
+						"id": "e005",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n006",
+						"b": "n008",
+						"girder_type": "keel_beam",
+						"id": "e006",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n007",
+						"b": "n009",
+						"girder_type": "keel_beam",
+						"id": "e007",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n008",
+						"b": "n010",
+						"girder_type": "keel_beam",
+						"id": "e008",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n009",
+						"b": "n011",
+						"girder_type": "keel_beam",
+						"id": "e009",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n010",
+						"b": "n012",
+						"girder_type": "keel_beam",
+						"id": "e010",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n011",
+						"b": "n013",
+						"girder_type": "keel_beam",
+						"id": "e011",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n012",
+						"b": "n014",
+						"girder_type": "keel_beam",
+						"id": "e012",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n013",
+						"b": "n015",
+						"girder_type": "keel_beam",
+						"id": "e013",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n015",
+						"b": "n017",
+						"girder_type": "keel_beam",
+						"id": "e014",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n016",
+						"b": "n018",
+						"girder_type": "keel_beam",
+						"id": "e015",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n017",
+						"b": "n019",
+						"girder_type": "keel_beam",
+						"id": "e016",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n018",
+						"b": "n020",
+						"girder_type": "keel_beam",
+						"id": "e017",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n019",
+						"b": "n021",
+						"girder_type": "keel_beam",
+						"id": "e018",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n020",
+						"b": "n022",
+						"girder_type": "keel_beam",
+						"id": "e019",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n021",
+						"b": "n023",
+						"girder_type": "keel_beam",
+						"id": "e020",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n022",
+						"b": "n024",
+						"girder_type": "keel_beam",
+						"id": "e021",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n023",
+						"b": "n025",
+						"girder_type": "keel_beam",
+						"id": "e022",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n024",
+						"b": "n026",
+						"girder_type": "keel_beam",
+						"id": "e023",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n025",
+						"b": "n027",
+						"girder_type": "keel_beam",
+						"id": "e024",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n026",
+						"b": "n028",
+						"girder_type": "keel_beam",
+						"id": "e025",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n027",
+						"b": "n029",
+						"girder_type": "keel_beam",
+						"id": "e026",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n028",
+						"b": "n030",
+						"girder_type": "keel_beam",
+						"id": "e027",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n001",
+						"b": "n002",
+						"girder_type": "keel_beam",
+						"id": "e028",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n007",
+						"b": "n008",
+						"girder_type": "keel_beam",
+						"id": "e029",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n013",
+						"b": "n014",
+						"girder_type": "keel_beam",
+						"id": "e030",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n019",
+						"b": "n020",
+						"girder_type": "keel_beam",
+						"id": "e031",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n025",
+						"b": "n026",
+						"girder_type": "keel_beam",
+						"id": "e032",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n029",
+						"b": "n030",
+						"girder_type": "keel_beam",
+						"id": "e033",
+						"material": "steel",
+						"section_rating": 200000.0
+					},
+					{
+						"a": "n031",
+						"b": "n001",
+						"girder_type": "cross_brace",
+						"id": "e034",
+						"material": "aluminum",
+						"section_rating": 72000.0
+					},
+					{
+						"a": "n031",
+						"b": "n002",
+						"girder_type": "cross_brace",
+						"id": "e035",
+						"material": "aluminum",
+						"section_rating": 72000.0
+					},
+					{
+						"a": "core",
+						"b": "n015",
+						"girder_type": "cross_brace",
+						"id": "e036",
+						"material": "aluminum",
+						"section_rating": 72000.0
+					},
+					{
+						"a": "core",
+						"b": "n016",
+						"girder_type": "cross_brace",
+						"id": "e037",
+						"material": "aluminum",
+						"section_rating": 72000.0
+					}
+				],
+				"fatigue": {},
+				"grid_unit": 0.5,
+				"hull_class": "leviathan_destroyer",
+				"modules": [
+					{
+						"id": "m001",
+						"node": "n002",
+						"normal": [
+							0.0,
+							0.0,
+							1.0
+						],
+						"type": "ceramic_plating"
+					},
+					{
+						"id": "m002",
+						"node": "n004",
+						"normal": [
+							0.0,
+							0.0,
+							1.0
+						],
+						"type": "composite_plating"
+					},
+					{
+						"id": "m003",
+						"node": "n006",
+						"normal": [
+							0.0,
+							0.0,
+							1.0
+						],
+						"type": "composite_plating"
+					},
+					{
+						"id": "m004",
+						"node": "n008",
+						"normal": [
+							0.0,
+							0.0,
+							1.0
+						],
+						"type": "reactive_plating"
+					},
+					{
+						"id": "m005",
+						"node": "n031",
+						"normal": [
+							1.0,
+							0.0,
+							0.0
+						],
+						"type": "plasma_drive"
+					},
+					{
+						"id": "m006",
+						"node": "n031",
+						"normal": [
+							1.0,
+							0.0,
+							0.0
+						],
+						"type": "plasma_drive"
+					},
+					{
+						"id": "m007",
+						"node": "n031",
+						"normal": [
+							1.0,
+							0.0,
+							0.0
+						],
+						"type": "plasma_drive"
+					},
+					{
+						"id": "m008",
+						"node": "core",
+						"normal": [
+							0.0,
+							1.0,
+							0.0
+						],
+						"type": "fusion_core"
+					},
+					{
+						"id": "m009",
+						"node": "core",
+						"normal": [
+							0.0,
+							1.0,
+							0.0
+						],
+						"type": "fusion_core"
+					},
+					{
+						"id": "m010",
+						"node": "core",
+						"normal": [
+							0.0,
+							1.0,
+							0.0
+						],
+						"type": "antimatter_core"
+					},
+					{
+						"id": "m011",
+						"node": "n001",
+						"normal": [
+							0.0,
+							1.0,
+							0.0
+						],
+						"type": "deflector_mk2"
+					},
+					{
+						"id": "m012",
+						"node": "n003",
+						"normal": [
+							0.0,
+							1.0,
+							0.0
+						],
+						"type": "deflector_mk2"
+					},
+					{
+						"id": "m013",
+						"node": "n005",
+						"normal": [
+							0.0,
+							1.0,
+							0.0
+						],
+						"type": "deflector_mk1"
+					},
+					{
+						"id": "m014",
+						"node": "n015",
+						"normal": [
+							0.0,
+							1.0,
+							0.0
+						],
+						"type": "targeting_uplink"
+					},
+					{
+						"id": "m015",
+						"node": "n017",
+						"normal": [
+							0.0,
+							1.0,
+							0.0
+						],
+						"type": "sensor_array"
+					},
+					{
+						"id": "m016",
+						"node": "n019",
+						"normal": [
+							0.0,
+							1.0,
+							0.0
+						],
+						"type": "damage_control"
+					},
+					{
+						"id": "m017",
+						"node": "n029",
+						"normal": [
+							1.0,
+							0.0,
+							0.0
+						],
+						"type": "rail_cannon"
+					},
+					{
+						"id": "m018",
+						"node": "n027",
+						"normal": [
+							1.0,
+							0.0,
+							0.0
+						],
+						"type": "rail_cannon"
+					},
+					{
+						"id": "m019",
+						"node": "n025",
+						"normal": [
+							1.0,
+							0.0,
+							0.0
+						],
+						"type": "plasma_battery"
+					},
+					{
+						"id": "m020",
+						"node": "n023",
+						"normal": [
+							1.0,
+							0.0,
+							0.0
+						],
+						"type": "plasma_battery"
+					},
+					{
+						"id": "m021",
+						"node": "n021",
+						"normal": [
+							1.0,
+							0.0,
+							0.0
+						],
+						"type": "plasma_battery"
+					},
+					{
+						"id": "m022",
+						"node": "n019",
+						"normal": [
+							1.0,
+							0.0,
+							0.0
+						],
+						"type": "pulse_laser"
+					}
+				],
+				"nodes": [
+					{
+						"id": "core",
+						"pos": [
+							0.0,
+							0.0,
+							0.0
+						]
+					},
+					{
+						"id": "n001",
+						"pos": [
+							-7.0,
+							1.5,
+							0.0
+						]
+					},
+					{
+						"id": "n002",
+						"pos": [
+							-7.0,
+							-1.5,
+							0.0
+						]
+					},
+					{
+						"id": "n003",
+						"pos": [
+							-6.0,
+							1.5,
+							0.0
+						]
+					},
+					{
+						"id": "n004",
+						"pos": [
+							-6.0,
+							-1.5,
+							0.0
+						]
+					},
+					{
+						"id": "n005",
+						"pos": [
+							-5.0,
+							1.5,
+							0.0
+						]
+					},
+					{
+						"id": "n006",
+						"pos": [
+							-5.0,
+							-1.5,
+							0.0
+						]
+					},
+					{
+						"id": "n007",
+						"pos": [
+							-4.0,
+							1.5,
+							0.0
+						]
+					},
+					{
+						"id": "n008",
+						"pos": [
+							-4.0,
+							-1.5,
+							0.0
+						]
+					},
+					{
+						"id": "n009",
+						"pos": [
+							-3.0,
+							1.5,
+							0.0
+						]
+					},
+					{
+						"id": "n010",
+						"pos": [
+							-3.0,
+							-1.5,
+							0.0
+						]
+					},
+					{
+						"id": "n011",
+						"pos": [
+							-2.0,
+							1.5,
+							0.0
+						]
+					},
+					{
+						"id": "n012",
+						"pos": [
+							-2.0,
+							-1.5,
+							0.0
+						]
+					},
+					{
+						"id": "n013",
+						"pos": [
+							-1.0,
+							1.5,
+							0.0
+						]
+					},
+					{
+						"id": "n014",
+						"pos": [
+							-1.0,
+							-1.5,
+							0.0
+						]
+					},
+					{
+						"id": "n015",
+						"pos": [
+							0.0,
+							1.5,
+							0.0
+						]
+					},
+					{
+						"id": "n016",
+						"pos": [
+							0.0,
+							-1.5,
+							0.0
+						]
+					},
+					{
+						"id": "n017",
+						"pos": [
+							1.0,
+							1.5,
+							0.0
+						]
+					},
+					{
+						"id": "n018",
+						"pos": [
+							1.0,
+							-1.5,
+							0.0
+						]
+					},
+					{
+						"id": "n019",
+						"pos": [
+							2.0,
+							1.5,
+							0.0
+						]
+					},
+					{
+						"id": "n020",
+						"pos": [
+							2.0,
+							-1.5,
+							0.0
+						]
+					},
+					{
+						"id": "n021",
+						"pos": [
+							3.0,
+							1.5,
+							0.0
+						]
+					},
+					{
+						"id": "n022",
+						"pos": [
+							3.0,
+							-1.5,
+							0.0
+						]
+					},
+					{
+						"id": "n023",
+						"pos": [
+							4.0,
+							1.0,
+							0.0
+						]
+					},
+					{
+						"id": "n024",
+						"pos": [
+							4.0,
+							-1.0,
+							0.0
+						]
+					},
+					{
+						"id": "n025",
+						"pos": [
+							5.0,
+							1.0,
+							0.0
+						]
+					},
+					{
+						"id": "n026",
+						"pos": [
+							5.0,
+							-1.0,
+							0.0
+						]
+					},
+					{
+						"id": "n027",
+						"pos": [
+							6.0,
+							1.0,
+							0.0
+						]
+					},
+					{
+						"id": "n028",
+						"pos": [
+							6.0,
+							-1.0,
+							0.0
+						]
+					},
+					{
+						"id": "n029",
+						"pos": [
+							7.0,
+							0.5,
+							0.0
+						]
+					},
+					{
+						"id": "n030",
+						"pos": [
+							7.0,
+							-0.5,
+							0.0
+						]
+					},
+					{
+						"id": "n031",
+						"pos": [
+							-7.0,
+							0.0,
+							0.0
+						]
+					}
+				],
+				"panels": [
+					{
+						"edge": "e001",
+						"face": "+z",
+						"id": "p001",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e001",
+						"face": "-z",
+						"id": "p002",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e002",
+						"face": "+z",
+						"id": "p003",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e002",
+						"face": "-z",
+						"id": "p004",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e003",
+						"face": "+z",
+						"id": "p005",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e003",
+						"face": "-z",
+						"id": "p006",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e004",
+						"face": "+z",
+						"id": "p007",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e004",
+						"face": "-z",
+						"id": "p008",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e005",
+						"face": "+z",
+						"id": "p009",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e005",
+						"face": "-z",
+						"id": "p010",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e006",
+						"face": "+z",
+						"id": "p011",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e006",
+						"face": "-z",
+						"id": "p012",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e007",
+						"face": "+z",
+						"id": "p013",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e007",
+						"face": "-z",
+						"id": "p014",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e008",
+						"face": "+z",
+						"id": "p015",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e008",
+						"face": "-z",
+						"id": "p016",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e009",
+						"face": "+z",
+						"id": "p017",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e009",
+						"face": "-z",
+						"id": "p018",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e010",
+						"face": "+z",
+						"id": "p019",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e010",
+						"face": "-z",
+						"id": "p020",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e011",
+						"face": "+z",
+						"id": "p021",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e011",
+						"face": "-z",
+						"id": "p022",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e012",
+						"face": "+z",
+						"id": "p023",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e012",
+						"face": "-z",
+						"id": "p024",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e013",
+						"face": "+z",
+						"id": "p025",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e013",
+						"face": "-z",
+						"id": "p026",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e014",
+						"face": "+z",
+						"id": "p027",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e014",
+						"face": "-z",
+						"id": "p028",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e015",
+						"face": "+z",
+						"id": "p029",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e015",
+						"face": "-z",
+						"id": "p030",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e016",
+						"face": "+z",
+						"id": "p031",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e016",
+						"face": "-z",
+						"id": "p032",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e017",
+						"face": "+z",
+						"id": "p033",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e017",
+						"face": "-z",
+						"id": "p034",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e018",
+						"face": "+z",
+						"id": "p035",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e018",
+						"face": "-z",
+						"id": "p036",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e019",
+						"face": "+z",
+						"id": "p037",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e019",
+						"face": "-z",
+						"id": "p038",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e020",
+						"face": "+z",
+						"id": "p039",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e020",
+						"face": "-z",
+						"id": "p040",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e021",
+						"face": "+z",
+						"id": "p041",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e021",
+						"face": "-z",
+						"id": "p042",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e022",
+						"face": "+z",
+						"id": "p043",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e022",
+						"face": "-z",
+						"id": "p044",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e023",
+						"face": "+z",
+						"id": "p045",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e023",
+						"face": "-z",
+						"id": "p046",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e024",
+						"face": "+z",
+						"id": "p047",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e024",
+						"face": "-z",
+						"id": "p048",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e025",
+						"face": "+z",
+						"id": "p049",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e025",
+						"face": "-z",
+						"id": "p050",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e026",
+						"face": "+z",
+						"id": "p051",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e026",
+						"face": "-z",
+						"id": "p052",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e027",
+						"face": "+z",
+						"id": "p053",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e027",
+						"face": "-z",
+						"id": "p054",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e028",
+						"face": "-x",
+						"id": "p055",
+						"material": "steel",
+						"thickness": 0.1
+					},
+					{
+						"edge": "e033",
+						"face": "+x",
+						"id": "p056",
+						"material": "steel",
+						"thickness": 0.1
+					}
+				],
+				"version": 2
+			},
+			"created_at": "2026-01-01T00:00:00Z",
+			"favorite": false,
+			"hull_class": "leviathan_destroyer",
+			"id": "stock_leviathan_destroyer",
+			"is_stock": true,
+			"name": "Leviathan Dreadnought",
+			"notes": "Read-only stock design built from the standard Leviathan-class Destroyer frame.",
+			"tags": [
+				"stock",
+				"capital",
+				"heavy"
+			],
+			"updated_at": "2026-01-01T00:00:00Z"
+		}
+	],
+	"schema_version": 3
+}

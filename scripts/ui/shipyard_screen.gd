@@ -1,6 +1,8 @@
 extends Control
 
 signal battle_requested(design: ShipDesign)
+signal library_requested
+signal menu_requested
 
 const STAT_DEFINITIONS := [
 	["mass", "Total Mass"], ["edge_mass", "Girder Mass"], ["panel_mass", "Panel Mass"],
@@ -46,12 +48,35 @@ var _undo_button: Button
 var _redo_button: Button
 var _tool_buttons: Dictionary = {}
 var _syncing_ui: bool = false
+var _current_design_id: String = ""
+var _dirty: bool = false
+var _pending_action: Callable = Callable()
+var _design_list: DesignLibraryList
+var _modal: ModalDialog
+var _stock_banner: PanelContainer
+var _duplicate_to_edit_button: Button
+var _save_button: Button
+var _save_as_button: Button
+var _duplicate_button: Button
+var _rename_button: Button
+var _delete_button: Button
+var _favorite_button: Button
+var _notes_button: Button
+var _tags_button: Button
+var _metadata_label: Label
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_build_ui()
 	if not Catalog.hull_order.is_empty():
-		_select_hull(Catalog.hull_order[0])
+		var initial_id := RosterStore.get_last_design_id()
+		if initial_id.is_empty():
+			var stock := RosterStore.get_stock_design_for_hull(str(Catalog.hull_order[0]))
+			initial_id = str(stock.get("id", ""))
+		if not initial_id.is_empty():
+			_load_design_record(initial_id)
+		else:
+			_select_hull(str(Catalog.hull_order[0]))
 	else:
 		_status_label.text = "Catalog failed to load: %s" % Catalog.load_error
 		_status_label.add_theme_color_override("font_color", UiKit.COL_DANGER)
@@ -76,6 +101,8 @@ func _build_ui() -> void:
 	_build_left_panel(body)
 	_build_center_panel(body)
 	_build_right_panel(body)
+	_modal = ModalDialog.new()
+	add_child(_modal)
 
 func _build_background() -> void:
 	var gradient := Gradient.new()
@@ -98,7 +125,7 @@ func _build_background() -> void:
 func _build_header(page: VBoxContainer) -> void:
 	var header := HBoxContainer.new()
 	header.custom_minimum_size.y = 50
-	header.add_theme_constant_override("separation", 10)
+	header.add_theme_constant_override("separation", 5)
 	page.add_child(header)
 	var title_box := VBoxContainer.new()
 	title_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -107,46 +134,52 @@ func _build_header(page: VBoxContainer) -> void:
 	title_box.add_child(_make_label("VOIDYARD COMMAND", 25, UiKit.COL_TEXT))
 	title_box.add_child(_make_label("GIRDER-GRAPH SHIPYARD / LAY KEEL, PLATE HULL, MOUNT SYSTEMS, TEST IN COMBAT", 11, UiKit.COL_MUTED))
 	_status_label = _make_label("Ready.", 13, UiKit.COL_MUTED)
-	_status_label.custom_minimum_size.x = 230
+	_status_label.custom_minimum_size.x = 270
 	_status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_status_label.clip_text = true
+	_status_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	header.add_child(_status_label)
-	var new_button := Button.new()
-	new_button.text = "NEW SKELETON"
-	new_button.pressed.connect(_on_new_skeleton_pressed)
-	header.add_child(new_button)
-	var save_button := Button.new()
-	save_button.text = "SAVE"
-	save_button.pressed.connect(_on_save_pressed)
-	header.add_child(save_button)
-	var reset_button := Button.new()
-	reset_button.text = "RESET STOCK"
-	reset_button.pressed.connect(_on_reset_pressed)
-	header.add_child(reset_button)
+	header.add_child(_make_small_button("< MENU", _on_menu_pressed))
+	header.add_child(_make_small_button("LIBRARY", _on_library_pressed))
+	header.add_child(_make_small_button("NEW SKELETON", _on_new_skeleton_pressed))
+	_save_button = _make_small_button("SAVE", _on_save_pressed)
+	header.add_child(_save_button)
+	_save_as_button = _make_small_button("SAVE AS", _on_save_as_pressed)
+	header.add_child(_save_as_button)
+	_duplicate_button = _make_small_button("DUPLICATE", _on_duplicate_pressed)
+	header.add_child(_duplicate_button)
+	_rename_button = _make_small_button("RENAME", _on_rename_pressed)
+	header.add_child(_rename_button)
+	_delete_button = _make_small_button("DELETE", _on_delete_pressed)
+	header.add_child(_delete_button)
+	_favorite_button = _make_small_button("☆", _on_favorite_pressed)
+	_favorite_button.custom_minimum_size.x = 36
+	_favorite_button.tooltip_text = "Toggle favorite"
+	header.add_child(_favorite_button)
 
 func _build_left_panel(body: HBoxContainer) -> void:
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size.x = 250
+	panel.custom_minimum_size.x = 310
 	body.add_child(panel)
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 7)
 	panel.add_child(vbox)
-	vbox.add_child(_make_section_label("HULL CLASS"))
-	var group := ButtonGroup.new()
-	group.allow_unpress = false
-	for hull_id in Catalog.hull_order:
-		var hull: Dictionary = Catalog.get_hull(hull_id)
-		var budget: Dictionary = Catalog.get_hull_budget(hull_id)
-		var button := Button.new()
-		button.toggle_mode = true
-		button.button_group = group
-		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		button.custom_minimum_size.y = 68
-		button.text = "%s\n%s\n%d nodes | %d modules" % [str(hull.get("name", "Unknown Hull")), str(hull.get("role", "")), int(budget.get("max_nodes", 0)), int(budget.get("max_module_slots", 0))]
-		button.add_theme_font_size_override("font_size", 12)
-		button.tooltip_text = str(hull.get("description", ""))
-		button.pressed.connect(_on_hull_button_pressed.bind(hull_id))
-		vbox.add_child(button)
-		_hull_buttons[hull_id] = button
+	vbox.add_child(_make_section_label("DESIGNS"))
+	var design_actions := HBoxContainer.new()
+	design_actions.add_theme_constant_override("separation", 6)
+	vbox.add_child(design_actions)
+	var new_design_button := _make_small_button("+ NEW DESIGN", _on_new_design_from_picker_pressed)
+	new_design_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	design_actions.add_child(new_design_button)
+	var library_button := _make_small_button("OPEN LIBRARY", _on_library_pressed)
+	library_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	design_actions.add_child(library_button)
+	_design_list = DesignLibraryList.new()
+	_design_list.custom_minimum_size.y = 310
+	vbox.add_child(_design_list)
+	_design_list.size_flags_vertical = Control.SIZE_FILL
+	_design_list.design_chosen.connect(_on_design_chosen)
+	_design_list.new_design_requested.connect(_on_new_design_from_picker_pressed)
 	_budget_label = _make_wrapped_label("", 12, UiKit.COL_MUTED)
 	vbox.add_child(_budget_label)
 	vbox.add_child(HSeparator.new())
@@ -255,8 +288,22 @@ func _build_center_panel(body: HBoxContainer) -> void:
 	center.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	center.add_theme_constant_override("separation", 8)
 	body.add_child(center)
-	var toolbar := HBoxContainer.new()
-	toolbar.add_theme_constant_override("separation", 5)
+	_stock_banner = PanelContainer.new()
+	_stock_banner.add_theme_stylebox_override("panel", UiKit.make_box(Color("#3a2f14"), UiKit.COL_WARN, 1, 8, 10, 6))
+	_stock_banner.visible = false
+	center.add_child(_stock_banner)
+	var stock_row := HBoxContainer.new()
+	stock_row.add_theme_constant_override("separation", 10)
+	_stock_banner.add_child(stock_row)
+	var stock_label := _make_label("STOCK DESIGN  -  READ-ONLY PREVIEW. Duplicate to edit blueprints, notes, or tags.", 12, UiKit.COL_WARN)
+	stock_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	stock_row.add_child(stock_label)
+	_duplicate_to_edit_button = _make_small_button("DUPLICATE TO EDIT", _on_duplicate_to_edit_pressed)
+	stock_row.add_child(_duplicate_to_edit_button)
+	var toolbar := HFlowContainer.new()
+	toolbar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	toolbar.add_theme_constant_override("h_separation", 5)
+	toolbar.add_theme_constant_override("v_separation", 5)
 	center.add_child(toolbar)
 	var group := ButtonGroup.new()
 	for tool in ShipyardEditor.TOOL_LABELS.keys():
@@ -312,7 +359,7 @@ func _build_center_panel(body: HBoxContainer) -> void:
 
 func _build_right_panel(body: HBoxContainer) -> void:
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size.x = 370
+	panel.custom_minimum_size.x = 310
 	body.add_child(panel)
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 7)
@@ -323,11 +370,32 @@ func _build_right_panel(body: HBoxContainer) -> void:
 	_name_edit.max_length = 42
 	_name_edit.text_changed.connect(_on_name_changed)
 	vbox.add_child(_name_edit)
+	var identity_row := HBoxContainer.new()
+	identity_row.add_theme_constant_override("separation", 6)
+	vbox.add_child(identity_row)
+	_metadata_label = _make_label("", 10, UiKit.COL_MUTED)
+	_metadata_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_metadata_label.clip_text = true
+	identity_row.add_child(_metadata_label)
+	_favorite_button = _make_small_button("☆", _on_favorite_pressed)
+	_favorite_button.custom_minimum_size.x = 36
+	_favorite_button.tooltip_text = "Toggle favorite"
+	identity_row.add_child(_favorite_button)
 	_hull_title_label = _make_label("", 16, UiKit.COL_TEXT)
 	vbox.add_child(_hull_title_label)
 	_hull_role_label = _make_body_label("")
 	_hull_role_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
+	_hull_role_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	vbox.add_child(_hull_role_label)
+	var metadata_actions := HBoxContainer.new()
+	metadata_actions.add_theme_constant_override("separation", 6)
+	vbox.add_child(metadata_actions)
+	_notes_button = _make_small_button("EDIT NOTES", _on_edit_notes_pressed)
+	_notes_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	metadata_actions.add_child(_notes_button)
+	_tags_button = _make_small_button("EDIT TAGS", _on_edit_tags_pressed)
+	_tags_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	metadata_actions.add_child(_tags_button)
 	vbox.add_child(HSeparator.new())
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -382,23 +450,88 @@ func _select_hull(hull_id: String) -> void:
 	var hull: Dictionary = Catalog.get_hull(hull_id)
 	if hull.is_empty():
 		return
-	_selected_hull_id = hull_id
-	_design = GameState.get_design_for_hull(hull_id)
+	var record := RosterStore.get_stock_design_for_hull(hull_id)
+	if not record.is_empty():
+		_load_design_record(str(record.get("id", "")))
+		return
+	var model := Catalog.make_default_design(hull_id)
+	_apply_design_model(model, false, "", hull_id)
+
+func _is_stock_design_active() -> bool:
+	return not _current_design_id.is_empty() and RosterStore.is_stock_design(_current_design_id)
+
+func open_design(design_id: String) -> void:
+	if _design_list == null:
+		return
+	if RosterStore.has_design(design_id):
+		_load_design_record(design_id)
+
+func _load_design_record(design_id: String) -> void:
+	var record := RosterStore.get_design_record(design_id)
+	if record.is_empty():
+		return
+	var model := RosterStore.blueprint_record_to_model(record, Catalog.shipbuilding)
+	_apply_design_model(model, bool(record.get("is_stock", false)), design_id, str(record.get("hull_class", "")))
+
+func _apply_design_model(model: ShipDesign, is_stock: bool, design_id: String, hull_id: String) -> void:
+	_design = model
+	_selected_hull_id = hull_id if not hull_id.is_empty() else _design.hull_id
+	_current_design_id = design_id
+	_dirty = false
 	_syncing_ui = true
 	_name_edit.text = _design.name
 	_syncing_ui = false
-	for id in _hull_buttons.keys():
-		if str(id) != hull_id:
-			_hull_buttons[id].button_pressed = false
-	if _hull_buttons.has(hull_id):
-		_hull_buttons[hull_id].button_pressed = true
-	_hull_title_label.text = str(hull.get("name", ""))
-	_hull_role_label.text = "%s  |  base crew %d / %d" % [str(hull.get("role", "")), int(hull.get("crew_base", 0)), int(hull.get("crew_capacity", 0))]
+	_editor.set_read_only(is_stock)
 	_editor.set_design(_design)
 	_sync_editor_controls_from_ui()
+	_refresh_identity_labels(_selected_hull_id)
+	_apply_read_only_ui(is_stock)
+	if not design_id.is_empty():
+		RosterStore.remember_design(design_id)
 	_refresh_calculations()
-	_status_label.text = "Saved blueprint loaded." if GameState.designs.has(hull_id) else "Stock skeleton loaded."
-	_status_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
+	if _design_list != null:
+		_design_list.refresh(design_id)
+	_status_label.text = "Stock preview (read-only). Duplicate to edit." if is_stock else "Design loaded."
+	_status_label.add_theme_color_override("font_color", UiKit.COL_WARN if is_stock else UiKit.COL_MUTED)
+
+func _refresh_identity_labels(hull_id: String) -> void:
+	var hull: Dictionary = Catalog.get_hull(hull_id)
+	_hull_title_label.text = str(hull.get("name", ""))
+	_hull_role_label.text = "%s  |  base crew %d / %d" % [str(hull.get("role", "")), int(hull.get("crew_base", 0)), int(hull.get("crew_capacity", 0))]
+	var record := RosterStore.get_design_record(_current_design_id)
+	var is_stock := bool(record.get("is_stock", false))
+	if record.is_empty():
+		_metadata_label.text = "UNSAVED DRAFT"
+	else:
+		_metadata_label.text = "%s  |  ID %s  |  Updated %s" % ["STOCK - READ-ONLY" if is_stock else "CUSTOM", _current_design_id, str(record.get("updated_at", "")).replace("T", " ").substr(0, 16)]
+	var favorite := bool(record.get("favorite", false))
+	_favorite_button.text = "★" if favorite else "☆"
+	_favorite_button.add_theme_color_override("font_color", UiKit.COL_WARN if favorite else UiKit.COL_MUTED)
+	_save_as_button.disabled = _design == null
+	_notes_button.disabled = is_stock or record.is_empty()
+	_tags_button.disabled = is_stock or record.is_empty()
+
+func _apply_read_only_ui(is_stock: bool) -> void:
+	_stock_banner.visible = is_stock
+	_name_edit.editable = not is_stock
+	for tool in _tool_buttons.keys():
+		var button: Button = _tool_buttons[tool]
+		button.disabled = is_stock and str(tool) != ShipyardEditor.TOOL_SELECT
+	if is_stock and _tool_buttons.has(ShipyardEditor.TOOL_SELECT):
+		_tool_buttons[ShipyardEditor.TOOL_SELECT].button_pressed = true
+	_update_design_action_buttons()
+
+func _update_design_action_buttons() -> void:
+	var is_stock := _is_stock_design_active()
+	var has_design := _design != null
+	_save_button.disabled = not has_design or is_stock or not _dirty
+	_save_as_button.disabled = not has_design
+	_duplicate_button.disabled = _current_design_id.is_empty()
+	_rename_button.disabled = _current_design_id.is_empty() or is_stock
+	_delete_button.disabled = _current_design_id.is_empty() or is_stock
+	_favorite_button.disabled = _current_design_id.is_empty()
+	_notes_button.disabled = _current_design_id.is_empty() or is_stock
+	_tags_button.disabled = _current_design_id.is_empty() or is_stock
 
 func _refresh_calculations() -> void:
 	if _design == null or _editor == null:
@@ -413,9 +546,9 @@ func _refresh_calculations() -> void:
 	_cost_label.text = "%d cr" % int(_stats.get("cost", 0))
 	_time_label.text = "%.0f s" % float(_stats.get("build_time", 0.0))
 	_test_button.disabled = not bool(_validation.get("valid", false))
-	_test_button.tooltip_text = "Resolve blueprint errors before battle testing." if _test_button.disabled else "Launch a 2v2 trial with this graph-built ship."
-	_undo_button.disabled = not _editor.can_undo()
-	_redo_button.disabled = not _editor.can_redo()
+	_test_button.tooltip_text = "Resolve blueprint errors before battle testing." if _test_button.disabled else "Launch a battle trial with this graph-built ship at the configured quick-battle mode size."
+	_undo_button.disabled = _editor.read_only or not _editor.can_undo()
+	_redo_button.disabled = _editor.read_only or not _editor.can_redo()
 
 func _update_stat_labels() -> void:
 	_set_stat("mass", "%.1f t" % float(_stats.get("mass", 0.0)))
@@ -485,7 +618,8 @@ func _update_validation_messages() -> void:
 		_validation_box.add_child(_make_wrapped_label("WARN: %s" % str(message), 13, UiKit.COL_WARN))
 
 func _on_graph_changed() -> void:
-	_mark_unsaved()
+	if not _is_stock_design_active():
+		_mark_unsaved()
 	_refresh_calculations()
 
 func _on_selection_changed(object_type: String, object_id: String) -> void:
@@ -619,62 +753,335 @@ func _sync_silhouette_button() -> void:
 	_silhouette_button.text = "SILHOUETTE ON [H]" if _editor.silhouette_enabled else "SILHOUETTE [H]"
 
 func _on_name_changed(new_text: String) -> void:
-	if _syncing_ui or _design == null:
+	if _syncing_ui or _design == null or _is_stock_design_active():
 		return
 	_design.name = new_text
 	_mark_unsaved()
 
 func _on_hull_button_pressed(hull_id: String) -> void:
-	if hull_id == _selected_hull_id:
-		return
-	_persist_current_silently()
 	_select_hull(hull_id)
 
 func _on_new_skeleton_pressed() -> void:
 	if _selected_hull_id.is_empty():
 		return
-	_design = Catalog.make_empty_design(_selected_hull_id)
-	_syncing_ui = true
-	_name_edit.text = _design.name
-	_syncing_ui = false
-	_editor.set_design(_design)
-	_sync_editor_controls_from_ui()
-	_refresh_calculations()
-	_status_label.text = "New core-only skeleton started."
+	var hull_id := _selected_hull_id
+	_run_or_prompt(func(): _create_new_skeleton(hull_id))
+
+func _create_new_skeleton(hull_id: String) -> void:
+	var empty_model := Catalog.make_empty_design(hull_id)
+	var blueprint := BlueprintSerializer.to_dict(empty_model, Catalog.shipbuilding)
+	var record := RosterStore.create_design(hull_id, "", blueprint)
+	if record.is_empty():
+		_status_label.text = RosterStore.last_error
+		_status_label.add_theme_color_override("font_color", UiKit.COL_DANGER)
+		return
+	_load_design_record(str(record.get("id", "")))
+	_dirty = true
+	_update_design_action_buttons()
+	_status_label.text = "New core-only skeleton started (unsaved). Save to keep changes."
 	_status_label.add_theme_color_override("font_color", UiKit.COL_WARN)
 
 func _on_save_pressed() -> void:
+	_save_current_design()
+
+func _save_current_design() -> bool:
+	if _design == null:
+		return false
+	if _is_stock_design_active():
+		_status_label.text = "Stock designs are read-only. Duplicate to edit."
+		_status_label.add_theme_color_override("font_color", UiKit.COL_WARN)
+		return false
+	_sanitize_current_design()
+	if _current_design_id.is_empty():
+		var created := RosterStore.create_design_from_model(_design, _design.name)
+		if created.is_empty():
+			_status_label.text = RosterStore.last_error
+			_status_label.add_theme_color_override("font_color", UiKit.COL_DANGER)
+			return false
+		_current_design_id = str(created.get("id", ""))
+	if not RosterStore.update_design_model(_current_design_id, _design):
+		_status_label.text = RosterStore.last_error
+		_status_label.add_theme_color_override("font_color", UiKit.COL_DANGER)
+		return false
+	if GameState.save_path != GameState.SAVE_PATH:
+		GameState.save_design(_design)
+	_dirty = false
+	_design.design_id = _current_design_id
+	_refresh_identity_labels(_selected_hull_id)
+	_update_design_action_buttons()
+	if _design_list != null:
+		_design_list.refresh(_current_design_id)
+	_status_label.text = "Design saved to designs.json (schema v3)."
+	_status_label.add_theme_color_override("font_color", UiKit.COL_GOOD)
+	return true
+
+func _on_save_as_pressed() -> void:
 	if _design == null:
 		return
-	_sanitize_current_design()
-	var ok := GameState.save_design(_design)
-	if ok:
-		_status_label.text = "Blueprint v2 saved."
+	var initial_name := "%s Copy" % str(_design.name)
+	_modal.open_text("Save As", "Create a new design record with a fresh ID. The current design is not modified.", initial_name, false, "SAVE AS", func(text: String):
+		var created := RosterStore.create_design_from_model(_design, text, _current_design_id)
+		if created.is_empty():
+			_status_label.text = RosterStore.last_error
+			_status_label.add_theme_color_override("font_color", UiKit.COL_DANGER)
+			return
+		_load_design_record(str(created.get("id", "")))
+		_status_label.text = "Saved as '%s' (new ID %s)." % [str(created.get("name", "")), _current_design_id]
 		_status_label.add_theme_color_override("font_color", UiKit.COL_GOOD)
-	else:
-		_status_label.text = GameState.save_error
+	)
+
+func _on_duplicate_to_edit_pressed() -> void:
+	if _current_design_id.is_empty():
+		return
+	var record := RosterStore.duplicate_design(_current_design_id)
+	if record.is_empty():
+		_status_label.text = RosterStore.last_error
 		_status_label.add_theme_color_override("font_color", UiKit.COL_DANGER)
+		return
+	_load_design_record(str(record.get("id", "")))
+	_status_label.text = "Duplicated to editable design '%s' (ID %s)." % [str(record.get("name", "")), _current_design_id]
+	_status_label.add_theme_color_override("font_color", UiKit.COL_GOOD)
+
+func _on_duplicate_pressed() -> void:
+	if _current_design_id.is_empty():
+		return
+	_run_or_prompt(func(): _duplicate_current_definition())
+
+func _duplicate_current_definition() -> void:
+	var record := RosterStore.duplicate_design(_current_design_id)
+	if record.is_empty():
+		_status_label.text = RosterStore.last_error
+		_status_label.add_theme_color_override("font_color", UiKit.COL_DANGER)
+		return
+	_load_design_record(str(record.get("id", "")))
+	_status_label.text = "Duplicated as '%s' (new ID %s)." % [str(record.get("name", "")), _current_design_id]
+	_status_label.add_theme_color_override("font_color", UiKit.COL_GOOD)
+
+func _on_rename_pressed() -> void:
+	if _current_design_id.is_empty():
+		return
+	if _is_stock_design_active():
+		_modal.open_options("Stock Design Protected", "Stock designs are read-only. Duplicate one to rename and edit it.", [{"id": "ok", "label": "OK", "primary": true}], Callable())
+		return
+	_modal.open_text("Rename Design", "Enter a new name. The design ID (%s) stays stable across renames." % _current_design_id, str(_design.name), false, "RENAME", func(text: String):
+		var resolved := text.strip_edges()
+		if resolved.is_empty():
+			_status_label.text = "Design name cannot be empty."
+			_status_label.add_theme_color_override("font_color", UiKit.COL_DANGER)
+			return
+		_design.name = resolved
+		_syncing_ui = true
+		_name_edit.text = resolved
+		_syncing_ui = false
+		if _dirty:
+			_mark_unsaved()
+		elif RosterStore.rename_design(_current_design_id, resolved):
+			_refresh_identity_labels(_selected_hull_id)
+			if _design_list != null:
+				_design_list.refresh(_current_design_id)
+			_status_label.text = "Renamed to '%s' (ID unchanged: %s)." % [resolved, _current_design_id]
+			_status_label.add_theme_color_override("font_color", UiKit.COL_GOOD)
+	)
+
+func _on_delete_pressed() -> void:
+	if _current_design_id.is_empty():
+		return
+	if _is_stock_design_active():
+		_modal.open_options("Stock Design Protected", "Stock designs cannot be deleted. Duplicate one to create an editable copy.", [{"id": "ok", "label": "OK", "primary": true}], Callable())
+		return
+	var design_id := _current_design_id
+	var design_name := str(_design.name)
+	var referencing := RosterStore.get_fleets_referencing_design(design_id)
+	if not referencing.is_empty():
+		var fleet_names := PackedStringArray()
+		for raw_fleet in referencing:
+			fleet_names.append(str((raw_fleet as Dictionary).get("name", "Unnamed Fleet")))
+		_modal.open_options("Design In Use", "'%s' is referenced by fleet(s): %s.\n\nRemove it from those fleets (leaving empty slots) and delete, or cancel." % [design_name, ", ".join(fleet_names)], [
+			{"id": "cancel", "label": "Cancel"},
+			{"id": "remove_and_delete", "label": "Remove from fleets and delete", "destructive": true}
+		], func(option_id: String):
+			if option_id == "remove_and_delete":
+				var removed := RosterStore.delete_design_and_remove_from_fleets(design_id)
+				if bool(removed.get("ok", false)):
+					_after_current_design_deleted(design_id, "%s (removed from %s)" % [design_name, ", ".join(removed.get("changed_fleets", []))])
+		)
+		return
+	_modal.open_confirm("Delete Design", "Delete '%s'? This cannot be undone." % design_name, "DELETE", func(option_id: String):
+		if option_id != "confirm":
+			return
+		var result := RosterStore.delete_design(design_id)
+		if bool(result.get("ok", false)):
+			_after_current_design_deleted(design_id, design_name)
+			return
+		_status_label.text = str(result.get("message", "Delete failed."))
+		_status_label.add_theme_color_override("font_color", UiKit.COL_DANGER)
+	, "CANCEL", true)
+
+
+func _after_current_design_deleted(design_id: String, design_name: String) -> void:
+	_current_design_id = ""
+	var next_id := RosterStore.get_last_design_id()
+	if next_id.is_empty() or next_id == design_id:
+		var stock := RosterStore.get_stock_design_for_hull(_selected_hull_id)
+		next_id = str(stock.get("id", ""))
+	if next_id.is_empty():
+		var all := RosterStore.all_designs()
+		next_id = str(all[0].get("id", "")) if not all.is_empty() else ""
+	if not next_id.is_empty():
+		_load_design_record(next_id)
+	_status_label.text = "Deleted '%s'." % design_name
+	_status_label.add_theme_color_override("font_color", UiKit.COL_GOOD)
+
+func _on_favorite_pressed() -> void:
+	if _current_design_id.is_empty():
+		return
+	if RosterStore.toggle_favorite_design(_current_design_id):
+		_refresh_identity_labels(_selected_hull_id)
+		if _design_list != null:
+			_design_list.refresh(_current_design_id)
+
+func _on_edit_notes_pressed() -> void:
+	if _current_design_id.is_empty():
+		return
+	var record := RosterStore.get_design_record(_current_design_id)
+	if record.is_empty() or bool(record.get("is_stock", false)):
+		_status_label.text = "Stock designs are read-only. Duplicate to edit."
+		_status_label.add_theme_color_override("font_color", UiKit.COL_WARN)
+		return
+	var design_id := _current_design_id
+	_modal.open_text("Edit Notes", "Free-text player annotation shown on the design card.", str(record.get("notes", "")), true, "SAVE NOTES", func(text: String):
+		if RosterStore.update_design_metadata(design_id, text, record.get("tags", [])):
+			_refresh_identity_labels(_selected_hull_id)
+			if _design_list != null:
+				_design_list.refresh(design_id)
+			_status_label.text = "Notes updated."
+			_status_label.add_theme_color_override("font_color", UiKit.COL_GOOD)
+	)
+
+func _on_edit_tags_pressed() -> void:
+	if _current_design_id.is_empty():
+		return
+	var record := RosterStore.get_design_record(_current_design_id)
+	if record.is_empty() or bool(record.get("is_stock", false)):
+		_status_label.text = "Stock designs are read-only. Duplicate to edit."
+		_status_label.add_theme_color_override("font_color", UiKit.COL_WARN)
+		return
+	var design_id := _current_design_id
+	var initial := ", ".join(record.get("tags", [])) if record.get("tags", []) is Array else ""
+	_modal.open_text("Edit Tags", "Enter comma-separated tags (for example: escort, laser, fast).", initial, false, "SAVE TAGS", func(text: String):
+		var tags: Array = []
+		for raw_tag in text.split(","):
+			var tag_text := raw_tag.strip_edges()
+			if not tag_text.is_empty():
+				tags.append(tag_text)
+		if RosterStore.update_design_metadata(design_id, str(record.get("notes", "")), tags):
+			_refresh_identity_labels(_selected_hull_id)
+			if _design_list != null:
+				_design_list.refresh(design_id)
+			_status_label.text = "Tags updated."
+			_status_label.add_theme_color_override("font_color", UiKit.COL_GOOD)
+	)
+
+func _on_design_chosen(design_id: String) -> void:
+	if design_id.is_empty() or design_id == _current_design_id:
+		return
+	_run_or_prompt(func(): _load_design_record(design_id))
+
+func _on_new_design_from_picker_pressed() -> void:
+	_run_or_prompt(func(): _open_new_design_hull_dialog())
+
+func _open_new_design_hull_dialog() -> void:
+	var options: Array[Dictionary] = [{"id": "cancel", "label": "Cancel"}]
+	for hull_id in Catalog.hull_order:
+		var hull: Dictionary = Catalog.get_hull(hull_id)
+		options.append({"id": "hull:%s" % str(hull_id), "label": str(hull.get("name", hull_id)).to_upper(), "primary": true})
+	_modal.open_options("New Design", "Choose a hull class. New designs start from the default frame for that hull.", options, func(option_id: String):
+		if not option_id.begins_with("hull:"):
+			return
+		var hull_id := option_id.substr(5)
+		var record := RosterStore.create_design(hull_id)
+		if record.is_empty():
+			_status_label.text = RosterStore.last_error
+			_status_label.add_theme_color_override("font_color", UiKit.COL_DANGER)
+			return
+		_load_design_record(str(record.get("id", "")))
+		_status_label.text = "Created new design '%s'. Edit and Save." % str(record.get("name", ""))
+		_status_label.add_theme_color_override("font_color", UiKit.COL_WARN)
+	)
+
+func _on_menu_pressed() -> void:
+	_run_or_prompt(func(): menu_requested.emit())
+
+func _on_library_pressed() -> void:
+	_run_or_prompt(func(): library_requested.emit())
 
 func _on_reset_pressed() -> void:
 	if _selected_hull_id.is_empty():
 		return
-	GameState.reset_design(_selected_hull_id)
-	_select_hull(_selected_hull_id)
-	_status_label.text = "Restored the stock skeleton."
-	_status_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
+	_run_or_prompt(func(): _select_hull(_selected_hull_id))
 
 func _on_battle_pressed() -> void:
 	if _design == null or not bool(_validation.get("valid", false)):
 		return
+	_run_or_prompt(func(): _launch_battle_from_current())
+
+func _launch_battle_from_current() -> void:
+	if _design == null:
+		return
+	var hull: Dictionary = Catalog.get_hull(_selected_hull_id)
+	var stats := ShipCalculator.calculate_design(hull, _design, Catalog.components, Catalog.get_combat_config(), Catalog.shipbuilding)
+	var validation := ShipCalculator.validate_graph(hull, stats, _design, Catalog.shipbuilding)
+	if not bool(validation.get("valid", false)):
+		_status_label.text = "Resolve blueprint errors before battle testing."
+		_status_label.add_theme_color_override("font_color", UiKit.COL_DANGER)
+		return
 	_sanitize_current_design()
-	GameState.save_design(_design)
+	if not _is_stock_design_active() and not _current_design_id.is_empty() and _dirty:
+		_save_current_design()
 	battle_requested.emit(_design.duplicate_design())
 
 func _persist_current_silently() -> void:
-	if _design == null:
+	if _design == null or _is_stock_design_active():
 		return
-	_sanitize_current_design()
-	GameState.save_design(_design)
+	if _dirty:
+		_save_current_design()
+
+func _run_or_prompt(action: Callable) -> void:
+	if not _dirty:
+		action.call()
+		return
+	_pending_action = action
+	_modal.open_options("Unsaved Design Changes", "Design '%s' has unsaved changes. Save before continuing?" % str(_design.name if _design != null else "Design"), [
+		{"id": "save", "label": "Save", "primary": true},
+		{"id": "discard", "label": "Discard"},
+		{"id": "cancel", "label": "Cancel"}
+	], func(choice: String): resolve_dirty_prompt(choice))
+
+func resolve_dirty_prompt(choice: String) -> bool:
+	if choice == "cancel":
+		_pending_action = Callable()
+		_status_label.text = "Cancelled. Unsaved changes kept."
+		_status_label.add_theme_color_override("font_color", UiKit.COL_WARN)
+		return false
+	if choice == "save":
+		if not _save_current_design():
+			_pending_action = Callable()
+			return false
+	elif choice == "discard":
+		_dirty = false
+		if not _current_design_id.is_empty():
+			var record := RosterStore.get_design_record(_current_design_id)
+			if not record.is_empty():
+				var model := RosterStore.blueprint_record_to_model(record, Catalog.shipbuilding)
+				_apply_design_model(model, bool(record.get("is_stock", false)), _current_design_id, str(record.get("hull_class", _selected_hull_id)))
+		_status_label.text = "Discarded unsaved changes."
+		_status_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
+	var action := _pending_action
+	_pending_action = Callable()
+	if action.is_valid():
+		action.call()
+		return true
+	return false
 
 func _sanitize_current_design() -> void:
 	if _design == null:
@@ -687,16 +1094,34 @@ func _sanitize_current_design() -> void:
 		_syncing_ui = false
 
 func _mark_unsaved() -> void:
+	if _is_stock_design_active():
+		return
+	_dirty = true
+	_update_design_action_buttons()
 	_status_label.text = "Unsaved changes."
 	_status_label.add_theme_color_override("font_color", UiKit.COL_WARN)
 
 func _unhandled_key_input(event: InputEvent) -> void:
+	if _modal != null and _modal.is_open():
+		return
 	if _name_edit != null and _name_edit.has_focus():
 		return
 	if not (event is InputEventKey) or not event.pressed or event.echo:
 		return
 	var key_event: InputEventKey = event
-	if key_event.ctrl_pressed and key_event.keycode == KEY_Z:
+	if key_event.keycode == KEY_ESCAPE:
+		_on_menu_pressed()
+		get_viewport().set_input_as_handled()
+	elif key_event.ctrl_pressed and key_event.keycode == KEY_S:
+		_on_save_pressed()
+		get_viewport().set_input_as_handled()
+	elif key_event.ctrl_pressed and key_event.keycode == KEY_D:
+		_on_duplicate_pressed()
+		get_viewport().set_input_as_handled()
+	elif key_event.keycode == KEY_F2:
+		_on_rename_pressed()
+		get_viewport().set_input_as_handled()
+	elif key_event.ctrl_pressed and key_event.keycode == KEY_Z:
 		if key_event.shift_pressed:
 			_on_redo_pressed()
 		else:
@@ -760,6 +1185,14 @@ func _style_primary_button(button: Button) -> void:
 
 func _make_section_label(text: String) -> Label:
 	return _make_label(text, 11, UiKit.COL_ACCENT)
+
+func _make_small_button(text: String, callback: Callable) -> Button:
+	var button := Button.new()
+	button.text = text
+	button.add_theme_font_size_override("font_size", 11)
+	button.custom_minimum_size.y = 30
+	button.pressed.connect(callback)
+	return button
 
 func _make_field_label(text: String) -> Label:
 	return _make_label(text, 11, UiKit.COL_MUTED)

@@ -1,0 +1,32 @@
+{
+	"schema_version": 1,
+	"default_arena_id": "default_arena",
+	"arenas": {
+		"default_arena": {
+			"id": "default_arena",
+			"name": "Derelict Reach",
+			"description": "Open engagement lane between two derelict hulks. Blue deploys aft, red deploys forward.",
+			"blue_yaw_deg": 0.0,
+			"red_yaw_deg": 180.0,
+			"mode_descriptions": {
+				"2": "2v2 - Patrol clash: two ships per side.",
+				"3": "3v3 - Line squadron: three ships per side.",
+				"4": "4v4 - Task force engagement: four ships per side."
+			},
+			"spawn_layouts": {
+				"2": {
+					"blue": [[-14.0, 28.0], [14.0, 28.0]],
+					"red": [[-14.0, -28.0], [14.0, -28.0]]
+				},
+				"3": {
+					"blue": [[-28.0, 26.0], [0.0, 34.0], [28.0, 26.0]],
+					"red": [[-28.0, -26.0], [0.0, -34.0], [28.0, -26.0]]
+				},
+				"4": {
+					"blue": [[-42.0, 24.0], [-14.0, 34.0], [14.0, 34.0], [42.0, 24.0]],
+					"red": [[-42.0, -24.0], [-14.0, -34.0], [14.0, -34.0], [42.0, -24.0]]
+				}
+			}
+		}
+	}
+}

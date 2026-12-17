@@ -17,6 +17,16 @@ func _run() -> void:
 	_ensure_temp_dir()
 	GameState.save_path = test_save_path
 	GameState.designs.clear()
+	var roster_paths := [
+		"res://.userdata/smoke_roster_designs.json",
+		"res://.userdata/smoke_roster_fleets.json",
+		"res://.userdata/smoke_roster_legacy.json",
+		"res://.userdata/smoke_roster_session.json"
+	]
+	for roster_path in roster_paths:
+		if FileAccess.file_exists(str(roster_path)):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(str(roster_path)))
+	RosterStore.configure_storage(roster_paths[0], roster_paths[1], roster_paths[2], roster_paths[3])
 	var main = MainScene.instantiate()
 	add_child(main)
 	await get_tree().process_frame
@@ -496,7 +506,454 @@ func _run() -> void:
 
 	await _run_tactical_scenarios(main, trial_design)
 
+	await _run_roster_runtime_checks(main)
+
 	_finish()
+
+func _run_roster_runtime_checks(main) -> void:
+	get_tree().paused = false
+
+	# --- Full library flow ---
+	var created: Dictionary = RosterStore.create_design("kestrel_corvette", "Runtime Library Kestrel", {}, "stock_kestrel_corvette")
+	var created_id := str(created.get("id", ""))
+	_check(not created_id.is_empty() and not RosterStore.is_stock_design(created_id), "Library runtime: creation from a stock template yields a fresh non-stock design.")
+
+	main._show_shipyard()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var shipyard = main._current_screen
+	shipyard.open_design(created_id)
+	await get_tree().process_frame
+	_check(str(shipyard._current_design_id) == created_id and not bool(shipyard._dirty), "Shipyard opens a saved design without dirty state.")
+	shipyard._on_name_changed("Runtime Library Kestrel Saved")
+	_check(bool(shipyard._dirty), "Editing a design in the shipyard marks it dirty.")
+	shipyard._on_save_pressed()
+	_check(
+		not bool(shipyard._dirty)
+		and str(RosterStore.get_design_record(created_id).get("name", "")) == "Runtime Library Kestrel Saved",
+		"Shipyard Save persists the edited design through RosterStore."
+	)
+	_check(
+		RosterStore.rename_design(created_id, "Runtime Library Kestrel Renamed")
+		and str(RosterStore.get_design_record(created_id).get("id", "")) == created_id,
+		"Library rename keeps the design ID stable."
+	)
+	RosterStore.update_design_metadata(created_id, "Runtime note", ["fast", " fast ", "escort"])
+	RosterStore.toggle_favorite_design(created_id)
+	var meta_record: Dictionary = RosterStore.get_design_record(created_id)
+	_check(
+		str(meta_record.get("notes", "")) == "Runtime note"
+		and (meta_record.get("tags", []) as Array) == ["fast", "escort"]
+		and bool(meta_record.get("favorite", false)),
+		"Design notes, deduplicated tags, and favorite metadata round-trip through the store."
+	)
+
+	main._show_library("menu")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var library = main._current_screen
+	library._on_duplicate_requested(created_id)
+	await get_tree().process_frame
+	var copy_id := ""
+	for raw_design in RosterStore.get_user_designs():
+		var design_record: Dictionary = raw_design
+		if str(design_record.get("name", "")) == "Runtime Library Kestrel Renamed Copy":
+			copy_id = str(design_record.get("id", ""))
+			break
+	_check(not copy_id.is_empty() and copy_id != created_id, "Library Duplicate creates a new named copy with a fresh ID.")
+	library._on_compare_toggled(created_id, true)
+	library._on_compare_toggled("stock_bastion_frigate", true)
+	library._on_compare_pressed()
+	_check(
+		bool(library._compare_open) and library._compare_overlay.visible and library._compare_content.get_child_count() > 0,
+		"Library Compare renders a side-by-side table for two designs of different hull classes."
+	)
+	library._close_compare()
+	library._on_delete_requested(copy_id)
+	_check(library._modal.is_open(), "Library Delete opens a confirmation modal for an unreferenced design.")
+	library._modal._on_option_pressed("confirm")
+	await get_tree().process_frame
+	_check(not RosterStore.has_design(copy_id), "Confirming the library delete modal removes the copy.")
+	RosterStore.reload_all()
+	var reloaded_design: Dictionary = RosterStore.get_design_record(created_id)
+	_check(
+		not reloaded_design.is_empty()
+		and str(reloaded_design.get("id", "")) == created_id
+		and str(reloaded_design.get("name", "")) == "Runtime Library Kestrel Renamed"
+		and str(reloaded_design.get("notes", "")) == "Runtime note"
+		and bool(reloaded_design.get("favorite", false))
+		and not RosterStore.has_design(copy_id),
+		"Library saves, metadata, and deletions survive a full storage reload."
+	)
+	var second_kestrel: Dictionary = RosterStore.create_design("kestrel_corvette", "Runtime Second Kestrel", {}, "stock_kestrel_corvette")
+	var kestrel_custom_count := 0
+	for raw_design in RosterStore.get_user_designs():
+		if str((raw_design as Dictionary).get("hull_class", "")) == "kestrel_corvette":
+			kestrel_custom_count += 1
+	_check(
+		not str(second_kestrel.get("id", "")).is_empty()
+		and str(second_kestrel.get("id", "")) != created_id
+		and kestrel_custom_count >= 2,
+		"Multiple named designs coexist for the same hull class."
+	)
+
+	# --- Fleet roster flow ---
+	var fleet_kestrel: Dictionary = RosterStore.create_design("kestrel_corvette", "Runtime Fleet Kestrel", {}, "stock_kestrel_corvette")
+	var fleet_bastion: Dictionary = RosterStore.create_design("bastion_frigate", "Runtime Fleet Bastion", {}, "stock_bastion_frigate")
+	var fleet_kestrel_id := str(fleet_kestrel.get("id", ""))
+	var fleet_bastion_id := str(fleet_bastion.get("id", ""))
+	var fleet: Dictionary = RosterStore.create_fleet("Runtime Three", 3)
+	var fleet_id := str(fleet.get("id", ""))
+	main._show_fleet_roster(fleet_id)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var roster = main._current_screen
+	_check(
+		str(roster._current_fleet_id) == fleet_id
+		and (roster._fleet.get("slots", []) as Array).size() == 3,
+		"Fleet roster opens the chosen fleet with its data-driven slot count."
+	)
+	roster._on_design_chosen(fleet_kestrel_id)
+	roster._on_design_chosen(fleet_bastion_id)
+	roster._on_design_chosen(fleet_kestrel_id)
+	_check(
+		(roster._fleet.get("slots", []) as Array) == [fleet_kestrel_id, fleet_bastion_id, fleet_kestrel_id]
+		and bool(roster._dirty),
+		"Choosing designs fills successive empty slots and marks the fleet dirty."
+	)
+	_check(
+		not roster._deploy_button.disabled and bool(RosterStore.validate_fleet(roster._fleet).get("valid", false)),
+		"A fully filled valid fleet enables the Deploy button."
+	)
+	roster._move_slot(0, 1)
+	_check(
+		(roster._fleet.get("slots", []) as Array) == [fleet_bastion_id, fleet_kestrel_id, fleet_kestrel_id],
+		"Fleet roster arrow reorder swaps adjacent slots."
+	)
+	roster._remove_slot(2)
+	_check(
+		(roster._fleet.get("slots", []) as Array)[2] == null and roster._deploy_button.disabled,
+		"Removing a slot leaves it empty and disables Deploy."
+	)
+	roster._on_save_pressed()
+	_check(
+		not bool(roster._dirty)
+		and (RosterStore.get_fleet_record(fleet_id).get("slots", []) as Array) == [fleet_bastion_id, fleet_kestrel_id, null],
+		"Saving a fleet persists slot order and empty slots."
+	)
+	RosterStore.reload_all()
+	var reloaded_fleet: Dictionary = RosterStore.get_fleet_record(fleet_id)
+	var reloaded_validation: Dictionary = RosterStore.validate_fleet(reloaded_fleet)
+	_check(
+		(reloaded_fleet.get("slots", []) as Array) == [fleet_bastion_id, fleet_kestrel_id, null]
+		and not bool(reloaded_validation.get("valid", true))
+		and (reloaded_validation.get("blocking_errors", []) as Array).size() == 1,
+		"Fleet reload preserves slot state and validation reflects the empty slot."
+	)
+	roster._load_fleet(fleet_id)
+	roster._on_slot_add_pressed(2)
+	roster._on_design_chosen(fleet_kestrel_id)
+	roster._on_save_pressed()
+	_check(
+		bool(RosterStore.validate_fleet(fleet_id).get("valid", false))
+		and (RosterStore.get_fleet_record(fleet_id).get("slots", []) as Array)[2] == fleet_kestrel_id,
+		"Selecting an empty slot, choosing a design, and saving restores deployable validation."
+	)
+	var fleet_summary: Dictionary = RosterStore.get_fleet_summary(fleet_id)
+	var bastion_stats: Dictionary = RosterStore.get_design_evaluation(fleet_bastion_id).get("stats", {})
+	var kestrel_stats: Dictionary = RosterStore.get_design_evaluation(fleet_kestrel_id).get("stats", {})
+	_check(
+		absf(float(fleet_summary.get("total_mass", 0.0)) - (float(bastion_stats.get("mass", 0.0)) + 2.0 * float(kestrel_stats.get("mass", 0.0)))) < 0.01
+		and absf(float(fleet_summary.get("total_dps", 0.0)) - (float(bastion_stats.get("weapon_dps", 0.0)) + 2.0 * float(kestrel_stats.get("weapon_dps", 0.0)))) < 0.01
+		and int(fleet_summary.get("total_cost", 0)) == int(bastion_stats.get("cost", 0)) + 2 * int(kestrel_stats.get("cost", 0))
+		and int(fleet_summary.get("total_crew", 0)) == int(bastion_stats.get("crew_used", 0)) + 2 * int(kestrel_stats.get("crew_used", 0)),
+		"Fleet summary aggregates mass, cost, DPS, and crew across duplicate slot designs."
+	)
+
+	# --- Deletion with reference + dirty prompt ---
+	var ref_design: Dictionary = RosterStore.create_design("kestrel_corvette", "Runtime Referenced", {}, "stock_kestrel_corvette")
+	var ref_design_id := str(ref_design.get("id", ""))
+	var ref_fleet: Dictionary = RosterStore.create_fleet("Runtime Ref Fleet", 2)
+	var ref_fleet_id := str(ref_fleet.get("id", ""))
+	RosterStore.update_fleet_record(ref_fleet_id, {"name": "Runtime Ref Fleet", "slots": [ref_design_id, "stock_bastion_frigate"]})
+	main._show_library("menu")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	library = main._current_screen
+	library._on_delete_requested(ref_design_id)
+	var in_use_modal_open: bool = library._modal.is_open() and str(library._modal._title_label.text).contains("In Use")
+	library._modal._on_option_pressed("cancel")
+	_check(in_use_modal_open and RosterStore.has_design(ref_design_id), "Referenced design deletion is blocked with a modal and Cancel keeps the design.")
+	library._on_delete_requested(ref_design_id)
+	library._modal._on_option_pressed("remove_and_delete")
+	await get_tree().process_frame
+	var ref_fleet_after: Dictionary = RosterStore.get_fleet_record(ref_fleet_id)
+	_check(
+		not RosterStore.has_design(ref_design_id)
+		and (ref_fleet_after.get("slots", []) as Array)[0] == null
+		and not bool(RosterStore.validate_fleet(ref_fleet_id).get("valid", true))
+		and not bool(RosterStore.build_battle_config(ref_fleet_id, "stock_fleet_2_picket").get("ok", true)),
+		"Remove-from-fleets-and-delete empties the slot and blocks deploy until repaired."
+	)
+	RosterStore.update_fleet_record(ref_fleet_id, {"name": "Runtime Ref Fleet", "slots": ["stock_kestrel_corvette", "stock_bastion_frigate"]})
+
+	main._show_shipyard()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	shipyard = main._current_screen
+	var dirty_design: Dictionary = RosterStore.create_design("kestrel_corvette", "Runtime Dirty Original", {}, "stock_kestrel_corvette")
+	var dirty_id := str(dirty_design.get("id", ""))
+	shipyard.open_design(dirty_id)
+	await get_tree().process_frame
+	shipyard._on_name_changed("Runtime Dirty Edited")
+	shipyard._on_design_chosen("stock_kestrel_corvette")
+	_check(
+		shipyard._modal.is_open()
+		and str(shipyard._current_design_id) == dirty_id
+		and bool(shipyard._dirty)
+		and str(RosterStore.get_design_record(dirty_id).get("name", "")) == "Runtime Dirty Original",
+		"Switching away from a dirty design opens the Save / Discard / Cancel prompt without losing edits."
+	)
+	shipyard._modal._on_option_pressed("cancel")
+	_check(
+		str(shipyard._current_design_id) == dirty_id and bool(shipyard._dirty)
+		and str(RosterStore.get_design_record(dirty_id).get("name", "")) == "Runtime Dirty Original",
+		"Dirty prompt Cancel keeps the current design and its unsaved edits."
+	)
+	shipyard._on_design_chosen("stock_kestrel_corvette")
+	shipyard._modal._on_option_pressed("save")
+	await get_tree().process_frame
+	_check(
+		str(shipyard._current_design_id) == "stock_kestrel_corvette"
+		and not bool(shipyard._dirty)
+		and str(RosterStore.get_design_record(dirty_id).get("name", "")) == "Runtime Dirty Edited",
+		"Dirty prompt Save persists the edit before completing the switch."
+	)
+	shipyard.open_design(dirty_id)
+	await get_tree().process_frame
+	shipyard._on_name_changed("Runtime Dirty Discarded")
+	shipyard._on_design_chosen("stock_bastion_frigate")
+	shipyard._modal._on_option_pressed("discard")
+	await get_tree().process_frame
+	_check(
+		str(shipyard._current_design_id) == "stock_bastion_frigate"
+		and not bool(shipyard._dirty)
+		and str(RosterStore.get_design_record(dirty_id).get("name", "")) == "Runtime Dirty Edited",
+		"Dirty prompt Discard reverts unsaved edits and completes the switch."
+	)
+	_check(
+		shipyard._is_stock_design_active()
+		and bool(shipyard._editor.read_only)
+		and not shipyard._save_current_design()
+		and str(RosterStore.get_design_record("stock_bastion_frigate").get("name", "")) == "Bastion Line Cruiser",
+		"Stock designs open in the shipyard as read-only previews and reject saving."
+	)
+	shipyard._on_duplicate_to_edit_pressed()
+	await get_tree().process_frame
+	var dup_to_edit_id := str(shipyard._current_design_id)
+	var stock_node_count := ((RosterStore.get_design_record("stock_bastion_frigate").get("blueprint", {}) as Dictionary).get("nodes", []) as Array).size()
+	_check(
+		not dup_to_edit_id.is_empty() and dup_to_edit_id != "stock_bastion_frigate"
+		and not RosterStore.is_stock_design(dup_to_edit_id)
+		and not bool(shipyard._editor.read_only)
+		and ((RosterStore.get_design_record(dup_to_edit_id).get("blueprint", {}) as Dictionary).get("nodes", []) as Array).size() == stock_node_count,
+		"Duplicate to edit creates an independent editable copy of a stock design."
+	)
+
+	# --- Deploy flow: 2v2 roster fidelity ---
+	var p_kestrel: Dictionary = RosterStore.create_design("kestrel_corvette", "Player Kestrel A", {}, "stock_kestrel_corvette")
+	var p_bastion: Dictionary = RosterStore.create_design("bastion_frigate", "Player Bastion B", {}, "stock_bastion_frigate")
+	var p_kestrel_id := str(p_kestrel.get("id", ""))
+	var p_bastion_id := str(p_bastion.get("id", ""))
+	var player_fleet: Dictionary = RosterStore.create_fleet("Runtime Player 2", 2)
+	var player_fleet_id := str(player_fleet.get("id", ""))
+	RosterStore.update_fleet_record(player_fleet_id, {"name": "Runtime Player 2", "slots": [p_kestrel_id, p_bastion_id]})
+	var enemy_fleet_id := "stock_fleet_2_picket"
+	main._show_deploy(player_fleet_id, true, false, enemy_fleet_id)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var deploy = main._current_screen
+	var candidates: Array = deploy.get_enemy_picker_candidates()
+	var candidates_ok := candidates.has("stock_fleet_2_picket") and candidates.has("stock_fleet_2_battleline") and not candidates.has("stock_fleet_3_line") and not candidates.has("stock_fleet_4_taskforce")
+	_check(
+		deploy.get_selected_player_fleet_id() == player_fleet_id
+		and deploy.get_selected_enemy_fleet_id() == enemy_fleet_id
+		and candidates_ok,
+		"Deploy screen preselects the player fleet and filters enemy options to the matching mode size."
+	)
+	_check(str(deploy._mode_label.text).contains("2v2"), "Deploy screen displays 2v2 derived from the fleet slot count.")
+	var deploy_config: Dictionary = deploy.build_current_config()
+	var deploy_player_slots: Array = deploy_config.get("player_slots", [])
+	var deploy_enemy_slots: Array = deploy_config.get("enemy_slots", [])
+	_check(
+		bool(deploy_config.get("ok", false)) and int(deploy_config.get("mode_size", 0)) == 2
+		and deploy_player_slots.size() == 2 and deploy_enemy_slots.size() == 2
+		and str((deploy_player_slots[0] as Dictionary).get("name", "")) == "Player Kestrel A"
+		and str((deploy_player_slots[1] as Dictionary).get("name", "")) == "Player Bastion B"
+		and str((deploy_enemy_slots[0] as Dictionary).get("name", "")) == "Kestrel Skirmisher",
+		"Deploy config carries the exact roster designs for both sides."
+	)
+	deploy._on_launch_pressed()
+	var battle = main._current_screen
+	var spawn2_ok := _ships_match_spawn_layout(battle, RosterStore.get_spawn_layout("", 2), 2)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(battle != null and battle.has_method("_toggle_pause") and int(battle._mode_size) == 2, "Launch transitions to battle with the fleet's mode size.")
+	_check(battle._player_ships.size() == 2 and battle._enemy_ships.size() == 2, "2v2 deployment spawns two ships per side from the fleet rosters.")
+	var expected_player_names := ["Player Kestrel A", "Player Bastion B"]
+	var expected_player_hulls := ["kestrel_corvette", "bastion_frigate"]
+	var expected_enemy_names := ["Kestrel Skirmisher", "Bastion Line Cruiser"]
+	var expected_enemy_hulls := ["kestrel_corvette", "bastion_frigate"]
+	var roster_match_ok := true
+	for index in range(2):
+		var player_ship: ShipController = battle._player_ships[index]
+		var enemy_ship: ShipController = battle._enemy_ships[index]
+		if player_ship.design == null or player_ship.design.name != expected_player_names[index] or player_ship.design.hull_id != expected_player_hulls[index]:
+			roster_match_ok = false
+		if enemy_ship.design == null or enemy_ship.design.name != expected_enemy_names[index] or enemy_ship.design.hull_id != expected_enemy_hulls[index]:
+			roster_match_ok = false
+	_check(roster_match_ok, "Spawned player and enemy ships match their fleet roster design names and hulls in slot order.")
+	_check(spawn2_ok, "2v2 ships occupy the arena's data-driven blue/red spawn points.")
+	for raw_enemy in battle._enemy_ships.duplicate():
+		var enemy_ship: ShipController = raw_enemy
+		if is_instance_valid(enemy_ship) and enemy_ship.alive:
+			enemy_ship.apply_damage(999999.0)
+	for _i in range(4):
+		await get_tree().process_frame
+	var loss2: Dictionary = battle.get_loss_report()
+	_check(
+		battle._finished and battle._result_title.text == "VICTORY" and battle._result_overlay.visible
+		and loss2.get("enemy", []) == ["Kestrel Skirmisher", "Bastion Line Cruiser"]
+		and (loss2.get("player", []) as Array).is_empty()
+		and str(battle._result_summary.text).contains("Runtime Player 2")
+		and str(battle._result_summary.text).contains("Picket Patrol")
+		and str(battle._result_summary.text).contains("Kestrel Skirmisher"),
+		"2v2 victory resolves and attributes enemy losses by design name in the post-battle summary."
+	)
+	battle._toggle_result_log()
+	var log_toggle_ok: bool = battle._result_log_scroll.visible and battle._result_log_button.text == "HIDE LOG"
+	battle._toggle_result_log()
+	_check(log_toggle_ok and not battle._result_log_scroll.visible, "Post-battle summary exposes a toggleable battle log.")
+	battle._on_restart_pressed()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var rematch = main._current_screen
+	_check(
+		rematch != null and rematch != battle and rematch.has_method("_toggle_pause")
+		and rematch._player_ships.size() == 2
+		and str(rematch._player_fleet_name) == "Runtime Player 2"
+		and str(rematch._enemy_fleet_name) == "Picket Patrol",
+		"Post-battle Rematch relaunches the same fleets and mode size."
+	)
+	rematch._toggle_pause()
+	rematch._on_change_enemy_pressed()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var deploy_again = main._current_screen
+	_check(
+		deploy_again != null and deploy_again.has_method("get_enemy_picker_candidates")
+		and deploy_again.get_selected_player_fleet_id() == player_fleet_id
+		and bool(deploy_again._lock_player),
+		"Post-battle Change Enemy opens the deploy screen locked to the same player fleet."
+	)
+
+	# --- 3v3 scenario ---
+	var fleet3: Dictionary = RosterStore.create_fleet("Runtime Player 3", 3)
+	var fleet3_id := str(fleet3.get("id", ""))
+	RosterStore.update_fleet_record(fleet3_id, {"name": "Runtime Player 3", "slots": ["stock_kestrel_corvette", p_bastion_id, "stock_leviathan_destroyer"]})
+	var config3: Dictionary = RosterStore.build_battle_config(fleet3_id, "stock_fleet_3_line")
+	_check(bool(config3.get("ok", false)) and int(config3.get("mode_size", 0)) == 3, "Store builds a 3v3 battle config from 3-slot fleets and arena data.")
+	main._show_battle_config(config3)
+	var battle3 = main._current_screen
+	var spawn3_ok := _ships_match_spawn_layout(battle3, RosterStore.get_spawn_layout("", 3), 3)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(
+		battle3._player_ships.size() == 3 and battle3._enemy_ships.size() == 3
+		and int(battle3._mode_size) == 3 and spawn3_ok
+		and battle3._allies_label.text == "ALLIES 3" and battle3._hostiles_label.text == "HOSTILES 3"
+		and battle3._match_label.text.contains("Runtime Player 3") and battle3._match_label.text.contains("Line Squadron")
+		and battle3._telemetry_hud_text().contains("[3v3]"),
+		"3v3 deployment spawns three ships per side on the data-driven layout with N-aware HUD and fleet telemetry."
+	)
+	for raw_enemy in battle3._enemy_ships.duplicate():
+		var enemy_ship: ShipController = raw_enemy
+		if is_instance_valid(enemy_ship) and enemy_ship.alive:
+			enemy_ship.apply_damage(999999.0)
+	for _i in range(4):
+		await get_tree().process_frame
+	var loss3: Dictionary = battle3.get_loss_report()
+	_check(
+		battle3._finished and battle3._result_title.text == "VICTORY"
+		and loss3.get("enemy", []) == ["Kestrel Skirmisher", "Bastion Line Cruiser", "Bastion Line Cruiser"]
+		and str(loss3.get("enemy_text", "")) == "Kestrel Skirmisher, Bastion Line Cruiser x2",
+		"3v3 resolves to victory and groups enemy losses by design name."
+	)
+
+	# --- 4v4 scenario ---
+	var fleet4: Dictionary = RosterStore.create_fleet("Runtime Player 4", 4)
+	var fleet4_id := str(fleet4.get("id", ""))
+	RosterStore.update_fleet_record(fleet4_id, {"name": "Runtime Player 4", "slots": ["stock_kestrel_corvette", p_bastion_id, "stock_leviathan_destroyer", "stock_kestrel_corvette"]})
+	var config4: Dictionary = RosterStore.build_battle_config(fleet4_id, "stock_fleet_4_taskforce")
+	_check(bool(config4.get("ok", false)) and int(config4.get("mode_size", 0)) == 4, "Store builds a 4v4 battle config from 4-slot fleets and arena data.")
+	main._show_battle_config(config4)
+	var battle4 = main._current_screen
+	var spawn4_ok := _ships_match_spawn_layout(battle4, RosterStore.get_spawn_layout("", 4), 4)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(
+		battle4._player_ships.size() == 4 and battle4._enemy_ships.size() == 4
+		and int(battle4._mode_size) == 4 and spawn4_ok
+		and battle4._allies_label.text == "ALLIES 4" and battle4._hostiles_label.text == "HOSTILES 4"
+		and battle4._telemetry_hud_text().contains("[4v4]"),
+		"4v4 deployment spawns four ships per side on the data-driven layout with N-aware HUD counts."
+	)
+	for raw_player in battle4._player_ships.duplicate():
+		var player_ship: ShipController = raw_player
+		if is_instance_valid(player_ship) and player_ship.alive:
+			player_ship.apply_damage(999999.0)
+	for _i in range(4):
+		await get_tree().process_frame
+	var loss4: Dictionary = battle4.get_loss_report()
+	_check(
+		battle4._finished and battle4._result_title.text == "DEFEAT"
+		and loss4.get("player", []) == ["Kestrel Skirmisher", "Player Bastion B", "Leviathan Dreadnought", "Kestrel Skirmisher"]
+		and str(loss4.get("player_text", "")) == "Kestrel Skirmisher x2, Player Bastion B, Leviathan Dreadnought"
+		and (loss4.get("enemy", []) as Array).is_empty()
+		and str(battle4._result_summary.text).contains("Leviathan Task Force"),
+		"4v4 resolves to defeat when all player ships are destroyed and attributes losses by design name."
+	)
+	battle4._on_back_pressed()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(main._menu_screen.visible, "Post-battle Return to Menu shows the main menu.")
+
+	# --- Quick Battle + session memory ---
+	main._on_menu_quick_battle()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var quick_battle = main._current_screen
+	var quick_config: Dictionary = RosterStore.get_quick_battle_config()
+	_check(
+		quick_battle != null and quick_battle.has_method("_toggle_pause")
+		and bool(quick_battle._battle_config.get("quick_battle", false))
+		and int(quick_battle._mode_size) == int(quick_config.get("mode_size", 0))
+		and quick_battle._player_ships.size() == int(quick_config.get("mode_size", 0))
+		and quick_battle._enemy_ships.size() == int(quick_config.get("mode_size", 0))
+		and str(quick_battle._player_fleet_name) == str(quick_config.get("player_fleet_name", "")),
+		"Quick Battle launches the data-driven stock fleet matchup at the default mode size."
+	)
+	quick_battle._on_menu_pressed()
+	RosterStore.remember_design(created_id)
+	RosterStore.remember_fleet(player_fleet_id)
+	RosterStore.remember_enemy_fleet(enemy_fleet_id)
+	RosterStore.reload_all()
+	_check(
+		RosterStore.get_last_design_id() == created_id
+		and RosterStore.get_last_fleet_id() == player_fleet_id
+		and RosterStore.get_last_enemy_fleet_id() == enemy_fleet_id,
+		"Last-used design, fleet, and enemy fleet persist across a storage reload."
+	)
 
 func _run_tactical_scenarios(main, trial_design: ShipDesign) -> void:
 	await _scenario_turret_traversal(main, trial_design)
@@ -1495,7 +1952,14 @@ func _write_legacy_fixture(path: String) -> void:
 		file.close()
 
 func _cleanup_temp_files() -> void:
-	for path in ["res://.userdata/smoke_designs.json", "res://.userdata/smoke_legacy_v1.json"]:
+	for path in [
+		"res://.userdata/smoke_designs.json",
+		"res://.userdata/smoke_legacy_v1.json",
+		"res://.userdata/smoke_roster_designs.json",
+		"res://.userdata/smoke_roster_fleets.json",
+		"res://.userdata/smoke_roster_legacy.json",
+		"res://.userdata/smoke_roster_session.json"
+	]:
 		if FileAccess.file_exists(str(path)):
 			DirAccess.remove_absolute(ProjectSettings.globalize_path(str(path)))
 
@@ -1507,6 +1971,7 @@ func _check(condition: bool, description: String) -> void:
 func _finish() -> void:
 	_cleanup_temp_files()
 	GameState.save_path = GameState.SAVE_PATH
+	RosterStore.reset_to_default_paths()
 	get_tree().paused = false
 	if _failures.is_empty():
 		print("RUNTIME SMOKE OK: %d checks passed." % _checks)
@@ -1516,3 +1981,19 @@ func _finish() -> void:
 			print("FAIL: %s" % failure)
 		print("RUNTIME SMOKE FAILED: %d of %d checks failed." % [_failures.size(), _checks])
 		get_tree().quit(1)
+
+func _ships_match_spawn_layout(battle, layout: Dictionary, size: int) -> bool:
+	if battle == null or battle._player_ships.size() != size or battle._enemy_ships.size() != size:
+		return false
+	var blue: Array = layout.get("blue", [])
+	var red: Array = layout.get("red", [])
+	if blue.size() != size or red.size() != size:
+		return false
+	for index in range(size):
+		var player_ship: ShipController = battle._player_ships[index]
+		var enemy_ship: ShipController = battle._enemy_ships[index]
+		if player_ship.global_position.distance_to(blue[index]) > 0.01:
+			return false
+		if enemy_ship.global_position.distance_to(red[index]) > 0.01:
+			return false
+	return true

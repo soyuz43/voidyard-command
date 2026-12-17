@@ -329,7 +329,7 @@ func _initialize() -> void:
 
 	_run_graph_checks(hulls, components, combat, shipbuilding)
 	_run_visual_and_tuning_checks(hulls, components, combat, shipbuilding)
-	_finish()
+	_run_roster_formula_checks.call_deferred(hulls, components, combat, shipbuilding)
 
 func _run_visual_and_tuning_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
 	var visuals: Dictionary = shipbuilding.get("visuals", {})
@@ -1698,3 +1698,424 @@ func _finish() -> void:
 			print("FAIL: %s" % failure)
 		print("SMOKE TEST FAILED: %d of %d checks failed." % [_failures.size(), _checks])
 		quit(1)
+
+func _run_roster_formula_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
+	await process_frame
+	var hull_lookup: Dictionary = {}
+	var hull_defaults: Dictionary = {}
+	for raw_hull in hulls:
+		var hull: Dictionary = raw_hull
+		var hull_id := str(hull.get("id", ""))
+		hull_lookup[hull_id] = hull
+		hull_defaults[hull_id] = str(hull.get("default_name", hull.get("name", hull_id)))
+	var base_dir := ProjectSettings.globalize_path("res://.userdata")
+	if not DirAccess.dir_exists_absolute(base_dir):
+		DirAccess.make_dir_recursive_absolute(base_dir)
+	var prefix := "res://.userdata/formula_roster_"
+	var temp_paths := [prefix + "designs.json", prefix + "fleets.json", prefix + "legacy.json", prefix + "session.json"]
+	for path in temp_paths:
+		if FileAccess.file_exists(str(path)):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(str(path)))
+	var roster_script = load("res://scripts/core/roster_store.gd")
+	var store = roster_script.new()
+	store.configure_storage(temp_paths[0], temp_paths[1], temp_paths[2], temp_paths[3])
+
+	# Stock data
+	_check(store.stock_designs.size() == 3, "RosterStore loads three stock designs from data.")
+	var stock_designs_ok := true
+	for record in store.stock_designs:
+		var stock_id := str(record.get("id", ""))
+		var stock_hull := str(record.get("hull_class", ""))
+		var stock_blueprint: Dictionary = record.get("blueprint", {}) if record.get("blueprint", {}) is Dictionary else {}
+		if not bool(record.get("is_stock", false)) or str(record.get("name", "")).is_empty() or not hull_lookup.has(stock_hull) or (stock_blueprint.get("nodes", []) as Array).is_empty() or not store.has_design(stock_id):
+			stock_designs_ok = false
+	_check(stock_designs_ok, "Stock designs are read-only records tied to existing hull classes with v2 blueprints.")
+	var stock_fleet_sizes := {}
+	var stock_fleets_ok: bool = not store.stock_fleets.is_empty()
+	for fleet in store.stock_fleets:
+		var slot_count := int(fleet.get("slot_count", 0))
+		stock_fleet_sizes[slot_count] = true
+		var slots: Array = fleet.get("slots", [])
+		if not bool(fleet.get("is_stock", false)) or slots.size() != slot_count:
+			stock_fleets_ok = false
+		for raw_slot in slots:
+			if raw_slot == null or not store.is_stock_design(str(raw_slot)):
+				stock_fleets_ok = false
+	_check(stock_fleet_sizes.has(2) and stock_fleet_sizes.has(3) and stock_fleet_sizes.has(4), "Stock fleets ship at least one read-only fleet per supported mode size (2, 3, 4).")
+	_check(stock_fleets_ok, "Stock fleets are read-only and composed exclusively of stock designs.")
+
+	# Arena / mode data
+	var arena: Dictionary = store.get_default_arena()
+	var supported_sizes: Array = store.supported_mode_sizes()
+	_check(
+		supported_sizes.size() == 3 and int(supported_sizes[0]) == 2 and int(supported_sizes[1]) == 3 and int(supported_sizes[2]) == 4,
+		"Mode sizes are derived from arena data as [2, 3, 4]."
+	)
+	_check(bool(roster_script.validate_spawn_layouts(arena, [2, 3, 4]).get("valid", false)), "Arena data provides valid spawn layouts for 2v2, 3v3, and 4v4.")
+	var symmetric_layouts_ok := true
+	for size in [2, 3, 4]:
+		var layout: Dictionary = roster_script.extract_spawn_layout(arena, int(size))
+		var blue: Array = layout.get("blue", [])
+		var red: Array = layout.get("red", [])
+		if blue.size() != int(size) or red.size() != int(size):
+			symmetric_layouts_ok = false
+			continue
+		if not is_equal_approx(float(layout.get("blue_yaw_deg", -1.0)), 0.0) or not is_equal_approx(float(layout.get("red_yaw_deg", -1.0)), 180.0):
+			symmetric_layouts_ok = false
+		for point in blue:
+			var mirrored := Vector3(-(point as Vector3).x, 0.0, -(point as Vector3).z)
+			var found := false
+			for red_point in red:
+				if mirrored.distance_to(red_point as Vector3) < 0.001:
+					found = true
+					break
+			if not found:
+				symmetric_layouts_ok = false
+	_check(symmetric_layouts_ok, "Each spawn layout provides exactly N positions per team with half-turn symmetry and opposing yaws.")
+
+	# Legacy v2 -> v3 migration
+	var legacy_source_kestrel: Dictionary = (store.get_design_record("stock_kestrel_corvette").get("blueprint", {}) as Dictionary).duplicate(true)
+	var legacy_source_bastion: Dictionary = (store.get_design_record("stock_bastion_frigate").get("blueprint", {}) as Dictionary).duplicate(true)
+	var legacy_payload := {
+		"version": 2,
+		"designs": {
+			"bastion_frigate": {"design_id": "legacy_bastion", "name": "Old Bastion", "blueprint": legacy_source_bastion.duplicate(true)},
+			"kestrel_corvette": {"design_id": "legacy_kestrel", "name": "", "blueprint": legacy_source_kestrel.duplicate(true)}
+		}
+	}
+	var migrated: Array = roster_script.migrate_legacy_payload(legacy_payload, shipbuilding, hull_defaults, "2026-01-02T00:00:00Z")
+	_check(
+		migrated.size() == 2
+		and str((migrated[0] as Dictionary).get("id", "")) == "migrated_bastion_frigate"
+		and str((migrated[1] as Dictionary).get("id", "")) == "migrated_kestrel_corvette"
+		and not bool((migrated[0] as Dictionary).get("is_stock", true))
+		and not bool((migrated[1] as Dictionary).get("is_stock", true)),
+		"Legacy v2 migration produces deterministic non-stock design records sorted by hull."
+	)
+	_check(
+		str((migrated[0] as Dictionary).get("name", "")) == "Old Bastion"
+		and str((migrated[1] as Dictionary).get("name", "")) == str(hull_defaults.get("kestrel_corvette", ""))
+		and str((migrated[0] as Dictionary).get("created_at", "")) == "2026-01-02T00:00:00Z",
+		"Legacy migration preserves custom names and assigns the hull default name when unnamed."
+	)
+	var migration_lossless := true
+	for index in range(2):
+		var hull_key := "bastion_frigate" if index == 0 else "kestrel_corvette"
+		var source_blueprint: Dictionary = legacy_payload["designs"][hull_key]["blueprint"]
+		var migrated_blueprint: Dictionary = (migrated[index] as Dictionary).get("blueprint", {})
+		for key in ["nodes", "edges", "panels", "modules", "fatigue"]:
+			if migrated_blueprint.get(key) != source_blueprint.get(key):
+				migration_lossless = false
+	_check(migration_lossless, "Legacy v2 blueprints migrate losslessly (nodes, edges, panels, modules, fatigue).")
+
+	var legacy_written_text := JSON.stringify(legacy_payload, "\t")
+	var legacy_file := FileAccess.open(temp_paths[2], FileAccess.WRITE)
+	if legacy_file != null:
+		legacy_file.store_string(legacy_written_text)
+		legacy_file.close()
+	store.reload_all()
+	var first_pass_ids: Array[String] = []
+	for raw_design in store.user_designs:
+		first_pass_ids.append(str((raw_design as Dictionary).get("id", "")))
+	var legacy_text_after := FileAccess.get_file_as_string(temp_paths[2])
+	_check(
+		store.migrated_from_legacy
+		and FileAccess.file_exists(temp_paths[0])
+		and first_pass_ids == ["migrated_bastion_frigate", "migrated_kestrel_corvette"]
+		and FileAccess.file_exists(temp_paths[2])
+		and legacy_text_after == legacy_written_text,
+		"First load migrates shipyard_designs.json into designs.json and leaves the legacy file untouched."
+	)
+	store.reload_all()
+	var second_pass_ids: Array[String] = []
+	for raw_design in store.user_designs:
+		second_pass_ids.append(str((raw_design as Dictionary).get("id", "")))
+	_check(
+		not store.migrated_from_legacy
+		and second_pass_ids == first_pass_ids
+		and store.user_designs.size() == 2,
+		"Repeated reloads do not duplicate migrated designs (idempotent migration)."
+	)
+
+	# Design CRUD, ID stability, copy-on-write
+	var source_record: Dictionary = store.create_design("bastion_frigate", "Formula Source", {}, "stock_bastion_frigate")
+	var source_id := str(source_record.get("id", ""))
+	_check(
+		not source_id.is_empty() and not bool(source_record.get("is_stock", true))
+		and store.has_design(source_id) and not store.is_stock_design(source_id),
+		"New design created from a stock template gets a fresh non-stock ID."
+	)
+	var source_blueprint_before := JSON.stringify(store.get_design_record(source_id).get("blueprint", {}), "")
+	_check(
+		store.rename_design(source_id, "Formula Renamed")
+		and str(store.get_design_record(source_id).get("id", "")) == source_id
+		and str(store.get_design_record(source_id).get("name", "")) == "Formula Renamed",
+		"Renaming a design keeps its immutable ID."
+	)
+	var source_fleet: Dictionary = store.create_fleet("Formula Fleet", 2)
+	var source_fleet_id := str(source_fleet.get("id", ""))
+	store.update_fleet_record(source_fleet_id, {"name": "Formula Fleet", "slots": [source_id, null]})
+	_check(
+		str((store.get_fleet_record(source_fleet_id).get("slots", []) as Array)[0]) == source_id
+		and roster_script.referencing_fleets(source_id, store.all_fleets()).size() == 1,
+		"Fleets reference designs by stable ID and renames keep the reference valid."
+	)
+	var copy_record: Dictionary = store.duplicate_design(source_id, "Formula Copy")
+	var copy_id := str(copy_record.get("id", ""))
+	_check(
+		copy_id != source_id and not copy_id.is_empty() and not store.is_stock_design(copy_id)
+		and str((store.get_fleet_record(source_fleet_id).get("slots", []) as Array)[0]) == source_id
+		and roster_script.referencing_fleets(copy_id, store.all_fleets()).is_empty(),
+		"Duplicating a referenced design creates a new design and leaves fleet references on the source."
+	)
+	var copy_model = store.get_design_model(copy_id)
+	copy_model.name = "Formula Copy Edited"
+	copy_model.panels.pop_back()
+	store.update_design_model(copy_id, copy_model)
+	var source_after_copy_edit: Dictionary = store.get_design_record(source_id)
+	var copy_after_edit: Dictionary = store.get_design_record(copy_id)
+	var stock_panels := ((store.get_design_record("stock_bastion_frigate").get("blueprint", {}) as Dictionary).get("panels", []) as Array).size()
+	var source_panels := ((source_after_copy_edit.get("blueprint", {}) as Dictionary).get("panels", []) as Array).size()
+	var copy_panels := ((copy_after_edit.get("blueprint", {}) as Dictionary).get("panels", []) as Array).size()
+	_check(
+		JSON.stringify(source_after_copy_edit.get("blueprint", {}), "") == source_blueprint_before
+		and source_panels == stock_panels
+		and copy_panels == source_panels - 1
+		and str(copy_after_edit.get("name", "")) == "Formula Copy Edited",
+		"Copy-on-write: editing a duplicated design never mutates the source blueprint or its fleet's ship."
+	)
+
+	# Deletion policy
+	var blocked_delete: Dictionary = store.delete_design(source_id)
+	_check(
+		not bool(blocked_delete.get("ok", true)) and bool(blocked_delete.get("blocked", false))
+		and roster_script.referencing_fleets(source_id, store.all_fleets()).size() == 1
+		and store.has_design(source_id),
+		"Deleting a design referenced by a fleet is blocked and reports the referencing fleets."
+	)
+	var removed: Dictionary = store.delete_design_and_remove_from_fleets(source_id)
+	var fleet_after_removal: Dictionary = store.get_fleet_record(source_fleet_id)
+	_check(
+		bool(removed.get("ok", false)) and not store.has_design(source_id)
+		and (removed.get("changed_fleets", []) as Array).has("Formula Fleet")
+		and (fleet_after_removal.get("slots", []) as Array)[0] == null,
+		"Remove-from-fleets-and-delete clears referencing slots and deletes the design."
+	)
+	var copy_delete: Dictionary = store.delete_design(copy_id)
+	_check(bool(copy_delete.get("ok", false)) and not store.has_design(copy_id), "Unreferenced designs delete cleanly.")
+	var stock_delete: Dictionary = store.delete_design("stock_bastion_frigate")
+	var stock_model = store.get_design_model("stock_bastion_frigate")
+	stock_model.name = "Hacked Stock"
+	_check(
+		not bool(stock_delete.get("ok", true)) and bool(stock_delete.get("blocked", false))
+		and not store.update_design_model("stock_bastion_frigate", stock_model)
+		and not store.rename_design("stock_bastion_frigate", "Renamed Stock")
+		and str(store.get_design_record("stock_bastion_frigate").get("name", "")) == "Bastion Line Cruiser",
+		"Stock designs reject rename, edit, and delete."
+	)
+	var duplicated_stock_design: Dictionary = store.duplicate_design("stock_bastion_frigate", "Formula Stock Copy")
+	var duplicated_stock_tags: Array = duplicated_stock_design.get("tags", [])
+	_check(
+		not bool(duplicated_stock_design.get("is_stock", true))
+		and not duplicated_stock_tags.has("stock")
+		and not str(duplicated_stock_design.get("notes", "")).begins_with("Read-only stock design"),
+		"Duplicating a stock design removes stock-only metadata while preserving its blueprint template."
+	)
+	var stock_fleet_delete: Dictionary = store.delete_fleet("stock_fleet_2_picket")
+	var duplicated_stock_fleet: Dictionary = store.duplicate_fleet("stock_fleet_2_picket", "Formula Picket")
+	_check(
+		not bool(stock_fleet_delete.get("ok", true)) and bool(stock_fleet_delete.get("blocked", false))
+		and not store.update_fleet_record("stock_fleet_2_picket", {"name": "Changed"})
+		and not duplicated_stock_fleet.is_empty()
+		and not bool(duplicated_stock_fleet.get("is_stock", true)),
+		"Stock fleets reject edit/delete but can be duplicated into editable fleets."
+	)
+
+	# Fleet validation
+	var empty_fleet: Dictionary = store.create_fleet("Formula Empty", 2)
+	var empty_id := str(empty_fleet.get("id", ""))
+	var empty_result: Dictionary = store.validate_fleet(empty_id)
+	_check(
+		not bool(empty_result.get("valid", true)) and (empty_result.get("blocking_errors", []) as Array).size() == 2,
+		"Fleet validation reports both empty slots as blocking."
+	)
+	_check(store.create_fleet("Formula Invalid Size", 5).is_empty(), "Fleet creation rejects unsupported mode sizes.")
+
+	var valid_fleet: Dictionary = store.create_fleet("Formula Line", 2)
+	var valid_id := str(valid_fleet.get("id", ""))
+	store.update_fleet_record(valid_id, {"name": "Formula Line", "slots": ["stock_kestrel_corvette", "stock_bastion_frigate"]})
+	var valid_result: Dictionary = store.validate_fleet(valid_id)
+	_check(
+		bool(valid_result.get("valid", false))
+		and (valid_result.get("blocking_errors", []) as Array).is_empty()
+		and int(valid_result.get("mode_size", 0)) == 2,
+		"A fully populated fleet of valid stock designs passes validation."
+	)
+	store.update_fleet_record(valid_id, {"name": "Formula Line", "slots": ["stock_kestrel_corvette", "ghost_design_999"]})
+	var missing_result: Dictionary = store.validate_fleet(valid_id)
+	_check(
+		not bool(missing_result.get("valid", true))
+		and _validation_has_error({"errors": missing_result.get("blocking_errors", [])}, "missing design"),
+		"A fleet slot referencing a missing design ID is blocked with a visible error."
+	)
+	var duplicate_fleet: Dictionary = store.create_fleet("Formula Twins", 2)
+	var duplicate_id := str(duplicate_fleet.get("id", ""))
+	store.update_fleet_record(duplicate_id, {"name": "Formula Twins", "slots": ["stock_bastion_frigate", "stock_bastion_frigate"]})
+	_check(bool(store.validate_fleet(duplicate_id).get("valid", false)), "Duplicate designs across slots are allowed.")
+
+	var broken_blueprint: Dictionary = BlueprintSerializerScript.create_empty_blueprint("bastion_frigate", shipbuilding)
+	var broken_record: Dictionary = store.create_design("bastion_frigate", "Formula Broken", broken_blueprint)
+	var broken_id := str(broken_record.get("id", ""))
+	var broken_eval: Dictionary = store.get_design_evaluation(broken_id)
+	_check(
+		not bool(broken_eval.get("validation", {}).get("valid", true))
+		and _validation_has_error({"errors": broken_eval.get("validation", {}).get("errors", [])}, "No engines installed"),
+		"Core-only skeleton design is blocked by graph validation."
+	)
+	store.update_fleet_record(empty_id, {"name": "Formula Empty", "slots": ["stock_kestrel_corvette", broken_id]})
+	var broken_fleet_result: Dictionary = store.validate_fleet(empty_id)
+	_check(
+		not bool(broken_fleet_result.get("valid", true))
+		and _validation_has_error({"errors": broken_fleet_result.get("blocking_errors", [])}, "Formula Broken")
+		and _validation_has_error({"errors": broken_fleet_result.get("blocking_errors", [])}, "No engines installed"),
+		"A blocked design blocks its fleet and names the offending ship."
+	)
+
+	var unarmed_model = store.get_design_model("stock_kestrel_corvette")
+	var kept_modules: Array[Dictionary] = []
+	for module in unarmed_model.modules:
+		var module_type := str((module as Dictionary).get("type", ""))
+		var component: Dictionary = components.get(module_type, {})
+		if str(component.get("category", "")) != "weapon":
+			kept_modules.append(module)
+	unarmed_model.modules = kept_modules
+	var unarmed_record: Dictionary = store.create_design_from_model(unarmed_model, "Formula Unarmed")
+	var unarmed_id := str(unarmed_record.get("id", ""))
+	var unarmed_validation: Dictionary = store.get_design_evaluation(unarmed_id).get("validation", {})
+	_check(
+		bool(unarmed_validation.get("valid", false)) and (unarmed_validation.get("warnings", []) as Array).size() > 0,
+		"Unarmed design stays valid and surfaces warnings instead of blocking."
+	)
+	var unarmed_fleet: Dictionary = store.create_fleet("Formula Unarmed Fleet", 2)
+	var unarmed_fleet_id := str(unarmed_fleet.get("id", ""))
+	store.update_fleet_record(unarmed_fleet_id, {"name": "Formula Unarmed Fleet", "slots": [unarmed_id, unarmed_id]})
+	var unarmed_fleet_validation: Dictionary = store.validate_fleet(unarmed_fleet_id)
+	_check(
+		bool(unarmed_fleet_validation.get("valid", false))
+		and _validation_has_error({"errors": unarmed_fleet_validation.get("warnings", [])}, "no weapon-bearing ships"),
+		"No-weapon warnings surface in fleet validation without blocking deployment."
+	)
+
+	# Fleet summary aggregation
+	store.update_fleet_record(valid_id, {"name": "Formula Line", "slots": ["stock_kestrel_corvette", "stock_bastion_frigate"]})
+	var summary: Dictionary = store.get_fleet_summary(valid_id)
+	var kestrel_stats: Dictionary = store.get_design_evaluation("stock_kestrel_corvette").get("stats", {})
+	var bastion_stats: Dictionary = store.get_design_evaluation("stock_bastion_frigate").get("stats", {})
+	_check(
+		absf(float(summary.get("total_mass", 0.0)) - (float(kestrel_stats.get("mass", 0.0)) + float(bastion_stats.get("mass", 0.0)))) < 0.001
+		and int(summary.get("total_cost", 0)) == int(kestrel_stats.get("cost", 0)) + int(bastion_stats.get("cost", 0))
+		and absf(float(summary.get("total_dps", 0.0)) - (float(kestrel_stats.get("weapon_dps", 0.0)) + float(bastion_stats.get("weapon_dps", 0.0)))) < 0.001
+		and int(summary.get("total_crew", 0)) == int(kestrel_stats.get("crew_used", 0)) + int(bastion_stats.get("crew_used", 0))
+		and int(summary.get("ship_count", 0)) == 2,
+		"Fleet summary totals mass, cost, DPS, and crew from per-slot ShipCalculator values."
+	)
+
+	# Fleet CRUD / ordering
+	store.update_fleet_record(valid_id, {"name": "Formula Line", "slots": ["stock_bastion_frigate", "stock_kestrel_corvette"]})
+	var reorder_ok := str((store.get_fleet_record(valid_id).get("slots", []) as Array)[0]) == "stock_bastion_frigate"
+	var dup_fleet_record: Dictionary = store.duplicate_fleet(valid_id, "Formula Line Copy")
+	var dup_fleet_id := str(dup_fleet_record.get("id", ""))
+	_check(
+		reorder_ok
+		and dup_fleet_id != valid_id and not bool(dup_fleet_record.get("is_stock", true))
+		and (dup_fleet_record.get("slots", []) as Array)[0] == "stock_bastion_frigate"
+		and store.rename_fleet(dup_fleet_id, "Formula Line Copy Renamed")
+		and str(store.get_fleet_record(dup_fleet_id).get("id", "")) == dup_fleet_id
+		and bool(store.delete_fleet(dup_fleet_id).get("ok", false))
+		and not store.has_fleet(dup_fleet_id),
+		"Fleet slots reorder by index; duplicate copies references, rename keeps ID, and user fleets delete cleanly."
+	)
+
+	# Compare mode
+	var comparison: Dictionary = store.compare_designs(["stock_kestrel_corvette", "stock_bastion_frigate", "stock_leviathan_destroyer"])
+	var rows_by_key: Dictionary = {}
+	for raw_row in comparison.get("rows", []):
+		rows_by_key[str((raw_row as Dictionary).get("key", ""))] = raw_row
+	var mass_row: Dictionary = rows_by_key.get("mass", {})
+	var dps_row: Dictionary = rows_by_key.get("weapon_dps", {})
+	var twr_row: Dictionary = rows_by_key.get("twr", {})
+	var fore_armor_row: Dictionary = rows_by_key.get("armor_fore", {})
+	_check(
+		bool(comparison.get("ok", false))
+		and (comparison.get("rows", []) as Array).size() >= 13
+		and (mass_row.get("deltas", []) as Array).size() == 3
+		and float((mass_row.get("deltas", [0.0]) as Array)[1]) > 0.0
+		and str((mass_row.get("verdicts", [""]) as Array)[1]) == "worse"
+		and not bool(mass_row.get("higher_is_better", true)),
+		"Compare deltas highlight higher mass as worse (lower is better)."
+	)
+	_check(
+		float((dps_row.get("deltas", [0.0]) as Array)[1]) > 0.0
+		and str((dps_row.get("verdicts", [""]) as Array)[1]) == "better"
+		and float((fore_armor_row.get("deltas", [0.0]) as Array)[1]) > 0.0
+		and str((fore_armor_row.get("verdicts", [""]) as Array)[1]) == "better"
+		and str(comparison.get("direction_note", "")).contains("Lower is better"),
+		"Compare deltas highlight higher DPS and armor as better and document stat directions."
+	)
+	_check(
+		float((twr_row.get("deltas", [0.0]) as Array)[1]) < 0.0
+		and str((twr_row.get("verdicts", [""]) as Array)[1]) == "worse"
+		and bool(twr_row.get("higher_is_better", false))
+		and not bool(store.compare_designs(["stock_kestrel_corvette"]).get("ok", true))
+		and not bool(store.compare_designs(["stock_kestrel_corvette", "stock_bastion_frigate", "stock_leviathan_destroyer", "stock_kestrel_corvette"]).get("ok", true)),
+		"Compare treats lower TWR as worse and accepts only 2-3 designs."
+	)
+
+	# Dangling references on load
+	var damaged_fleets := {
+		"version": 1,
+		"next_fleet_number": 2,
+		"stock_favorites": [],
+		"fleets": [{
+			"id": "fleet_0001",
+			"name": "Damaged Roster",
+			"is_stock": false,
+			"slot_count": 2,
+			"slots": ["stock_kestrel_corvette", "ghost_design_999"],
+			"notes": "",
+			"favorite": false,
+			"created_at": "2026-01-01T00:00:00Z",
+			"updated_at": "2026-01-01T00:00:00Z"
+		}]
+	}
+	var damaged_file := FileAccess.open(temp_paths[1], FileAccess.WRITE)
+	if damaged_file != null:
+		damaged_file.store_string(JSON.stringify(damaged_fleets, "\t"))
+		damaged_file.close()
+	store.reload_all()
+	var damaged_fleet: Dictionary = store.get_fleet_record("fleet_0001")
+	var damaged_validation: Dictionary = store.validate_fleet(damaged_fleet)
+	var warning_text := " | ".join(store.load_warnings)
+	var deploy_attempt: Dictionary = store.build_battle_config("fleet_0001", "stock_fleet_2_picket")
+	_check(
+		not damaged_fleet.is_empty()
+		and str((damaged_fleet.get("slots", []) as Array)[1]) == "ghost_design_999"
+		and warning_text.contains("ghost_design_999")
+		and not bool(damaged_validation.get("valid", true))
+		and _validation_has_error({"errors": damaged_validation.get("blocking_errors", [])}, "ghost_design_999")
+		and not bool(deploy_attempt.get("ok", true)),
+		"Dangling fleet references load visibly invalid, warn on load, and block deployment."
+	)
+	var quick: Dictionary = store.get_quick_battle_config()
+	_check(
+		bool(quick.get("ok", false)) and bool(quick.get("quick_battle", false))
+		and int(quick.get("mode_size", 0)) >= 2
+		and str(quick.get("player_fleet_id", "")) != str(quick.get("enemy_fleet_id", "")),
+		"Quick Battle config resolves distinct stock fleets for the default mode size."
+	)
+
+	store.free()
+	for path in temp_paths:
+		if FileAccess.file_exists(str(path)):
+			DirAccess.remove_absolute(ProjectSettings.globalize_path(str(path)))
+	_finish()
