@@ -14,6 +14,14 @@ const PlacementRuleEngineScript = preload("res://scripts/shipbuilding/placement_
 
 const EPSILON := 0.000001
 const HULLS_PATH := "res://data/hulls.json"
+const SHELL_SURFACE_FACES := {
+	"top": "+y",
+	"bottom": "-y",
+	"port": "-z",
+	"starboard": "+z",
+	"bow": "+x",
+	"stern": "-x"
+}
 
 static var _hull_cache: Dictionary = {}
 
@@ -219,6 +227,424 @@ static func _validate_parts(design: ShipDesign, data: Dictionary, components: Di
 				and first_min.z < second_max.z - overlap_tolerance and first_max.z > second_min.z + overlap_tolerance
 			):
 				issues.append({"code": "GEOMETRY_OVERLAP", "message": "Modules %s and %s overlap in physical space." % [str(first.get("id", "")), str(second.get("id", ""))], "blocking": true, "path": "modules"})
+	_validate_exposure(design, data, resolved_modules, issues)
+
+static func _validate_exposure(design: ShipDesign, data: Dictionary, resolved_modules: Array[Dictionary], issues: Array[Dictionary]) -> void:
+	var rules: Dictionary = data.get("exposure_rules", {})
+	if rules.is_empty():
+		return
+	var required_surfaces: Array[String] = []
+	for raw_surface in rules.get("shell_surfaces", []):
+		var surface := str(raw_surface)
+		if not surface.is_empty() and not required_surfaces.has(surface):
+			required_surfaces.append(surface)
+	var tolerance := maxf(float(rules.get("shell_edge_tolerance", 0.06)), 0.001)
+	var intersection_epsilon := 0.001
+	var blocking := design.volumetric or not design.hull_template.is_empty()
+	var shell_panels := _build_shell_panels(design, data, required_surfaces)
+	var grid_unit := maxf(float(data.get("grid_unit", 0.5)), 0.001)
+	for raw_entry in resolved_modules:
+		var entry: Dictionary = raw_entry
+		if not bool(entry.get("component_valid", false)) or not bool(entry.get("host_valid", false)) or not bool(entry.get("port_valid", false)):
+			continue
+		var component: Dictionary = entry.get("component", {})
+		var component_id := str(entry.get("type", component.get("id", "")))
+		var expected := _required_exposure(component, component_id, rules)
+		if expected.is_empty():
+			continue
+		var label := "Module %s (%s)" % [str(entry.get("id", "")), component_id]
+		var actual_exposure := str(entry.get("exposure", "")).to_lower()
+		var actual_surface := str(entry.get("surface", "")).to_lower()
+		var reference_site := str(entry.get("reference_site", ""))
+		var host_type := str(entry.get("host_type", "")).to_lower()
+		var host_id := str(entry.get("host_id", ""))
+		match expected:
+			"internal":
+				_validate_internal_exposure(label, actual_exposure, actual_surface, reference_site, entry, shell_panels, required_surfaces, tolerance, intersection_epsilon, grid_unit, data, blocking, issues)
+			"through_hull":
+				_validate_through_hull_exposure(label, component_id, component, actual_exposure, actual_surface, reference_site, host_type, host_id, required_surfaces, entry, shell_panels, rules, tolerance, intersection_epsilon, blocking, issues)
+			"external":
+				_validate_external_exposure(label, component_id, actual_exposure, actual_surface, reference_site, host_type, host_id, required_surfaces, entry, shell_panels, tolerance, intersection_epsilon, blocking, issues)
+			"armor":
+				_validate_armor_exposure(label, actual_exposure, actual_surface, reference_site, required_surfaces, entry, shell_panels, tolerance, intersection_epsilon, grid_unit, data, blocking, issues)
+
+static func _validate_internal_exposure(
+		label: String,
+		actual_exposure: String,
+		actual_surface: String,
+		reference_site: String,
+		entry: Dictionary,
+		shell_panels: Array[Dictionary],
+		required_surfaces: Array[String],
+		tolerance: float,
+		intersection_epsilon: float,
+		grid_unit: float,
+		data: Dictionary,
+		blocking: bool,
+		issues: Array[Dictionary]
+	) -> void:
+	if actual_exposure != "internal" or reference_site.is_empty():
+		var found := " (found %s)" % actual_exposure if not actual_exposure.is_empty() else ""
+		_append_exposure_issue(issues, "MISSING_EXPOSURE_SITE", "%s requires an internal exposure site%s." % [label, found], blocking)
+	elif required_surfaces.has(actual_surface) or (not actual_surface.is_empty() and actual_surface != "interior"):
+		_append_exposure_issue(issues, "EXPOSURE_MISMATCH", "%s uses a %s exposure surface; internal modules must be enclosed." % [label, actual_surface if not actual_surface.is_empty() else "missing"], blocking)
+	var aabb := _entry_aabb(entry)
+	_append_enclosure_violations(issues, label, aabb, shell_panels, required_surfaces, tolerance, intersection_epsilon, false, grid_unit, data, blocking)
+
+static func _validate_through_hull_exposure(
+		label: String,
+		component_id: String,
+		component: Dictionary,
+		actual_exposure: String,
+		actual_surface: String,
+		reference_site: String,
+		host_type: String,
+		host_id: String,
+		required_surfaces: Array[String],
+		entry: Dictionary,
+		shell_panels: Array[Dictionary],
+		rules: Dictionary,
+		tolerance: float,
+		intersection_epsilon: float,
+		blocking: bool,
+		issues: Array[Dictionary]
+	) -> void:
+	if actual_exposure != "through_hull" or reference_site.is_empty():
+		var found := " (found %s)" % actual_exposure if not actual_exposure.is_empty() else ""
+		_append_exposure_issue(issues, "MISSING_EXPOSURE_SITE", "%s requires an aligned through-hull surface site%s." % [label, found], blocking)
+	if host_type != "panel":
+		_append_exposure_issue(issues, "INVALID_EXPOSURE_SITE", "%s requires a through-hull site attached to a shell-tagged panel." % label, blocking)
+		return
+	var panel := _shell_panel_by_id(shell_panels, host_id)
+	if panel.is_empty():
+		_append_exposure_issue(issues, "INVALID_EXPOSURE_SITE", "%s is not mounted on a shell-tagged panel." % label, blocking)
+		return
+	var panel_surface := str(panel.get("surface", ""))
+	if not required_surfaces.has(actual_surface) or actual_surface != panel_surface:
+		_append_exposure_issue(issues, "INVALID_EXPOSURE_SITE", "%s site surface '%s' does not match shell panel surface '%s'." % [label, actual_surface, panel_surface], blocking)
+	var module_normal: Vector3 = entry.get("normal", Vector3.ZERO)
+	var panel_normal: Vector3 = panel.get("normal", Vector3.RIGHT)
+	if module_normal.length_squared() > EPSILON and panel_normal.length_squared() > EPSILON:
+		if module_normal.normalized().dot(panel_normal.normalized()) < 1.0 - tolerance:
+			_append_exposure_issue(issues, "THROUGH_HULL_ALIGNMENT", "%s is not aligned with its shell surface normal." % label, blocking)
+	var origin: Vector3 = entry.get("origin", Vector3.ZERO)
+	if not _point_in_shell_panel(origin, panel, tolerance):
+		_append_exposure_issue(issues, "INVALID_EXPOSURE_SITE", "%s site lies outside its host shell panel." % label, blocking)
+	var proj := _shell_projection(_entry_aabb(entry), panel)
+	var lo := float(proj.get("normal_min", 0.0))
+	var hi := float(proj.get("normal_max", 0.0))
+	var extent := hi - lo
+	if extent <= EPSILON:
+		_append_exposure_issue(issues, "THROUGH_HULL_PROTRUSION", "%s has no measurable through-hull extent." % label, blocking)
+		return
+	var outward := hi
+	var enclosed := -lo
+	if outward <= intersection_epsilon:
+		_append_exposure_issue(issues, "THROUGH_HULL_PROTRUSION", "%s does not protrude through the shell." % label, blocking)
+	if enclosed < extent * 0.5 - intersection_epsilon:
+		_append_exposure_issue(issues, "THROUGH_HULL_NOT_ENCLOSED", "%s body is not substantially enclosed by the hull." % label, blocking)
+	var rule_fraction := _rule_protrusion_fraction(rules, component_id, str(component.get("category", "")))
+	var site_fraction := float(entry.get("protrusion_fraction", -1.0))
+	var fraction := rule_fraction
+	if fraction < 0.0:
+		fraction = site_fraction
+	elif site_fraction >= 0.0:
+		fraction = minf(fraction, site_fraction)
+	var allowed_distance := -1.0
+	if fraction >= 0.0:
+		allowed_distance = maxf(extent, 0.0) * clampf(fraction, 0.0, 0.95)
+	elif float(entry.get("protrusion", -1.0)) >= 0.0:
+		allowed_distance = float(entry.get("protrusion", -1.0))
+	if allowed_distance >= 0.0 and outward > allowed_distance + tolerance:
+		_append_exposure_issue(issues, "THROUGH_HULL_PROTRUSION", "%s protrudes %.3f units (%.0f%% of its %.3f depth), exceeding the permitted %.0f%%." % [label, outward, 100.0 * outward / extent, extent, 100.0 * clampf(fraction, 0.0, 0.95)], blocking)
+
+static func _validate_external_exposure(
+		label: String,
+		component_id: String,
+		actual_exposure: String,
+		actual_surface: String,
+		reference_site: String,
+		host_type: String,
+		host_id: String,
+		required_surfaces: Array[String],
+		entry: Dictionary,
+		shell_panels: Array[Dictionary],
+		tolerance: float,
+		intersection_epsilon: float,
+		blocking: bool,
+		issues: Array[Dictionary]
+	) -> void:
+	if actual_exposure != "external" or reference_site.is_empty():
+		var found := " (found %s)" % actual_exposure if not actual_exposure.is_empty() else ""
+		_append_exposure_issue(issues, "MISSING_EXPOSURE_SITE", "%s requires an exterior surface site%s." % [label, found], blocking)
+	if host_type != "panel":
+		_append_exposure_issue(issues, "INVALID_EXPOSURE_SITE", "%s requires an exterior site attached to a shell-tagged panel." % label, blocking)
+		return
+	var panel := _shell_panel_by_id(shell_panels, host_id)
+	if panel.is_empty():
+		_append_exposure_issue(issues, "INVALID_EXPOSURE_SITE", "%s is not mounted on a shell-tagged panel." % label, blocking)
+		return
+	var panel_surface := str(panel.get("surface", ""))
+	if not required_surfaces.has(actual_surface) or actual_surface != panel_surface:
+		_append_exposure_issue(issues, "INVALID_EXPOSURE_SITE", "%s site surface '%s' does not match shell panel surface '%s'." % [label, actual_surface, panel_surface], blocking)
+	var module_normal: Vector3 = entry.get("normal", Vector3.ZERO)
+	var panel_normal: Vector3 = panel.get("normal", Vector3.RIGHT)
+	if module_normal.length_squared() > EPSILON and panel_normal.length_squared() > EPSILON:
+		if module_normal.normalized().dot(panel_normal.normalized()) < 1.0 - tolerance:
+			_append_exposure_issue(issues, "EXTERNAL_ALIGNMENT", "%s is not aligned with its exterior shell surface normal." % label, blocking)
+	var proj := _shell_projection(_entry_aabb(entry), panel)
+	var lo := float(proj.get("normal_min", 0.0))
+	var hi := float(proj.get("normal_max", 0.0))
+	var extent := hi - lo
+	var is_radiator := component_id == "radiator_array"
+	if extent <= EPSILON or lo < -tolerance or lo > tolerance or hi < extent - tolerance or hi <= intersection_epsilon:
+		var message := "%s must deploy outside the shell." % label if is_radiator else "%s must sit on the exterior of the shell." % label
+		_append_exposure_issue(issues, "EXTERNAL_DEPLOYMENT" if is_radiator else "EXTERNAL_INSIDE_SHELL", message, blocking)
+
+static func _validate_armor_exposure(
+		label: String,
+		actual_exposure: String,
+		actual_surface: String,
+		reference_site: String,
+		required_surfaces: Array[String],
+		entry: Dictionary,
+		shell_panels: Array[Dictionary],
+		tolerance: float,
+		intersection_epsilon: float,
+		grid_unit: float,
+		data: Dictionary,
+		blocking: bool,
+		issues: Array[Dictionary]
+	) -> void:
+	if actual_exposure != "armor" or reference_site.is_empty():
+		var found := " (found %s)" % actual_exposure if not actual_exposure.is_empty() else ""
+		_append_exposure_issue(issues, "MISSING_EXPOSURE_SITE", "%s requires an armor under-skin site%s." % [label, found], blocking)
+	elif actual_surface != "under_skin":
+		_append_exposure_issue(issues, "ARMOR_NOT_CONCEALED", "%s must be mounted under the skin, not on '%s'." % [label, actual_surface if not actual_surface.is_empty() else "missing"], blocking)
+	var aabb := _entry_aabb(entry)
+	_append_enclosure_violations(issues, label, aabb, shell_panels, required_surfaces, tolerance, intersection_epsilon, true, grid_unit, data, blocking)
+
+static func _append_enclosure_violations(
+		issues: Array[Dictionary],
+		label: String,
+		aabb: Dictionary,
+		shell_panels: Array[Dictionary],
+		required_surfaces: Array[String],
+		tolerance: float,
+		intersection_epsilon: float,
+		require_under_skin: bool,
+		grid_unit: float,
+		data: Dictionary,
+		blocking: bool
+	) -> void:
+	var center: Vector3 = aabb.get("center", Vector3.ZERO)
+	var half: Vector3 = aabb.get("half", Vector3.ZERO)
+	var present_surfaces: Dictionary = {}
+	for panel in shell_panels:
+		present_surfaces[str(panel.get("surface", ""))] = true
+	var missing_surfaces: Array[String] = []
+	for surface in required_surfaces:
+		if not present_surfaces.has(surface):
+			missing_surfaces.append(surface)
+	if not missing_surfaces.is_empty():
+		_append_exposure_issue(issues, "INCOMPLETE_ENCLOSURE", "%s is not completely enclosed; shell is missing %s." % [label, ", ".join(missing_surfaces)], blocking)
+	var overlapped_surfaces: Dictionary = {}
+	var crossed_panel := ""
+	var nearest_gap := INF
+	for panel in shell_panels:
+		var proj := _shell_projection(aabb, panel)
+		if not _shell_footprint_overlaps(proj, panel, intersection_epsilon):
+			continue
+		var surface := str(panel.get("surface", ""))
+		overlapped_surfaces[surface] = true
+		var normal_max := float(proj.get("normal_max", 0.0))
+		if normal_max > intersection_epsilon:
+			if crossed_panel.is_empty():
+				crossed_panel = str(panel.get("id", ""))
+		else:
+			nearest_gap = minf(nearest_gap, -normal_max)
+	if not crossed_panel.is_empty():
+		_append_exposure_issue(issues, "SHELL_INTERSECTION", "%s intersects shell panel %s." % [label, crossed_panel], blocking)
+	var bow_x := -INF
+	var stern_x := INF
+	for panel in shell_panels:
+		var surface := str(panel.get("surface", ""))
+		var panel_center: Vector3 = panel.get("center", Vector3.ZERO)
+		if surface == "bow":
+			bow_x = maxf(bow_x, panel_center.x)
+		elif surface == "stern":
+			stern_x = minf(stern_x, panel_center.x)
+	if bow_x > -INF * 0.5 and center.x + half.x > bow_x + intersection_epsilon:
+		_append_exposure_issue(issues, "SHELL_INTERSECTION", "%s extends beyond the bow shell panel." % label, blocking)
+	if stern_x < INF * 0.5 and center.x - half.x < stern_x - intersection_epsilon:
+		_append_exposure_issue(issues, "SHELL_INTERSECTION", "%s extends beyond the stern shell panel." % label, blocking)
+	if missing_surfaces.is_empty():
+		var uncovered: Array[String] = []
+		for surface in required_surfaces:
+			if surface == "bow" or surface == "stern":
+				continue
+			if not overlapped_surfaces.has(surface):
+				uncovered.append(surface)
+		if not uncovered.is_empty():
+			_append_exposure_issue(issues, "INCOMPLETE_ENCLOSURE", "%s is not enclosed by shell coverage on %s." % [label, ", ".join(uncovered)], blocking)
+	if require_under_skin and missing_surfaces.is_empty() and crossed_panel.is_empty() and nearest_gap < INF:
+		var skin_limit := maxf(grid_unit * 0.5, 0.1)
+		if nearest_gap > skin_limit + intersection_epsilon:
+			_append_exposure_issue(issues, "ARMOR_NOT_CONCEALED", "%s sits %.2f units inside the shell; armor must be concealed under the skin." % [label, nearest_gap], blocking)
+
+static func _required_exposure(component: Dictionary, component_id: String, rules: Dictionary) -> String:
+	var category := str(component.get("category", ""))
+	if _name_in_list(rules.get("internal_categories", []), category) or _name_in_list(rules.get("internal_components", []), component_id):
+		return "internal"
+	if _name_in_list(rules.get("through_hull_categories", []), category) or _name_in_list(rules.get("through_hull_components", []), component_id):
+		return "through_hull"
+	if _name_in_list(rules.get("external_components", []), component_id):
+		return "external"
+	if _name_in_list(rules.get("armor_categories", []), category):
+		return "armor"
+	return ""
+
+static func _name_in_list(raw, value: String) -> bool:
+	if raw is Array:
+		for entry in raw:
+			if str(entry) == value:
+				return true
+	return false
+
+static func _rule_protrusion_fraction(rules: Dictionary, component_id: String, category: String) -> float:
+	var fractions: Dictionary = rules.get("protrusion_fraction", {})
+	if fractions.has(component_id):
+		return float(fractions.get(component_id, -1.0))
+	if fractions.has(category):
+		return float(fractions.get(category, -1.0))
+	return -1.0
+
+static func _entry_aabb(entry: Dictionary) -> Dictionary:
+	var aabb_min: Vector3 = entry.get("aabb_min", Vector3.ZERO)
+	var aabb_max: Vector3 = entry.get("aabb_max", Vector3.ZERO)
+	return {
+		"center": (aabb_min + aabb_max) * 0.5,
+		"half": (aabb_max - aabb_min).abs() * 0.5
+	}
+
+static func _build_shell_panels(design: ShipDesign, data: Dictionary, required_surfaces: Array[String]) -> Array[Dictionary]:
+	var node_by_id: Dictionary = {}
+	for raw_node in design.nodes:
+		if raw_node is Dictionary:
+			var node: Dictionary = raw_node
+			node_by_id[str(node.get("id", ""))] = node
+	var edge_by_id: Dictionary = {}
+	for raw_edge in design.edges:
+		if raw_edge is Dictionary:
+			var edge: Dictionary = raw_edge
+			edge_by_id[str(edge.get("id", ""))] = edge
+	var shell_panels: Array[Dictionary] = []
+	for raw_panel in design.panels:
+		if not (raw_panel is Dictionary):
+			continue
+		var panel: Dictionary = raw_panel
+		if not bool(panel.get("shell", false)):
+			continue
+		var surface := str(panel.get("surface", ""))
+		if not required_surfaces.has(surface):
+			continue
+		var edge: Dictionary = edge_by_id.get(str(panel.get("edge", "")), {})
+		if edge.is_empty():
+			continue
+		var first: Dictionary = node_by_id.get(str(edge.get("a", "")), {})
+		var second: Dictionary = node_by_id.get(str(edge.get("b", "")), {})
+		if first.is_empty() or second.is_empty():
+			continue
+		var a := SkeletonGraph.array_to_vector(first.get("pos", []))
+		var b := SkeletonGraph.array_to_vector(second.get("pos", []))
+		var edge_vector := b - a
+		var length := edge_vector.length()
+		if length <= EPSILON:
+			continue
+		var edge_dir := edge_vector / length
+		var face := SkeletonGraph.canonical_face_name(str(panel.get("face", "")))
+		var expected_face := str(SHELL_SURFACE_FACES.get(surface, ""))
+		if not expected_face.is_empty() and face != expected_face:
+			continue
+		var raw_normal := SkeletonGraph.face_normal(face)
+		if raw_normal.length_squared() <= EPSILON:
+			continue
+		var normal_ortho := raw_normal - edge_dir * raw_normal.dot(edge_dir)
+		if normal_ortho.length_squared() <= EPSILON:
+			continue
+		normal_ortho = normal_ortho.normalized()
+		var width_dir := normal_ortho.cross(edge_dir)
+		if width_dir.length_squared() <= EPSILON:
+			continue
+		width_dir = width_dir.normalized()
+		var span := maxf(float(panel.get("span", data.get("panel", {}).get("span", 1.0))), 0.01)
+		shell_panels.append({
+			"id": str(panel.get("id", "")),
+			"surface": surface,
+			"face": face,
+			"normal": normal_ortho,
+			"edge_dir": edge_dir,
+			"width_dir": width_dir,
+			"center": (a + b) * 0.5,
+			"half_length": length * 0.5,
+			"half_span": span * 0.5,
+			"thickness": float(panel.get("thickness", 0.0))
+		})
+	return shell_panels
+
+static func _shell_panel_by_id(shell_panels: Array[Dictionary], panel_id: String) -> Dictionary:
+	for panel in shell_panels:
+		if str(panel.get("id", "")) == panel_id:
+			return panel
+	return {}
+
+static func _shell_projection(aabb: Dictionary, panel: Dictionary) -> Dictionary:
+	var center: Vector3 = aabb.get("center", Vector3.ZERO)
+	var half: Vector3 = aabb.get("half", Vector3.ZERO)
+	var panel_center: Vector3 = panel.get("center", Vector3.ZERO)
+	var rel := center - panel_center
+	var normal: Vector3 = panel.get("normal", Vector3.RIGHT)
+	var edge_dir: Vector3 = panel.get("edge_dir", Vector3.RIGHT)
+	var width_dir: Vector3 = panel.get("width_dir", Vector3.BACK)
+	var normal_c := rel.dot(normal)
+	var normal_h := absf(normal.x) * half.x + absf(normal.y) * half.y + absf(normal.z) * half.z
+	var edge_c := rel.dot(edge_dir)
+	var edge_h := absf(edge_dir.x) * half.x + absf(edge_dir.y) * half.y + absf(edge_dir.z) * half.z
+	var width_c := rel.dot(width_dir)
+	var width_h := absf(width_dir.x) * half.x + absf(width_dir.y) * half.y + absf(width_dir.z) * half.z
+	return {
+		"normal_min": normal_c - normal_h,
+		"normal_max": normal_c + normal_h,
+		"edge_min": edge_c - edge_h,
+		"edge_max": edge_c + edge_h,
+		"width_min": width_c - width_h,
+		"width_max": width_c + width_h
+	}
+
+static func _shell_footprint_overlaps(proj: Dictionary, panel: Dictionary, tolerance: float) -> bool:
+	var half_length := float(panel.get("half_length", 0.0)) + tolerance
+	var half_span := float(panel.get("half_span", 0.0)) + tolerance
+	if float(proj.get("edge_max", 0.0)) < -half_length or float(proj.get("edge_min", 0.0)) > half_length:
+		return false
+	if float(proj.get("width_max", 0.0)) < -half_span or float(proj.get("width_min", 0.0)) > half_span:
+		return false
+	return true
+
+static func _point_in_shell_panel(point: Vector3, panel: Dictionary, tolerance: float) -> bool:
+	var panel_center: Vector3 = panel.get("center", Vector3.ZERO)
+	var rel := point - panel_center
+	var edge_dir: Vector3 = panel.get("edge_dir", Vector3.RIGHT)
+	var width_dir: Vector3 = panel.get("width_dir", Vector3.BACK)
+	var normal: Vector3 = panel.get("normal", Vector3.RIGHT)
+	var u := rel.dot(edge_dir)
+	var v := rel.dot(width_dir)
+	var w := rel.dot(normal)
+	return absf(u) <= float(panel.get("half_length", 0.0)) + tolerance \
+		and absf(v) <= float(panel.get("half_span", 0.0)) + tolerance \
+		and absf(w) <= tolerance + float(panel.get("thickness", 0.0))
+
+static func _append_exposure_issue(issues: Array[Dictionary], code: String, message: String, blocking: bool) -> void:
+	issues.append({"code": code, "message": message, "blocking": blocking, "path": "modules"})
 
 static func _validate_envelope(design: ShipDesign, point: Vector3, data: Dictionary, hulls: Dictionary, issues: Array[Dictionary], label: String, extra_margin: float = 0.0) -> void:
 	var hull := _find_hull(design.hull_id, hulls)

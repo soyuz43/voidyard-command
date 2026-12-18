@@ -135,24 +135,24 @@
   "hull_budgets": {
     "kestrel_corvette": {
       "legacy_slots": 8,
-      "max_nodes": 12,
-      "max_edges": 20,
+      "max_nodes": 68,
+      "max_edges": 148,
       "max_module_slots": 8,
       "max_mass": 520.0,
       "max_cost": 6500
     },
     "bastion_frigate": {
       "legacy_slots": 14,
-      "max_nodes": 20,
-      "max_edges": 34,
+      "max_nodes": 81,
+      "max_edges": 186,
       "max_module_slots": 14,
       "max_mass": 1600.0,
       "max_cost": 17000
     },
     "leviathan_destroyer": {
       "legacy_slots": 22,
-      "max_nodes": 32,
-      "max_edges": 60,
+      "max_nodes": 92,
+      "max_edges": 213,
       "max_module_slots": 22,
       "max_mass": 3200.0,
       "max_cost": 33000
