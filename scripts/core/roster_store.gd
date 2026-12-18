@@ -33,6 +33,9 @@ var _evaluation_cache: Dictionary = {}
 var _last_design_id: String = ""
 var _last_fleet_id: String = ""
 var _last_enemy_fleet_id: String = ""
+var _last_test_matchup: Dictionary = {}
+var _ui_sound_enabled: bool = true
+var _ui_sound_volume_db: float = -6.0
 var _command_card_state: Dictionary = {}
 var _shipyard_view_prefs: Dictionary = {}
 
@@ -95,6 +98,9 @@ func _load_session() -> void:
 	_last_design_id = ""
 	_last_fleet_id = ""
 	_last_enemy_fleet_id = ""
+	_last_test_matchup = {}
+	_ui_sound_enabled = true
+	_ui_sound_volume_db = -6.0
 	_command_card_state = {}
 	_shipyard_view_prefs = _normalize_shipyard_view_prefs({})
 	if not FileAccess.file_exists(session_path):
@@ -105,6 +111,10 @@ func _load_session() -> void:
 		_last_design_id = str(session.get("last_design_id", ""))
 		_last_fleet_id = str(session.get("last_fleet_id", ""))
 		_last_enemy_fleet_id = str(session.get("last_enemy_fleet_id", ""))
+		_ui_sound_enabled = bool(session.get("ui_sound_enabled", true))
+		_ui_sound_volume_db = clampf(float(session.get("ui_sound_volume_db", -6.0)), -40.0, 0.0)
+		if session.get("last_test_matchup", {}) is Dictionary:
+			_last_test_matchup = _normalize_test_matchup(session.get("last_test_matchup", {}))
 		if session.get("command_card", {}) is Dictionary:
 			_command_card_state = _normalize_command_card_state(session.get("command_card", {}))
 		if session.get("shipyard_view", {}) is Dictionary:
@@ -786,6 +796,42 @@ func all_fleets() -> Array[Dictionary]:
 	result.append_array(stock_fleets)
 	result.append_array(user_fleets)
 	return result
+
+func get_stock_designs() -> Array[Dictionary]:
+	return stock_designs.duplicate()
+
+func get_test_sortie_enemy_options() -> Array[Dictionary]:
+	var options: Array[Dictionary] = []
+	for raw_hull_id in Catalog.hull_order:
+		var hull_id := str(raw_hull_id)
+		var stock := get_stock_design_for_hull(hull_id)
+		if stock.is_empty():
+			continue
+		options.append({
+			"id": str(stock.get("id", "")),
+			"name": str(stock.get("name", hull_id)),
+			"hull_class": str(stock.get("hull_class", hull_id)),
+			"is_dummy": false,
+			"passive": false
+		})
+	options.append({
+		"id": "dummy",
+		"name": "Dummy Target",
+		"hull_class": "bastion_frigate",
+		"is_dummy": true,
+		"passive": true
+	})
+	return options
+
+func get_test_sortie_player_options() -> Array[Dictionary]:
+	var options: Array[Dictionary] = []
+	for raw_design in user_designs:
+		if raw_design is Dictionary:
+			options.append((raw_design as Dictionary).duplicate(true))
+	for raw_design in stock_designs:
+		if raw_design is Dictionary:
+			options.append((raw_design as Dictionary).duplicate(true))
+	return options
 
 func get_user_designs() -> Array[Dictionary]:
 	return user_designs.duplicate()
@@ -1492,6 +1538,98 @@ func build_legacy_trial_config(design: ShipDesign) -> Dictionary:
 		"return_target": "shipyard"
 	}
 
+func get_test_sortie_spawn_layout(arena_id: String = "") -> Dictionary:
+	var resolved_id := arena_id if not arena_id.is_empty() else get_default_arena_id()
+	var arena := get_arena(resolved_id)
+	var raw_layout = arena.get("test_sortie_spawn_layout", {})
+	if raw_layout is Dictionary and not (raw_layout as Dictionary).is_empty():
+		var layout: Dictionary = raw_layout
+		var blue := extract_spawn_points(layout.get("blue", []))
+		var red := extract_spawn_points(layout.get("red", []))
+		if blue.size() >= 1 and red.size() >= 1:
+			return {
+				"blue": blue,
+				"red": red,
+				"blue_yaw_deg": float(arena.get("blue_yaw_deg", 0.0)),
+				"red_yaw_deg": float(arena.get("red_yaw_deg", 180.0))
+			}
+	return {
+		"blue": [Vector3(0.0, 0.0, 28.0)],
+		"red": [Vector3(0.0, 0.0, -28.0)],
+		"blue_yaw_deg": float(arena.get("blue_yaw_deg", 0.0)),
+		"red_yaw_deg": float(arena.get("red_yaw_deg", 180.0))
+	}
+
+func build_test_sortie_config(player_design_id: String, enemy_design_id: String, arena_id: String = "") -> Dictionary:
+	var player_record := get_design_record(player_design_id)
+	if player_record.is_empty():
+		return {"ok": false, "error": "Select a saved player design for Test Sortie."}
+	var player_evaluation := get_design_evaluation(player_design_id)
+	var player_validation: Dictionary = player_evaluation.get("validation", {})
+	if not bool(player_validation.get("valid", false)):
+		var errors: Array = player_validation.get("errors", [])
+		return {
+			"ok": false,
+			"error": "Design '%s' is not flight-ready: %s" % [
+				str(player_record.get("name", player_design_id)),
+				str(errors[0] if not errors.is_empty() else "Blueprint validation failed.")
+			]
+		}
+	var resolved_enemy_id := enemy_design_id.strip_edges()
+	var dummy_enemy := resolved_enemy_id == "dummy"
+	var enemy_record: Dictionary = {}
+	if dummy_enemy:
+		enemy_record = get_design_record("stock_bastion_frigate").duplicate(true)
+		if enemy_record.is_empty():
+			enemy_record = get_stock_design_for_hull("bastion_frigate").duplicate(true)
+		if enemy_record.is_empty():
+			return {"ok": false, "error": "No stock hull is available for the dummy target."}
+		enemy_record["id"] = "dummy"
+		enemy_record["name"] = "Dummy Target"
+		enemy_record["is_stock"] = true
+	else:
+		enemy_record = get_design_record(resolved_enemy_id).duplicate(true)
+		if enemy_record.is_empty():
+			return {"ok": false, "error": "Select a stock enemy design for Test Sortie."}
+		if not bool(enemy_record.get("is_stock", false)):
+			return {"ok": false, "error": "Test Sortie enemies must use stock designs."}
+		var enemy_validation: Dictionary = get_design_evaluation(resolved_enemy_id).get("validation", {})
+		if not bool(enemy_validation.get("valid", false)):
+			var enemy_errors: Array = enemy_validation.get("errors", [])
+			return {
+				"ok": false,
+				"error": "Stock enemy '%s' is not flight-ready: %s" % [
+					str(enemy_record.get("name", resolved_enemy_id)),
+					str(enemy_errors[0] if not enemy_errors.is_empty() else "Blueprint validation failed.")
+				]
+			}
+	var resolved_arena_id := arena_id if not arena_id.is_empty() else get_default_arena_id()
+	var spawn_layout := get_test_sortie_spawn_layout(resolved_arena_id)
+	if (spawn_layout.get("blue", []) as Array).is_empty() or (spawn_layout.get("red", []) as Array).is_empty():
+		return {"ok": false, "error": "Arena '%s' has no Test Sortie spawn layout." % resolved_arena_id}
+	remember_design(player_design_id)
+	remember_test_matchup(player_design_id, resolved_enemy_id, resolved_arena_id)
+	return {
+		"ok": true,
+		"mode_size": 1,
+		"arena_id": resolved_arena_id,
+		"arena": get_arena(resolved_arena_id),
+		"spawn_layout": spawn_layout,
+		"player_fleet_id": "",
+		"player_fleet_name": str(player_record.get("name", "Player Design")),
+		"enemy_fleet_id": "",
+		"enemy_fleet_name": str(enemy_record.get("name", "Stock Enemy")),
+		"player_slots": [player_record.duplicate(true)],
+		"enemy_slots": [enemy_record.duplicate(true)],
+		"player_summary": {},
+		"enemy_summary": {},
+		"player_design_id": player_design_id,
+		"enemy_design_id": resolved_enemy_id,
+		"test_sortie": true,
+		"enemy_passive": dummy_enemy,
+		"return_target": "test_sortie"
+	}
+
 func save_designs() -> bool:
 	var records: Array = []
 	for record in user_designs:
@@ -1535,6 +1673,9 @@ func save_session() -> bool:
 		"last_design_id": _last_design_id,
 		"last_fleet_id": _last_fleet_id,
 		"last_enemy_fleet_id": _last_enemy_fleet_id,
+		"last_test_matchup": _last_test_matchup.duplicate(true),
+		"ui_sound_enabled": _ui_sound_enabled,
+		"ui_sound_volume_db": _ui_sound_volume_db,
 		"command_card": _command_card_state.duplicate(true),
 		"shipyard_view": _shipyard_view_prefs.duplicate(true)
 	})
@@ -1612,6 +1753,51 @@ func remember_enemy_fleet(fleet_id: String) -> void:
 	if _last_enemy_fleet_id != fleet_id:
 		_last_enemy_fleet_id = fleet_id
 		save_session()
+
+func remember_test_matchup(player_design_id: String, enemy_design_id: String, arena_id: String = "") -> void:
+	var normalized := _normalize_test_matchup({
+		"player_design_id": player_design_id,
+		"enemy_design_id": enemy_design_id,
+		"arena_id": arena_id if not arena_id.is_empty() else get_default_arena_id()
+	})
+	if normalized == _last_test_matchup:
+		return
+	_last_test_matchup = normalized
+	save_session()
+
+func get_last_test_matchup() -> Dictionary:
+	return _last_test_matchup.duplicate(true)
+
+func _normalize_test_matchup(raw: Dictionary) -> Dictionary:
+	var player_id := str(raw.get("player_design_id", ""))
+	var enemy_id := str(raw.get("enemy_design_id", ""))
+	var arena_id := str(raw.get("arena_id", ""))
+	if player_id.is_empty() and enemy_id.is_empty() and arena_id.is_empty():
+		return {}
+	return {
+		"player_design_id": player_id,
+		"enemy_design_id": enemy_id,
+		"arena_id": arena_id if not arena_id.is_empty() else get_default_arena_id()
+	}
+
+func get_ui_sound_enabled() -> bool:
+	return _ui_sound_enabled
+
+func set_ui_sound_enabled(enabled: bool) -> void:
+	if _ui_sound_enabled == enabled:
+		return
+	_ui_sound_enabled = enabled
+	save_session()
+
+func get_ui_sound_volume_db() -> float:
+	return _ui_sound_volume_db
+
+func set_ui_sound_volume_db(value: float) -> void:
+	var clamped := clampf(value, -40.0, 0.0)
+	if is_equal_approx(_ui_sound_volume_db, clamped):
+		return
+	_ui_sound_volume_db = clamped
+	save_session()
 
 func get_last_design_id() -> String:
 	return _last_design_id if has_design(_last_design_id) else ""

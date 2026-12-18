@@ -34,7 +34,10 @@ Or open `project.godot` in the Godot editor and press F5.
 - **Design library and persistence:** Named designs are first-class records in `user://designs.json` (schema v3), each holding a stable ID, name, hull class, nested v4 blueprint (including resource links), tags, notes, favorite flag, and timestamps. Designs are not tied to hull slots: multiple named designs can share a hull class. Stock designs are read-only data (`data/designs_stock.json`) that open in a preview and require **Duplicate to edit**. On first load, `RosterStore` migrates the legacy per-hull v2 file `user://shipyard_designs.json` into v3 records without modifying the original file.
 - **Fleet roster and deployment:** Fleets in `user://fleets.json` (schema v1) reference design IDs in ordered slots and carry a data-driven `slot_count` (2, 3, or 4). The fleet editor validates empty slots, dangling references, blocking design errors, and non-blocking warnings; summaries reuse `ShipCalculator`. Cost is displayed and summed but **not enforced** (there is no economy yet). Arena spawn layouts in `data/arenas.json` drive 2v2, 3v3, and 4v4 deployment. The deploy screen matches fleets by slot count, spawns the exact roster designs, and attributes post-battle losses by design name.
 - **Battle deployment:** A fleet-built battle on a 3D tactical plane with a fixed 60 Hz simulation, deterministic hit rolls, N-ship victory/defeat detection, and post-battle loss attribution. The battle scene loads graph-built ships through the same `ShipCalculator.calculate_design()` pipeline and renders them through the same `ShipVisualBuilder` graph-to-visual path as the shipyard, with team colors, blueprint-driven silhouettes, scale, and distance-based detail reduction.
-- **Navigation, Quick Battle, and session memory:** The main menu routes to Shipyard, Design Library, Fleet Roster, Deploy, Quick Battle, and Quit. Quick Battle launches a data-driven stock-fleet matchup. The last-used design, player fleet, enemy fleet, and battle command-card state are persisted in `user://session.json`.
+- **Test Sortie iteration loop:** A 1v1 Test Sortie entry point reuses the existing `BattleScreen` spawn, AI, victory, and post-battle pipeline through a dedicated `test_sortie: true` config and `mode_size: 1`; no combat mode was forked. Launch from the shipyard with the current design pre-selected, from a design-library card, or from the main menu. Enemies are stock Kestrel, Bastion, and Leviathan designs plus a passive Dummy Target. The result overlay reuses the existing summary/log with Try Again, Edit Design, Battle Log, and Return to Menu actions; the last tested matchup persists in `session.json`.
+- **Placement preview and tactile feedback:** While a placement candidate is live, the shipyard computes read-only current-versus-hypothetical deltas for mass, cost, power margin, delta-v, DPS, and crew through the existing `BlueprintCompiler`/`ShipCalculator` path, with compare-style green/red coloring and a power-warning threshold highlight. Committed placements and auto-routed connections use procedural `AudioStreamGenerator` cues on a dedicated `UI` bus plus restrained 0.16 s per-part emissive flashes. Hover, reject, validation-error, and validation-clear cues are distinct and rate-limited; mute and UI-bus volume persist in session state.
+- **Starter templates:** New Design opens a Start From modal with Class Skeleton (default), Stock Ship, Your Design, and Empty options. Class Skeleton calls `HullTemplateGenerator` with no stock modules, stock/user options reuse the existing duplication path, and Empty preserves the core-only blueprint path.
+- **Navigation, Quick Battle, Test Sortie, and session memory:** The main menu routes to Shipyard, Design Library, Fleet Roster, Deploy, Quick Battle, Test Sortie, and Quit, and exposes persisted build-SFX mute and UI-bus volume controls. Quick Battle launches a data-driven stock-fleet matchup. The last-used design, player fleet, enemy fleet, last Test Sortie matchup, build-sound settings, and battle command-card state are persisted in `user://session.json`.
 - **Fire control:** Every hardpoint mount has a data-driven firing arc (yaw and pitch gimbal limits), traversal rate, range and line-of-sight gates, and a per-mount FSM: `Idle -> Acquiring -> Tracking -> Firing -> Cooldown`. Fixed-forward mounts require ship facing; turreted mounts visibly traverse to track targets instead of snapping.
 - **Directional defense:** Shields are split into fore/starboard/aft/port arcs with independent capacity, regeneration delay, and recharge. Armor is applied per facing, with shield/armor penetration and deflection hooks in the damage pipeline.
 - **Formations:** Line, wedge, and diamond templates with anchor movement, heading-rotated slot offsets, hull-footprint-sized spacing, template cohesion, alignment, arrival behavior, and attack-move holding while members are engaged.
@@ -42,7 +45,7 @@ Or open `project.godot` in the Godot editor and press F5.
 - **Command queue:** Move, attack, attack-move, guard, hold position, and stop orders with preemption, shift-queueing, last-order cancellation, waypoint markers, and a floating command card. Attack-move scans within acquisition range, engages visible threats per ROE, then resumes to its destination even when a threat is line-of-sight blocked. The command card can be dragged, resized, collapsed, hidden with `C`, reset, and restored from session state.
 - **Steering:** Seek, arrive, separation, cohesion, alignment, obstacle avoidance, hard obstacle resolution, obstacle-projected destinations, and unit-unit separation keep ships from stacking or clipping.
 - **RTS controls:** Click selection, Shift-click selection, drag-box selection, Ctrl+A select all, ground move, enemy attack, attack-move, shift-queued orders, ROE hotkeys, guard/hold/stop, cancel last, tactical camera, pause, and a live debug overlay.
-- **Visual feedback:** Graph-derived ship visuals with traversing mount pivots, directional shield impact flashes, shield/hull bars, selection rings, move markers, projectiles, explosions, live waypoint lines, detachment banners and camera focus assist, and the F3 tactical/structural/telemetry debug overlay.
+- **Combat visual feedback:** Graph-derived ship visuals with traversing mount pivots, directional shield impact flashes, shield/hull bars, selection rings, move markers, projectiles, explosions, live waypoint lines, detachment banners and camera focus assist, and the F3 tactical/structural/telemetry debug overlay.
 - **Palette and presentation:** Every UI, ship, combat-effect, and shipyard-environment color resolves through `data/palette.json`. The UI uses a squared dark slate/steel industrial theme applied from one shared `Theme` resource, with a single amber accent, technical monospace data type, warm steel/aluminum hull materials, teal player and crimson enemy teams, and deliberate cyan only for shields. `tests/smoke_test.gd` enforces the blue-dominance guardrail and script-level color-literal policy.
 
 ## Controls
@@ -58,16 +61,20 @@ Or open `project.godot` in the Godot editor and press F5.
 | `F2` | Rename the active design or fleet |
 | `Delete` (Design Library) | Delete the active design with confirmation when the focus is not in a text field |
 | `Compare` | Select 2-3 designs, then open the side-by-side stat table; green deltas are better than the first selected design, red deltas are worse |
+| `TEST SORTIE` | Pick one saved design and one stock enemy (or Dummy Target), then launch a 1v1 Test Sortie |
+| `BUILD SFX` | Toggle procedural build UI sounds or adjust the UI-bus master volume; both persist in `session.json` |
 
 ### Shipyard
 
-- Select a hull on the left to open its read-only stock design preview. Press `Duplicate to edit` to create an editable copy with a fresh ID, or press `New Skeleton` to start from a new core-only design record.
+- Select a hull on the left to open its read-only stock design preview. Press `Duplicate to edit` to create an editable copy with a fresh ID, or press `NEW DESIGN` to open the Start From modal (Class Skeleton, Stock Ship, Your Design, or Empty).
 - Choose a tool, material, girder type, panel face/thickness, module type, mount normal, and build-plane depth before clicking in the 3D viewport.
 - While a placement tool is active, hold the right mouse button and use the wheel to step the active build plane along its depth axis without changing camera zoom; the ghost, grid, status banner, and sidebar depth control update immediately. A plain wheel still zooms the camera.
 - Use the **parts tray** to pick a girder type, material, or module: click a tray part to select it and activate the matching tool, then click in the shipyard to place it. Module parts switch to `Mount Module`. Click-to-select-then-click-to-place is the supported flow; drag-and-drop from the tray is not implemented.
 - While a placement tool is active, a translucent ghost at the snapped position and four snap dots preview the result. Green is valid, amber is a warning, and red is invalid. Dock fixtures near the work point retract clear during placement and re-clamp once placement ends or is cancelled.
+- While a valid placement candidate is live, the right-hand `PLACEMENT PREVIEW` panel shows read-only current -> new deltas for Mass, Cost, Power Margin, Delta-v, DPS, and Crew using the compare screen's green/red direction-aware styling. An invalid candidate hides the deltas and leaves the rejection message; committing clears the delta and makes the committed placement the new baseline.
+- Build actions provide restrained tactile feedback: heavier placement cues for joints/keel beams, lighter cues for cross-braces/panels, a distinct connect cue plus green flash for auto-routed links, a soft deny cue for rejected commits, distinct validation error/clear cues, and a quiet throttled hover tick. Placed and connected parts receive a brief 0.16 s per-part flash; there is no screen shake, camera nudge, or build particle effect. Use `SFX ON/OFF` or the main-menu `BUILD SFX` controls to mute, and adjust the UI-bus master volume from the main menu.
 - Use the design picker and library panel to switch designs, or use `Save`, `Save As`, `Duplicate`, `Rename`, `Delete`, `Favorite`, `Edit notes`, and `Edit tags` to manage the library.
-- Press `Reset` to reload the hull's stock design preview, or `BATTLE TEST` when the blueprint has no blocking errors.
+- Press `Reset` to reload the hull's stock design preview, or `TEST SORTIE` when the blueprint has no blocking errors. `TEST SORTIE` opens the picker with the current design pre-selected.
 
 | Input / control | Action |
 | --- | --- |
@@ -88,6 +95,7 @@ Or open `project.godot` in the Godot editor and press F5.
 | `D` or `DRY DOCK ON/OFF [D]` | Toggle the fixed orbital dry-dock presentation |
 | `N` or `NETWORK ON/OFF [N]` | Toggle power and fuel conduit rendering; link records are preserved while hidden |
 | `P` or `PORTS ON/OFF [P]` | Toggle the port marker overlay; with it off, hovering a part or port still reveals that host's markers and the port-type readout |
+| `SFX ON/OFF` | Toggle procedural build UI sounds without leaving the shipyard |
 | Ctrl + Z / Ctrl + Shift + Z / Ctrl + Y | Undo / redo (also toolbar buttons) |
 | H | Toggle the hull-silhouette view (also the `SILHOUETTE [H]` toolbar button) |
 | F3 | Toggle the shipyard debug overlay |
@@ -136,7 +144,8 @@ Or open `project.godot` in the Godot editor and press F5.
 - Named designs are independent of hull slots: create designs per hull from the library or shipyard, save them with names, and keep several per hull class.
 - The grid card shows a live procedural silhouette thumbnail (a SubViewport using `ShipVisualBuilder`, not a placeholder), name, hull class, favorite star, mass/cost/TWR/DPS, modified timestamp, and an OK / WARN / BLOCKED validation badge.
 - Filter by hull class or favorites, search by name/tags, and sort by name, hull, modified time, cost, or favorite.
-- Per-card actions: Edit/Preview, Duplicate, Rename, Delete, Favorite, and Compare. `Edit notes` and `Edit tags` live in the active-design action bar; tags are a freeform comma-separated string set.
+- Per-card actions: Edit/Preview, Test Sortie, Duplicate, Rename, Delete, Favorite, and Compare. `Edit notes` and `Edit tags` live in the active-design action bar; tags are a freeform comma-separated string set. Test Sortie opens the picker with that card's design selected and preserves the library return path.
+- `NEW DESIGN` opens the shared Start From modal on the default Class Skeleton tab. Class Skeleton, Stock Ship, Your Design, and Empty all create an editable record and open it in the shipyard.
 - Compare mode accepts 2-3 designs, including designs of different hull classes, and shows side-by-side mass, cost, TWR, power balance, crew, DPS, range, accuracy, and armor by facing. Deltas are relative to the first selected design: green is better, red is worse. Lower is better for mass, cost, and crew used; higher is better for TWR, power balance, DPS, range, accuracy, and armor.
 - Stock designs are read-only. **Duplicate to edit** creates a new non-stock design with a fresh ID; editing the copy never mutates the source or changes fleet references to the source.
 - Deleting a design referenced by one or more fleets is blocked with a modal listing those fleets. The player can Cancel or choose **Remove from fleets and delete**, which leaves the affected slots empty. Stock designs cannot be deleted.
@@ -158,9 +167,41 @@ Or open `project.godot` in the Godot editor and press F5.
 - Enemy choices include stock fleets (marked `[STOCK]`) and the player's own fleets (marked `[YOUR FLEET]`) for quick mirror testing. Blocked fleets are visibly marked.
 - Spawn positions come from `data/arenas.json` (`default_arena` / `Derelict Reach`) for the selected mode size: exactly N player positions and N enemy positions, symmetric under a half turn with opposing yaws. The arena schema retains its legacy `blue` / `red` keys for compatibility, while presentation uses the palette's teal player and crimson enemy colors. No spawn arrays or fixed 2-ship counts are hardcoded in battle scripts.
 - `BattleScreen` builds each ship from its fleet slot's design blueprint through the existing model and visual pipeline. Victory/defeat checks read the live N-ship arrays; detached sections never keep a ship alive or become a separate victory condition.
-- The post-battle overlay shows Victory/Defeat, ships lost per side grouped by design name, and buttons for Rematch, Change Enemy, Battle Log, and Return to Menu.
+- Fleet battles show Victory/Defeat, ships lost per side grouped by design name, and Rematch, Change Enemy, Battle Log, and Return to Menu. Test Sortie reuses the same overlay with Victory/Defeat and losses by design name, replacing the fleet actions with Try Again, Edit Design, Battle Log, and Return to Menu.
 - Quick Battle launches the stock matchup configured in `data/fleets_stock.json` at the default mode size.
 - The main menu remembers the last-used design, fleet, and enemy fleet in `user://session.json` so the player returns to where they left off.
+
+## Iteration Loop: Test Sortie, Preview, Feedback, and Starters
+
+### Test Sortie
+
+- **Entry points:** Main menu `TEST SORTIE`, the shipyard `TEST SORTIE` button (current valid design pre-selected), and each design-library card's `TEST SORTIE` action (that card pre-selected). Picker Back returns to the screen that opened it; a shipyard -> library -> Test Sortie detour preserves the library's original shipyard return target.
+- **Matchup:** Pick any saved design (including read-only stock previews) and one stock enemy from Kestrel, Bastion, or Leviathan. `Dummy Target` uses a stock Bastion hull with the enemy ROE forced to `hold_fire` for passive DPS testing. The tested design is the only friendly ship; there are no AI allies, fleet slots, or extra ships.
+- **Pipeline reuse:** `RosterStore.build_test_sortie_config()` produces the existing battle config shape with `test_sortie: true`, `mode_size: 1`, one `player_slots`/`enemy_slots` entry per side, and the arena's `test_sortie_spawn_layout` (`+28` / `-28` on the tactical plane). `BattleScreen` receives that explicit layout and reuses ship spawning, AI, fixed-tick combat, victory detection, battle log, telemetry, and post-battle rendering. No combat mode or combat rule was changed.
+- **Post-battle and loop:** The overlay reads Victory/Defeat, names both designs, and lists losses by design name. `TRY AGAIN` immediately rebuilds the identical matchup in a fresh battle (single click), `EDIT DESIGN` opens the shipyard with the tested design loaded, `BATTLE LOG` toggles the existing log, and `RETURN TO MENU` restores the main menu with a `Last test:` summary. The last player ID, enemy ID, and arena ID persist in `session.json`.
+
+### Stat-change Preview
+
+- `scripts/shipbuilding/stat_change_preview.gd` is a read-only delta calculator. It calls `BlueprintCompiler.compile_candidate()` for the candidate placement and diffs the derived stats against the current compiled design; `ShipCalculator` remains the only stat implementation.
+- When a valid placement candidate is live, the shipyard's `PLACEMENT PREVIEW` panel shows six rows: Mass, Cost, Power Margin, Delta-v, DPS, and Crew. Each row formats as `current -> new (delta)` and uses the compare screen's direction-aware green/red styling. Crossing the configured power-margin warning threshold adds the explicit warning note and warning coloring.
+- Invalid candidates hide the preview and leave only the existing rejection feedback. Hovering or previewing never mutates the blueprint, document revision, command stack, or dirty flag. Committing a previewed part updates the baseline immediately and clears all delta rows.
+
+### Tactile Build Feedback
+
+- `scripts/core/ui_sfx.gd` is an autoload that synthesizes short clicks with Godot's `AudioStreamGenerator` at runtime, so the milestone adds no external audio assets. All build cues route through a single `UI` bus whose volume and mute state are controlled from the main menu and persisted in `session.json`; the shipyard toolbar exposes the same on/off toggle.
+- Events are distinct: `place_heavy` for joints/keel beams, `place_medium` for general modules, `place_light` for cross-braces/panels, `connect` for adjacent auto-connections and auto-routed links, `deny` for rejected placement commits, `validation_error`/`validation_clear` for validation transitions, and a quiet `hover` tick for part/port hover.
+- `ShipyardEditor` flashes only the newly placed part (amber) or the created connection (green) for 0.16 s using a temporary emissive material. Adjacent compatible ports and auto-routed links trigger the secondary connect event; standalone modules do not. There is no screen shake, camera nudge, or build particle effect.
+- `UiSfx` rate-limits repeated cues by event type (for example hover 500 ms, deny 320 ms, validation 400 ms, placement 120 ms, connect 160 ms) so repeated hover or rejected-preview input cannot produce a sound storm. Telemetry counters and a `sound_fired` signal support automated verification.
+
+### Starter Templates
+
+- `data/starter_templates.json` defines the four Start From tabs: Class Skeleton (`skeleton`, default), Stock Ship (`stock`), Your Design (`user`), and Empty (`empty`). The modal is shared by the shipyard and design library.
+- Class Skeleton calls `HullTemplateGenerator.generate_blueprint(hull_id, Catalog.components, {"loadout": []})`, creating a fresh editable volumetric hull with no stock modules. Stock Ship and Your Design call the existing `RosterStore.duplicate_design()` path and leave their source record unchanged. Empty calls `BlueprintSerializer.create_empty_blueprint()` and preserves the core-only blank behavior.
+- Selecting `CREATE DESIGN` closes the modal and opens the new design in the shipyard. The default tab and default hull selection remove the blank-canvas moment while leaving Empty available for hand-built starts.
+
+### In-editor Comparison
+
+- **Deferred.** The optional lowest-priority `vs. Stock` reference panel was not shipped in this milestone. No placeholder control was added; the existing 2-3 design library Compare overlay remains the current comparison surface. The deferral keeps the Test Sortie loop, stat preview, tactile feedback, and starter templates within the session guard.
 
 ## Skeleton Shipbuilder
 
@@ -173,7 +214,7 @@ The ship is represented by a freeform girder graph rather than a list of slots. 
 - Port `position` and `normal` offsets are authored in meters relative to the part origin or host surface. Module footprints are placed by real meter extents around the resolved host port, not by abstract slot counts.
 - The primary build plane is the XY plane, with the ship running along +X. The `Build Plane Depth` control or right-mouse + wheel during placement steps the active plane along its normal (Z on Front, Y on Floor, X on Side); diagonal girders between grid nodes are allowed, but sub-grid and off-axis node placement are not.
 - The editor supports node placement, node-to-node girder drawing, edge plating, module mounting, selection, deletion, camera orbit/pan/zoom, and a 100-step undo/redo command stack.
-- `New Skeleton` creates a core-only graph. `Save` writes the v4 blueprint (including resource links). `Reset` restores the hull's stock graph skeleton.
+- `NEW DESIGN` opens the shared Start From modal (default `Class Skeleton`, generated through `HullTemplateGenerator`); its `Empty` option creates a core-only graph. `Save` writes the v4 blueprint (including resource links). `Reset` restores the hull's stock graph skeleton.
 
 ### Realistic Part Catalog
 
@@ -811,6 +852,7 @@ data/
   combat.json                 Tick model, engagement, mounts, defenses, structural combat, steering, formations, ROE, debug
   shipbuilding.json           Grid, part categories, hull budgets, girders/materials, ports, routing, fuel, stress, panels, visuals
   designs_stock.json          Read-only stock designs with nested v4 blueprints and resource links
+  starter_templates.json      Start From modal tabs, labels, descriptions, and default Class Skeleton tab
   fleets_stock.json           Read-only stock fleets for sizes 2/3/4 plus Quick Battle selection
   arenas.json                 Default arena, mode descriptions, and N-ship spawn layouts for 2v2/3v3/4v4
   palette.json                Single source of truth for UI, ship, combat, team, and environment color tokens
@@ -819,6 +861,7 @@ scripts/core/
   ship_catalog.gd             Autoload: parses JSON and exposes catalog queries
   game_state.gd               Autoload: legacy v2 saved-design compatibility and pending trial design
   roster_store.gd             Autoload: design/fleet persistence, migration, validation, compare, session, battle config
+  ui_sfx.gd                   Autoload: procedural build SFX synthesis, UI bus, throttling, mute/volume, telemetry
   palette.gd                  PaletteData: palette JSON loader, token resolution, and required-reference validation
 scripts/shipbuilding/
   part_definition.gd          Catalog part contract: dimensions, footprint cells, typed ports, mount type, stats
@@ -834,6 +877,7 @@ scripts/shipbuilding/
   module_mount_system.gd      Host-port resolution, meter module AABBs, combat hardpoint orientation, thrust vectors
   blueprint_serializer.gd     Deterministic v4 serialization, link records, and v1-v3 migration
   ship_calculator.gd          Graph stats, fuel/delta-v/connectivity, validation, mount metadata, facings
+  stat_change_preview.gd      Read-only candidate-vs-current stat deltas using BlueprintCompiler/ShipCalculator
   shipyard_editor.gd          3D grid editor, orbital environment/dock host, placement ghost/snap dots, tools, undo/redo, debug overlay, hover readout
   shipyard_camera.gd          Orbit/pan/zoom, hero and orthographic presets, combined ship+dock fit
   dry_dock_builder.gd         AABB/keel-spine extraction, deterministic adaptive fixture solver, dry-dock data helpers
@@ -859,10 +903,12 @@ scripts/combat/
     formation_component.gd    Per-ship formation slot attachment
     formation_group.gd        Anchor movement, footprint-sized slots, arrival, attack-move hold
 scripts/ui/
-  main.gd                     Screen router: menu, shipyard, library, fleet roster, deploy, battle
-  main_menu_screen.gd         Entry menu, Quick Battle, migration/session summary
-  shipyard_screen.gd          Graph shipyard UI: design picker, editing, validation, library CRUD, dirty prompts
-  design_library_screen.gd    Full library grid, filters/sort, compare overlay, CRUD modals
+  main.gd                     Screen router: menu, shipyard, library, fleet roster, deploy, test sortie, battle
+  main_menu_screen.gd         Entry menu, Test Sortie, Quick Battle, build-SFX controls, migration/session summary
+  shipyard_screen.gd          Graph shipyard UI: design picker, stat preview, starter modal, SFX toggle, validation, CRUD, dirty prompts
+  design_library_screen.gd    Full library grid, per-card Test Sortie, filters/sort, compare overlay, Start From modal, CRUD
+  starter_template_modal.gd   Four-tab Start From modal: Class Skeleton, Stock Ship, Your Design, Empty
+  test_sortie_screen.gd       Design/stock-enemy picker for the 1v1 Test Sortie entry point
   design_library_list.gd      Reusable searchable/filterable design picker for shipyard and fleet editor
   design_card.gd              Design card: live silhouette, stats, badge, favorite, compare, actions
   design_thumbnail.gd         SubViewport silhouette using the shared ShipVisualBuilder
@@ -870,7 +916,7 @@ scripts/ui/
   deploy_screen.gd            Fleet/enemy selection, mode-size gating, arena preview, Launch
   arena_preview.gd            Data-driven spawn-layout preview
   modal_dialog.gd             Reusable options/confirm/text modal
-  battle_screen.gd            Fixed-tick loop, fleet-roster spawn, orders, HUD, result overlay, effects
+  battle_screen.gd            Fixed-tick loop, fleet/Test Sortie spawn, orders, HUD, parameterized result overlay, effects
   floating_panel.gd           Reusable draggable, resizable, collapsible, clamped, state-persisted panel
   selection_box.gd            Drag selection rectangle
   ui_theme.gd                 UiKit: loads shared industrial Theme, palette accessors, type-variation and spacing helpers
@@ -887,14 +933,15 @@ shaders/
   orbital_atmosphere.gdshader Rim/atmosphere glow shell
 assets/theme/                 Squared SVG theme icons (arrows, checkboxes, radios, spin arrows)
 tests/
-  smoke_test.gd               Data, formula, validation, structural, visual, palette, dry-dock, and roster checks (392)
-  runtime_smoke.gd / .tscn    Graph shipyard, network, camera/dock, theme, roster, deploy, tactical, and GUI-path scenarios (286)
+  smoke_test.gd               Data, formula, validation, preview, tactile, templates, structural, visual, palette, and roster checks (467)
+  runtime_smoke.gd / .tscn    Graph shipyard, Test Sortie routing, preview, tactile, templates, network, camera, roster, deploy, and GUI paths (412)
   focus_fire_probe.gd / .tscn Scripted sustained heavy-weapon telemetry and single-vs-double-hull probe
   gui_verification.gd / .tscn Rendered GUI playthrough harness for shipyard and 2v2 verification captures
   fleet_gui_verification.gd / .tscn Interactive fleet-management click-through captures
   polish_gui_verification.gd / .tscn Interactive polish capture harness: palette, dry dock, camera presets, command card
   drydock_gui_verification.gd / .tscn Interactive dry-dock/restyle capture harness (22 checks, 12 captures)
   network_gui_verification.gd / .tscn Interactive network/port/scale/fleet click-through harness (11 checks, 8 captures)
+  test_loop_gui_verification.gd / .tscn Windowed Test Sortie, stat-preview, tactile, and starter-template harness (35 checks, 18 captures)
 CHANGELOG.md                  Milestone changelog
 ```
 
@@ -1014,7 +1061,7 @@ The prototype is a foundation, not the full game. The highest-leverage next step
 1. **Combat follow-through:** subsystem targeting, damage states/critical hits, missile lock and interception, fighter squadrons, richer formation shapes, and an enemy AI that uses ROE, attack-move, and formations.
 2. **Shipbuilding depth:** hull mesh lofting, richer section/buckling/torsion physics, hardpoint-authored firing arcs, heat/cooling, internal layout, power distribution, crew roles, supplies, refit/upgrade paths, service-life/fatigue consequences, and design/fleet import/export.
 3. **Strategic layer:** planets, economy, shipyard queues, logistics, tech progression, campaign persistence, and strategic AI.
-4. **Content and polish:** original 3D models, VFX, audio, animations, tutorial, maps, mission objectives, and balance passes driven by automated match simulations.
+4. **Content and polish:** original 3D models, combat VFX, combat/music audio, animations, tutorial, maps, mission objectives, and balance passes driven by automated match simulations.
 
 ## Known Prototype Limits
 
@@ -1026,8 +1073,10 @@ The prototype is a foundation, not the full game. The highest-leverage next step
 - There is no procedural hull mesh lofting; the shipyard and battle use the same graph-derived girder/panel/module primitive builder (`ShipVisualBuilder`), with data-driven profiles, panel slabs, module silhouettes, team tint, and an optional hull-silhouette fill.
 - Interior compartment damage propagation beyond whole-section module disablement, procedural debris fracturing, and bridge-module command authority are not implemented. A detached section is a single rigid body, and surviving detached sections do not count toward victory.
 - Overstressed girders, net torque, and mass imbalance remain build-time warnings; overstress also reduces girder integrity in combat. Fatigue modifies effective integrity only and never causes failure by itself.
-- Stock skeletons are filled to their node budget; use `New Skeleton` or delete stock nodes before expanding a stock frame.
-- Ships use primitive procedural meshes and no audio.
+- Stock skeletons are filled to their node budget; use Start From -> `Class Skeleton` or delete stock nodes before expanding a stock frame.
+- Ships use primitive procedural meshes. Procedural audio is limited to shipyard build UI cues and settings on the `UI` bus; there is no combat, environment, or music audio yet.
+- Test Sortie is intentionally a sandbox 1v1 routing loop: there is no scoreboard, time trial, fleet composition, AI ally, or general 1v1 strategic mode. Its Dummy Target is a passive stock Bastion, not a separate damage model.
+- The optional in-editor `vs. Stock` reference panel was deferred; the design-library Compare overlay remains the supported side-by-side comparison workflow.
 - The dry dock is a fixed, deterministic primitive rig shared by every hull class; only its kinematic cradles, clamp arms, and end braces move to fit the current ship AABB/spine. Fixture poses are pure solver outputs with no physics bodies and never alter the ship blueprint, stats, validation, or combat. Individual dock pieces remain primitive approximations rather than authored hero meshes.
 - `FloatingPanel` is currently applied only to the battle command card; the battle log and F3 telemetry panel remain fixed HUD elements.
 - Fuel is a design-time resource: combat does not burn, refuel, or resupply fuel, and no strategic fuel logistics exist. Delta-v depends on connected fuel capacity and engine Isp.
@@ -1044,12 +1093,15 @@ The headless test suite runs two scripts; a separate interactive GUI harness ver
 .\run.ps1 -Mode test
 ```
 
-- `tests/smoke_test.gd` — **392** data, formula, validation, structural, visual, palette, dry-dock, tuning, and roster checks (+21 over the 371-check milestone baseline): meter dimensions and grid footprint cells, port compatibility and rejection reasons, adjacent auto-connect, deterministic auto-route, connectivity validation, delta-v, fuel connectivity, stock-design validation, and blueprint v4 link round-trip.
-- `tests/runtime_smoke.gd` — **286** end-to-end checks (+13 over the 273-check milestone baseline): non-adjacent reactor/weapon auto-routing, weapon rejection on a bare girder, blocked-link detection after structure deletion, save/load with links, fuel tank/engine connectivity, and RMB+wheel placement-depth input.
+- `tests/smoke_test.gd` — **467** data, formula, validation, preview, tactile, starter-template, structural, visual, palette, dry-dock, tuning, and roster checks (+75 over the 392-check 0.9.0 baseline): meter dimensions and grid footprint cells, port compatibility and rejection reasons, adjacent auto-connect, deterministic auto-route, connectivity validation, delta-v, fuel connectivity, read-only stat-preview deltas and verdicts, Test Sortie spawn layout and session round-trip, starter-template data, stock-design validation, and blueprint v4 link round-trip.
+- `tests/runtime_smoke.gd` — **412** end-to-end checks (+127 over the 285-check 0.9.0 baseline): non-adjacent reactor/weapon auto-routing, weapon rejection on a bare girder, blocked-link detection after structure deletion, save/load with links, fuel tank/engine connectivity, RMB+wheel placement-depth input, Test Sortie routing from all entry points and one-click relaunch, six-row stat preview, tactile cue events and throttling, starter-template creation, and session persistence.
+- `tests/test_loop_gui_verification.gd` / `.tscn` — windowed harness run with `Godot_v4.7.2-stable_win64.exe`: **35 checks, 0 failed, 18 captures** under `.userdata/captures/test_loop_*.png`, with `.userdata/captures/test_loop_gui_report.json` and `.userdata/test_loop_gui_stdout.log` / `test_loop_gui_stderr.log`. Covers menu, shipyard, and design-library Test Sortie entry, the picker, battle, victory/defeat, Battle Log, one-click Try Again (scripted relaunch latency 256 ms), Edit Design, Return to Menu, stat preview and commit clearing, place/connect/deny/validation/hover cues, throttle suppression, UI bus settings, per-part flash IDs, all four starter tabs, and created-design editability. Screenshots cannot capture audio; the harness records `UiSfx.sound_fired` telemetry instead.
 - `tests/network_gui_verification.gd` / `.tscn` — interactive GUI harness run with `Godot_v4.7.2-stable_win64.exe`: **11 checks, 0 failed, 8 captures** under `.userdata/captures/network_gui_*.png` and `.userdata/captures/network_gui_verification_report.json`. Covers stock Leviathan scale, meter-size comparisons, yellow power and orange fuel conduits, NETWORK/PORTS toggles, port hover markers, bare-girder weapon rejection, delta-v/connectivity stats, fleet roster, and deploy.
 - `tests/drydock_gui_verification.gd` / `.tscn` — earlier interactive GUI harness run with `Godot_v4.7.2-stable_win64.exe`: **22 checks, 0 failed, 12 captures** under `.userdata/captures/drydock_*.png`, covering the restyled main menu, design library and compare overlay, fleet roster, deploy, Kestrel and Leviathan in the same persistent dock, placement preview, unsaved modal, battle HUD, F3 overlay, and post-battle screen. The harness also audits every visited surface for per-control stylebox overrides and rounded corners.
 - Earlier GUI harnesses from the restyle milestone: `polish_gui_verification` passed **20 checks, 0 failed, 15 captures**; `fleet_gui_verification` passed **50 checks, 0 failed, 29 captures**; and the legacy `gui_verification` playthrough completed to a finished battle report with 11 detachment events.
 
+The windowed harness is a scripted verification pass, not a human feel playtest. A manual playtest is still required to judge whether the Test Sortie iteration loop feels tight. The optional in-editor `vs. Stock` reference panel was deferred; the design-library Compare overlay remains the supported side-by-side comparison workflow.
+
 ## Changelog
 
-See `CHANGELOG.md`. Latest entry: 0.9.0 realistic meter-dimensioned part catalog, typed port compatibility, power/fuel connectivity with deterministic auto-routing, design-time fuel and delta-v, blueprint v4 link serialization, and extended formula/runtime/GUI verification.
+See `CHANGELOG.md`. Latest entry: 0.10.0 Test Sortie iteration loop, read-only placement stat preview, procedural tactile build feedback, starter templates, and extended formula/runtime/windowed-GUI verification; in-editor `vs. Stock` comparison deferred.

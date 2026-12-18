@@ -8,6 +8,7 @@ signal rename_requested(design_id: String)
 signal delete_requested(design_id: String)
 signal favorite_requested(design_id: String)
 signal compare_toggled(design_id: String, selected: bool)
+signal test_sortie_requested(design_id: String)
 
 var design_id: String = ""
 var record: Dictionary = {}
@@ -15,6 +16,7 @@ var compact: bool = false
 var compare_selected: bool = false
 var active: bool = false
 var _compare_button: Button
+var _test_sortie_button: Button
 
 func configure(p_record: Dictionary, p_compact: bool = false, p_compare_selected: bool = false, p_active: bool = false) -> void:
 	record = p_record
@@ -160,6 +162,10 @@ func _build() -> void:
 	var spacer := Control.new()
 	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	vbox.add_child(spacer)
+	_test_sortie_button = _small_button("TEST SORTIE")
+	_test_sortie_button.tooltip_text = "Launch a 1v1 Test Sortie with this design; choose a stock enemy on the next screen."
+	_test_sortie_button.pressed.connect(func(): test_sortie_requested.emit(design_id))
+	vbox.add_child(_test_sortie_button)
 	var actions := HBoxContainer.new()
 	actions.add_theme_constant_override("separation", 4)
 	vbox.add_child(actions)

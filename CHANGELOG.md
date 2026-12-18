@@ -1,5 +1,42 @@
 # Changelog
 
+## [0.10.0] - 2026-12-18
+
+### Added
+
+- Test Sortie as a dedicated 1v1 entry point into the existing battle pipeline. It is reachable from the main menu, the shipyard (current design pre-selected), and each design-library card. The picker selects one saved/stock player design and one stock enemy (`Kestrel`, `Bastion`, or `Leviathan`), plus a passive `Dummy Target` using a stock Bastion with `hold_fire` ROE.
+- `RosterStore.build_test_sortie_config()` reuses the existing battle-config shape with `test_sortie: true`, `mode_size: 1`, one ship per side, and the arena's `test_sortie_spawn_layout`. `BattleScreen` reuses spawning, AI, fixed-tick combat, victory detection, log, telemetry, and effects; fleet mode sizes remain 2/3/4 only.
+- Parameterized Test Sortie post-battle overlay: Victory/Defeat, losses by design name, one-click `Try Again`, `Edit Design`, existing `Battle Log` toggle, and `Return to Menu`. The last tested player/enemy/arena IDs persist in `session.json`.
+- Read-only placement stat preview (`scripts/shipbuilding/stat_change_preview.gd`) consuming the live placement candidate through `BlueprintCompiler.compile_candidate()` and comparing `ShipCalculator` results. Shows Mass, Cost, Power Margin, Delta-v, DPS for weapons, and Crew as `current -> new (delta)` with compare-screen direction-aware coloring and power-margin warning-threshold highlighting. Rejected candidates show no delta; committing refreshes the baseline and clears the preview.
+- Procedural tactile build feedback (`scripts/core/ui_sfx.gd`) synthesized with `AudioStreamGenerator` on a dedicated `UI` bus: weight-class placement cues, distinct connect cue, soft deny cue, validation error/clear cues, and quiet hover tick. Per-event rate limiting prevents sound storms; mute and UI-bus volume persist in `session.json`.
+- Per-part tactile flashes in `ShipyardEditor`: a 0.16 s amber emissive pulse for committed placement and a green pulse on connected parts/links only. No whole-ship flash, screen shake, camera nudge, or build particles.
+- Shared Start From modal (`scripts/ui/starter_template_modal.gd`, `data/starter_templates.json`) with four tabs: Class Skeleton (default), Stock Ship, Your Design, and Empty. Class Skeleton uses `HullTemplateGenerator` with no stock modules; Stock Ship and Your Design reuse `RosterStore.duplicate_design()`; Empty preserves the core-only blueprint path.
+- Windowed verification harness `tests/test_loop_gui_verification.gd` / `.tscn`: **35 checks, 0 failed, 18 captures** under `.userdata/captures/test_loop_*.png` plus `.userdata/captures/test_loop_gui_report.json`.
+
+### Changed
+
+- `BattleScreen` post-battle presentation is parameterized for fleet and Test Sortie actions instead of forking the battle screen. `main.gd` routing supports the new Test Sortie screen and preserves the library's original return target through shipyard -> library -> Test Sortie -> Back.
+- Shipyard and design-library `NEW DESIGN` now open the Start From modal with Class Skeleton selected by default, reducing the blank-canvas start.
+- Main menu exposes Test Sortie and persisted build-SFX mute/volume controls. `RosterStore` persists `last_test_matchup`, build-sound enabled state, and UI-bus volume in the existing `session.json`; design and blueprint formats are unchanged.
+
+### Deferred
+
+- Optional in-editor `vs. Stock` reference panel. The existing design-library Compare overlay remains the supported side-by-side comparison workflow; no placeholder was added.
+
+### Tests
+
+- Formula suite extended from 392 to **467** checks (+75): stat-preview signed deltas and direction verdicts, power-warning crossing, weapon-only DPS row, Test Sortie spawn layout and supported-mode guard, starter-template data contract, last-matchup and UI-sound session round-trip/volume clamping, and existing structural/visual/roster regressions.
+- Runtime suite extended from 285 to **412** checks (+127): Test Sortie routes from main menu/shipyard/library, stock-only enemies and passive Dummy Target, launch/victory/defeat, one-click Try Again, Edit Design, Return to Menu, stat preview live/hidden/commit states, tactile event firing and throttling, UI bus setup, starter-template creation for all four tabs, and created-design editability.
+- Windowed GUI regression: **35 checks, 0 failed, 18 captures**, including scripted Test Sortie Try Again relaunch in **256 ms** and recorded `UiSfx.sound_fired` telemetry for place, connect, deny, validation, and hover events.
+- Headless regression: **467 formula checks and 412 runtime checks passed** (`.\run.ps1 -Mode test`, exit 0).
+
+### Notes / Boundaries
+
+- Only procedural shipyard/UI build audio shipped; there is no combat, environment, or music audio. Audio behavior was verified through signal/rate-limit telemetry because screenshots cannot capture sound.
+- No combat mechanics, validation rules, port compatibility, load solver, blueprint/save schema, structural combat, or strategic-layer changes were made. Test Sortie is not a general 1v1 fleet mode; Dummy Target is a passive stock Bastion, not a separate damage model.
+- Scripted windowed verification confirms routing and state but not subjective feel. A human playtest remains required before declaring the iteration-loop milestone complete.
+- In-editor comparison was deferred; Test Sortie, stat preview, tactile feedback, and starter templates shipped.
+
 ## [0.9.0] - 2026-12-17
 
 ### Added

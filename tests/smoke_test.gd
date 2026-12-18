@@ -4260,9 +4260,213 @@ func _run_roster_formula_checks(hulls: Array, components: Dictionary, combat: Di
 		and str(quick.get("player_fleet_id", "")) != str(quick.get("enemy_fleet_id", "")),
 		"Quick Battle config resolves distinct stock fleets for the default mode size."
 	)
+	_run_test_loop_formula_checks(hulls, components, combat, shipbuilding, store, temp_paths)
 
 	store.free()
 	for path in temp_paths:
 		if FileAccess.file_exists(str(path)):
 			DirAccess.remove_absolute(ProjectSettings.globalize_path(str(path)))
 	_finish()
+
+func _run_test_loop_formula_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary, store, temp_paths: Array) -> void:
+	var roster_script = load("res://scripts/core/roster_store.gd")
+	var stat_preview_script = load("res://scripts/shipbuilding/stat_change_preview.gd")
+	var mass_up: Dictionary = roster_script.compare_delta("mass", 50.0, 54.5)
+	var cost_up: Dictionary = roster_script.compare_delta("cost", 1000.0, 1200.0)
+	var crew_up: Dictionary = roster_script.compare_delta("crew_used", 4.0, 6.0)
+	var power_up: Dictionary = roster_script.compare_delta("power_balance", 10.0, 20.0)
+	var delta_v_down: Dictionary = roster_script.compare_delta("delta_v", 5000.0, 4900.0)
+	var dps_up: Dictionary = roster_script.compare_delta("weapon_dps", 30.0, 42.0)
+	var unchanged: Dictionary = roster_script.compare_delta("delta_v", 5000.0, 5000.0)
+	_check(
+		is_equal_approx(float(mass_up.get("delta", 0.0)), 4.5)
+		and bool(mass_up.get("higher_is_better", true)) == false and str(mass_up.get("verdict", "")) == "worse"
+		and float(cost_up.get("delta", 0.0)) > 0.0 and str(cost_up.get("verdict", "")) == "worse"
+		and float(crew_up.get("delta", 0.0)) > 0.0 and str(crew_up.get("verdict", "")) == "worse"
+		and float(power_up.get("delta", 0.0)) > 0.0 and str(power_up.get("verdict", "")) == "better"
+		and float(delta_v_down.get("delta", 0.0)) < 0.0 and str(delta_v_down.get("verdict", "")) == "worse"
+		and float(dps_up.get("delta", 0.0)) > 0.0 and str(dps_up.get("verdict", "")) == "better"
+		and str(unchanged.get("verdict", "")) == "even",
+		"Compare deltas are direction-aware for lower-is-better mass/cost/crew and higher-is-better power, delta-v, and DPS."
+	)
+
+	var starter_doc = _load_json("res://data/starter_templates.json")
+	var starter_tabs: Array = starter_doc.get("tabs", []) if starter_doc is Dictionary else []
+	var expected_tab_ids := ["skeleton", "stock", "user", "empty"]
+	var starter_tabs_ok: bool = starter_tabs.size() == 4 and starter_doc is Dictionary and str(starter_doc.get("default_tab", "")) == "skeleton"
+	for index in range(mini(starter_tabs.size(), expected_tab_ids.size())):
+		var tab: Dictionary = starter_tabs[index]
+		if (
+			str(tab.get("id", "")) != str(expected_tab_ids[index])
+			or str(tab.get("kind", "")) != str(expected_tab_ids[index])
+			or str(tab.get("label", "")).is_empty()
+			or str(tab.get("description", "")).is_empty()
+		):
+			starter_tabs_ok = false
+	_check(
+		starter_tabs_ok,
+		"Starter template data defines Class Skeleton, Stock Ship, Your Design, and Empty with Class Skeleton as the default."
+	)
+
+	var arena_id: String = store.get_default_arena_id()
+	var test_layout: Dictionary = store.get_test_sortie_spawn_layout(arena_id)
+	var test_blue: Array = test_layout.get("blue", [])
+	var test_red: Array = test_layout.get("red", [])
+	var supported_test_sizes: Array = store.supported_mode_sizes()
+	_check(
+		test_blue.size() == 1 and test_red.size() == 1
+		and (test_blue[0] as Vector3).distance_to(Vector3(0.0, 0.0, 28.0)) < 0.001
+		and (test_red[0] as Vector3).distance_to(Vector3(0.0, 0.0, -28.0)) < 0.001
+		and is_equal_approx(float(test_layout.get("blue_yaw_deg", -1.0)), 0.0)
+		and is_equal_approx(float(test_layout.get("red_yaw_deg", -1.0)), 180.0)
+		and not supported_test_sizes.has(1),
+		"Test Sortie uses a dedicated one-ship-per-side spawn layout without adding 1v1 to supported fleet modes."
+	)
+
+	var preview_before := {
+		"mass": 48.2,
+		"cost": 3200.0,
+		"power_generated": 100.0,
+		"power_used": 70.0,
+		"power_balance": 30.0,
+		"delta_v": 5000.0,
+		"weapon_dps": 40.0,
+		"crew_used": 3.0,
+		"crew_capacity": 10.0
+	}
+	var preview_after := {
+		"mass": 52.7,
+		"cost": 3800.0,
+		"power_generated": 100.0,
+		"power_used": 96.0,
+		"power_balance": 4.0,
+		"delta_v": 4800.0,
+		"weapon_dps": 60.0,
+		"crew_used": 5.0,
+		"crew_capacity": 10.0
+	}
+	var weapon_delta: Dictionary = stat_preview_script.build_from_stats(preview_before, preview_after, true)
+	var row_by_key: Dictionary = {}
+	for raw_row in weapon_delta.get("rows", []):
+		if raw_row is Dictionary:
+			row_by_key[str((raw_row as Dictionary).get("key", ""))] = raw_row
+	var mass_row: Dictionary = row_by_key.get("mass", {})
+	var cost_row: Dictionary = row_by_key.get("cost", {})
+	var power_row: Dictionary = row_by_key.get("power_balance", {})
+	var delta_v_row: Dictionary = row_by_key.get("delta_v", {})
+	var dps_row: Dictionary = row_by_key.get("weapon_dps", {})
+	var crew_row: Dictionary = row_by_key.get("crew_used", {})
+	_check(
+		bool(weapon_delta.get("ok", false)) and row_by_key.size() == 6
+		and is_equal_approx(float(mass_row.get("delta", 0.0)), 4.5) and str(mass_row.get("verdict", "")) == "worse"
+		and is_equal_approx(float(cost_row.get("delta", 0.0)), 600.0) and str(cost_row.get("verdict", "")) == "worse"
+		and is_equal_approx(float(power_row.get("delta", 0.0)), -26.0) and str(power_row.get("verdict", "")) == "worse"
+		and is_equal_approx(float(delta_v_row.get("delta", 0.0)), -200.0) and str(delta_v_row.get("verdict", "")) == "worse"
+		and is_equal_approx(float(dps_row.get("delta", 0.0)), 20.0) and str(dps_row.get("verdict", "")) == "better"
+		and is_equal_approx(float(crew_row.get("delta", 0.0)), 2.0) and str(crew_row.get("verdict", "")) == "worse"
+		and str(mass_row.get("display_text", "")) == "48.2 t \u2192 52.7 t (+4.5 t)"
+		and str(cost_row.get("display_text", "")) == "3200 cr \u2192 3800 cr (+600 cr)",
+		"Weapon placement preview computes mass, cost, power margin, delta-v, DPS, and crew deltas with signed display values and compare verdicts."
+	)
+	_check(
+		bool(weapon_delta.get("power_warning_crossed", false))
+		and str(weapon_delta.get("power_state_before", "")) == "ok"
+		and str(weapon_delta.get("power_state_after", "")) == "warning",
+		"Stat preview flags a placement that crosses the power-margin warning threshold."
+	)
+	var nonweapon_delta: Dictionary = stat_preview_script.build_from_stats(preview_before, preview_after, false)
+	_check(
+		bool(nonweapon_delta.get("ok", false)) and (nonweapon_delta.get("rows", []) as Array).size() == 5
+		and not (nonweapon_delta.get("rows", []) as Array).any(func(row): return str((row as Dictionary).get("key", "")) == "weapon_dps"),
+		"Non-weapon placement preview omits the DPS row."
+	)
+	_check(
+		stat_preview_script.power_threshold_state({"power_generated": 100.0, "power_used": 101.0, "power_balance": -1.0}) == "overload"
+		and stat_preview_script.power_threshold_state({"power_generated": 100.0, "power_used": 96.0, "power_balance": 4.0}) == "warning"
+		and stat_preview_script.power_threshold_state({"power_generated": 100.0, "power_used": 70.0, "power_balance": 30.0}) == "ok",
+		"Power-margin preview distinguishes normal, warning, and overload states."
+	)
+
+	var hull_map: Dictionary = {}
+	for raw_hull in hulls:
+		var hull_record: Dictionary = raw_hull
+		hull_map[str(hull_record.get("id", ""))] = hull_record
+	var compile_options := {
+		"config": shipbuilding,
+		"components": components,
+		"combat_config": combat,
+		"hulls": hull_map
+	}
+	var preview_source := {
+		"version": BlueprintSerializerScript.CURRENT_VERSION,
+		"hull_class": "bastion_frigate",
+		"grid_unit": float(shipbuilding.get("grid_unit", 0.5)),
+		"nodes": [
+			{"id": "core", "pos": [0.0, 0.0, 0.0]},
+			{"id": "n1", "pos": [2.0, 0.0, 0.0]}
+		],
+		"edges": [],
+		"panels": [],
+		"modules": [],
+		"links": [],
+		"fatigue": {}
+	}
+	var preview_source_before: String = JSON.stringify(preview_source)
+	var node_part: PartDefinition = PartCatalogScript.make_node_definition(shipbuilding)
+	var girder_part: PartDefinition = PartCatalogScript.get_part("girder:keel_beam", shipbuilding, components)
+	var valid_candidate = PlacementRuleEngineScript.evaluate(preview_source, girder_part, {
+		"action": "add_edge",
+		"anchor_id": "core",
+		"end_node_id": "n1",
+		"material_id": "steel",
+		"girder_type": "keel_beam"
+	}, shipbuilding, components)
+	var computed_preview: Dictionary = stat_preview_script.compute(preview_source, valid_candidate, compile_options)
+	var computed_rows: Dictionary = {}
+	for raw_row in computed_preview.get("rows", []):
+		if raw_row is Dictionary:
+			computed_rows[str((raw_row as Dictionary).get("key", ""))] = raw_row
+	var computed_mass: Dictionary = computed_rows.get("mass", {})
+	var expected_mass_delta := float((computed_preview.get("after_stats", {}) as Dictionary).get("mass", 0.0)) - float((computed_preview.get("before_stats", {}) as Dictionary).get("mass", 0.0))
+	var invalid_candidate = PlacementRuleEngineScript.evaluate(preview_source, node_part, {
+		"action": "add_node",
+		"position": Vector3.ZERO
+	}, shipbuilding, components)
+	var invalid_preview: Dictionary = stat_preview_script.compute(preview_source, invalid_candidate, compile_options)
+	_check(
+		bool(computed_preview.get("ok", false)) and bool(valid_candidate.valid)
+		and computed_rows.size() == 5
+		and is_equal_approx(float(computed_mass.get("delta", 0.0)), expected_mass_delta)
+		and expected_mass_delta > 0.0
+		and JSON.stringify(preview_source) == preview_source_before
+		and not bool(invalid_preview.get("ok", true))
+		and (invalid_preview.get("rows", []) as Array).is_empty(),
+		"Stat preview consumes a live placement candidate through BlueprintCompiler without mutating the source blueprint, and returns no rows for rejected candidates."
+	)
+
+	store.remember_test_matchup("stock_kestrel_corvette", "stock_leviathan_destroyer", arena_id)
+	store.set_ui_sound_enabled(false)
+	store.set_ui_sound_volume_db(-17.5)
+	var session_exists := FileAccess.file_exists(str(temp_paths[3]))
+	var session_payload = JSON.parse_string(FileAccess.get_file_as_string(str(temp_paths[3]))) if session_exists else null
+	var session_dict: Dictionary = session_payload if session_payload is Dictionary else {}
+	var raw_matchup: Dictionary = session_dict.get("last_test_matchup", {}) if session_dict.get("last_test_matchup", {}) is Dictionary else {}
+	store.reload_all()
+	var restored_matchup: Dictionary = store.get_last_test_matchup()
+	var restored_session_ok: bool = (
+		session_exists
+		and str(raw_matchup.get("player_design_id", "")) == "stock_kestrel_corvette"
+		and str(raw_matchup.get("enemy_design_id", "")) == "stock_leviathan_destroyer"
+		and str(raw_matchup.get("arena_id", "")) == arena_id
+		and str(restored_matchup.get("player_design_id", "")) == "stock_kestrel_corvette"
+		and str(restored_matchup.get("enemy_design_id", "")) == "stock_leviathan_destroyer"
+		and str(restored_matchup.get("arena_id", "")) == arena_id
+		and not store.get_ui_sound_enabled()
+		and is_equal_approx(store.get_ui_sound_volume_db(), -17.5)
+	)
+	_check(restored_session_ok, "Last Test Sortie matchup and UI sound settings persist through session.json and reload intact.")
+	store.set_ui_sound_volume_db(-999.0)
+	var clamped_low := is_equal_approx(store.get_ui_sound_volume_db(), -40.0)
+	store.set_ui_sound_volume_db(99.0)
+	var clamped_high := is_equal_approx(store.get_ui_sound_volume_db(), 0.0)
+	_check(clamped_low and clamped_high, "UI sound volume settings clamp to the supported -40 dB to 0 dB range.")

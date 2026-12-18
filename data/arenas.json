@@ -13,6 +13,10 @@
 				"3": "3v3 - Line squadron: three ships per side.",
 				"4": "4v4 - Task force engagement: four ships per side."
 			},
+			"test_sortie_spawn_layout": {
+				"blue": [[0.0, 28.0]],
+				"red": [[0.0, -28.0]]
+			},
 			"spawn_layouts": {
 				"2": {
 					"blue": [[-14.0, 28.0], [14.0, 28.0]],

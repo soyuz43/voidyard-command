@@ -22,6 +22,7 @@ config/icon="res://assets/icon.svg"
 Catalog="*res://scripts/core/ship_catalog.gd"
 GameState="*res://scripts/core/game_state.gd"
 RosterStore="*res://scripts/core/roster_store.gd"
+UiSfx="*res://scripts/core/ui_sfx.gd"
 
 [display]
 

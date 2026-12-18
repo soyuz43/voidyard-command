@@ -11,6 +11,7 @@ const HullTemplateGeneratorScript = preload("res://scripts/shipbuilding/hull_tem
 const BlueprintCompilerScript = preload("res://scripts/shipbuilding/blueprint_compiler.gd")
 const ModuleMountSystemScript = preload("res://scripts/shipbuilding/module_mount_system.gd")
 const PanelSystemScript = preload("res://scripts/shipbuilding/panel_system.gd")
+const StatChangePreviewScript = preload("res://scripts/shipbuilding/stat_change_preview.gd")
 
 var _checks: int = 0
 var _failures: Array[String] = []
@@ -552,6 +553,7 @@ func _run() -> void:
 	await _run_view_mode_runtime_checks(main)
 	await _run_picking_and_subsystem_runtime_checks(main)
 	_run_hull_generator_runtime_checks()
+	await _run_test_loop_runtime_checks(main)
 
 	_finish()
 
@@ -1466,6 +1468,908 @@ func _runtime_panel_pick_centers(editor: ShipyardEditor) -> Dictionary:
 		var panel: Dictionary = raw_panel
 		centers[str(panel.get("id", ""))] = editor._panel_center(panel)
 	return centers
+
+func _run_test_loop_runtime_checks(main) -> void:
+	get_tree().paused = false
+	var original_enabled: bool = UiSfx.enabled
+	var original_volume: float = UiSfx.master_volume_db
+	var ui_bus_index := AudioServer.get_bus_index("UI")
+	_check(ui_bus_index >= 0, "UiSfx autoload creates a dedicated UI audio bus.")
+	var player_record: Dictionary = RosterStore.create_design("kestrel_corvette", "Runtime Test Sortie Kestrel", {}, "stock_kestrel_corvette")
+	var player_id := str(player_record.get("id", ""))
+	var player_evaluation: Dictionary = RosterStore.get_design_evaluation(player_id)
+	_check(
+		not player_id.is_empty() and not RosterStore.is_stock_design(player_id)
+		and bool(player_evaluation.get("validation", {}).get("valid", false)),
+		"Test Sortie runtime fixture creates a saved, flight-ready editable design."
+	)
+	var enemy_id := "stock_bastion_frigate"
+	var dummy_config: Dictionary = RosterStore.build_test_sortie_config(player_id, "dummy")
+	await _run_test_sortie_routing_checks(main, player_id, enemy_id, dummy_config)
+	await _run_stat_preview_runtime_checks(main)
+	await _run_tactile_feedback_runtime_checks(main)
+	await _run_starter_template_runtime_checks(main, player_id)
+	UiSfx.set_enabled(original_enabled)
+	UiSfx.set_master_volume_db(original_volume)
+	main._show_main_menu()
+	await get_tree().process_frame
+	get_tree().paused = false
+
+func _run_test_sortie_routing_checks(main, player_id: String, enemy_id: String, dummy_config: Dictionary) -> void:
+	get_tree().paused = false
+	var player_name := "Runtime Test Sortie Kestrel"
+	var enemy_name := str(RosterStore.get_design_record(enemy_id).get("name", enemy_id))
+	main._show_shipyard()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var shipyard = main._current_screen
+	if shipyard != null and not player_id.is_empty():
+		shipyard.open_design(player_id)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var shipyard_entry_ok: bool = (
+		shipyard != null and shipyard._test_button != null
+		and str(shipyard._test_button.text) == "TEST SORTIE" and not bool(shipyard._test_button.disabled)
+		and str(shipyard._current_design_id) == player_id
+	)
+	_check(shipyard_entry_ok, "Shipyard exposes an enabled TEST SORTIE entry for a flight-ready design.")
+	if shipyard_entry_ok:
+		shipyard._test_button.pressed.emit()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var picker = main._current_screen
+	var shipyard_picker_ok: bool = (
+		picker != null and picker.has_method("get_selected_matchup")
+		and str(picker._selected_player_id) == player_id
+		and str(main._test_sortie_back_target) == "shipyard"
+	)
+	_check(shipyard_picker_ok, "Shipyard TEST SORTIE opens the picker with the current design pre-selected.")
+	if shipyard_picker_ok and picker.has_method("_on_back_pressed"):
+		picker._on_back_pressed()
+		await get_tree().process_frame
+		await get_tree().process_frame
+	var back_shipyard = main._current_screen
+	_check(
+		back_shipyard != null and back_shipyard.has_method("_on_test_sortie_pressed")
+		and str(back_shipyard._current_design_id) == player_id
+		and back_shipyard._design != null and str(back_shipyard._design.name) == player_name
+		and back_shipyard._editor != null and not back_shipyard._editor.read_only,
+		"Test Sortie picker Back returns to the shipyard with the tested design loaded."
+	)
+
+	main._show_library("menu")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var library = main._current_screen
+	var library_card = library._cards.get(player_id, null) if library != null and library.has_method("_on_compare_pressed") else null
+	var library_card_ok: bool = library_card != null and library_card._test_sortie_button != null and str(library_card._test_sortie_button.text) == "TEST SORTIE"
+	_check(library_card_ok, "Design library exposes a per-card TEST SORTIE action.")
+	if library_card_ok:
+		library_card._test_sortie_button.pressed.emit()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	picker = main._current_screen
+	var library_picker_ok: bool = (
+		picker != null and picker.has_method("get_selected_matchup")
+		and str(picker._selected_player_id) == player_id
+		and str(main._test_sortie_back_target) == "library"
+	)
+	_check(library_picker_ok, "Library card TEST SORTIE opens the picker with that design pre-selected and routes Back to the library.")
+	if library_picker_ok and picker.has_method("_on_back_pressed"):
+		picker._on_back_pressed()
+		await get_tree().process_frame
+		await get_tree().process_frame
+	_check(
+		main._current_screen != null and main._current_screen.has_method("_on_compare_pressed")
+		and not main._current_screen.has_method("get_selected_matchup"),
+		"Test Sortie picker Back from the library returns to the design library."
+	)
+
+	main._show_main_menu()
+	await get_tree().process_frame
+	var menu = main._menu_screen
+	_check(
+		menu != null and menu.visible and menu._sound_check != null and menu._volume_slider != null,
+		"Main menu exposes TEST SORTIE and build-sound settings."
+	)
+	menu._on_action_pressed("test_sortie")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	picker = main._current_screen
+	var menu_picker_ok: bool = (
+		picker != null and picker.has_method("get_selected_matchup")
+		and str(main._test_sortie_back_target) == "menu"
+		and not str(picker._selected_player_id).is_empty()
+	)
+	_check(menu_picker_ok, "Main menu TEST SORTIE opens the picker and auto-selects a valid design.")
+	if picker != null and picker.has_method("_on_back_pressed"):
+		picker._on_back_pressed()
+		await get_tree().process_frame
+		await get_tree().process_frame
+	_check(main._current_screen == null and menu.visible, "Test Sortie picker Back returns to the main menu.")
+
+	var enemy_options: Array[Dictionary] = RosterStore.get_test_sortie_enemy_options()
+	var enemy_ids: Array[String] = []
+	var stock_options_ok := true
+	for raw_option in enemy_options:
+		var option: Dictionary = raw_option
+		var option_id := str(option.get("id", ""))
+		enemy_ids.append(option_id)
+		if option_id != "dummy" and (bool(option.get("is_dummy", true)) or bool(option.get("passive", true))):
+			stock_options_ok = false
+	_check(
+		enemy_ids.has("stock_kestrel_corvette") and enemy_ids.has("stock_bastion_frigate")
+		and enemy_ids.has("stock_leviathan_destroyer") and enemy_ids.has("dummy")
+		and enemy_options.size() == 4 and stock_options_ok,
+		"Test Sortie enemy list offers the three stock designs plus a passive Dummy Target."
+	)
+	var rejected_user_enemy: Dictionary = RosterStore.build_test_sortie_config(player_id, player_id)
+	var stock_config: Dictionary = RosterStore.build_test_sortie_config(player_id, enemy_id)
+	var stock_enemy_slots: Array = stock_config.get("enemy_slots", []) if stock_config.get("enemy_slots", []) is Array else []
+	var stock_enemy_slot: Dictionary = stock_enemy_slots[0] if not stock_enemy_slots.is_empty() else {}
+	_check(
+		not bool(rejected_user_enemy.get("ok", true))
+		and str(rejected_user_enemy.get("error", "")).contains("stock"),
+		"Test Sortie rejects saved user designs as enemies and allows stock designs only."
+	)
+	_check(
+		bool(stock_config.get("ok", false)) and int(stock_config.get("mode_size", 0)) == 1
+		and bool(stock_config.get("test_sortie", false)) and not bool(stock_config.get("enemy_passive", true))
+		and (stock_config.get("player_slots", []) as Array).size() == 1 and stock_enemy_slots.size() == 1
+		and str(stock_enemy_slot.get("id", "")) == enemy_id,
+		"Test Sortie config is a 1v1 entry point into the battle pipeline using a stock enemy."
+	)
+	var dummy_enemy_slots: Array = dummy_config.get("enemy_slots", []) if dummy_config.get("enemy_slots", []) is Array else []
+	var dummy_enemy_slot: Dictionary = dummy_enemy_slots[0] if not dummy_enemy_slots.is_empty() else {}
+	_check(
+		bool(dummy_config.get("ok", false)) and int(dummy_config.get("mode_size", 0)) == 1
+		and bool(dummy_config.get("enemy_passive", false))
+		and dummy_enemy_slots.size() == 1 and str(dummy_enemy_slot.get("id", "")) == "dummy"
+		and str(dummy_enemy_slot.get("name", "")) == "Dummy Target"
+		and str(dummy_config.get("enemy_fleet_name", "")) == "Dummy Target",
+		"Test Sortie Dummy Target config is a 1v1 passive opponent."
+	)
+
+	main._show_main_menu()
+	await get_tree().process_frame
+	main._menu_screen._on_action_pressed("test_sortie")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	picker = main._current_screen
+	var picker_ready: bool = picker != null and picker.has_method("select_player_design") and picker.has_method("select_enemy")
+	if picker_ready:
+		picker_ready = bool(picker.select_player_design(player_id)) and bool(picker.select_enemy(enemy_id)) and not bool(picker._launch_button.disabled)
+	_check(picker_ready, "Test Sortie picker enables Launch once a valid design and stock enemy are selected.")
+	var launch_battle = null
+	var launched_ok := false
+	if picker_ready:
+		picker._launch_button.pressed.emit()
+		launch_battle = main._current_screen
+		launched_ok = (
+			launch_battle != null and launch_battle.has_method("advance_simulation")
+			and bool(launch_battle._battle_config.get("test_sortie", false))
+			and int(launch_battle._mode_size) == 1
+			and launch_battle._player_ships.size() == 1 and launch_battle._enemy_ships.size() == 1
+			and _ships_match_spawn_layout(launch_battle, RosterStore.get_test_sortie_spawn_layout(), 1)
+			and launch_battle._player_slot_records.size() == 1 and launch_battle._enemy_slot_records.size() == 1
+			and str((launch_battle._player_slot_records[0] as Dictionary).get("id", "")) == player_id
+			and str((launch_battle._enemy_slot_records[0] as Dictionary).get("id", "")) == enemy_id
+		)
+		if launch_battle.has_method("advance_simulation") and not get_tree().paused:
+			launch_battle._toggle_pause()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var stock_battle_header_ok: bool = (
+		launch_battle != null and launch_battle.has_method("advance_simulation")
+		and str(launch_battle._mode_label.text) == "TEST SORTIE" and str(launch_battle._back_button.text) == "< TEST SORTIE"
+		and launch_battle._enemy_ships.size() == 1 and launch_battle._enemy_ships[0].get_roe_stance() != "hold_fire"
+		and launch_battle._enemy_ships[0].roe.can_fire()
+	)
+	_check(launched_ok, "Test Sortie launches the selected design against the selected enemy in the 1v1 spawn layout.")
+	_check(stock_battle_header_ok, "Stock Test Sortie battles show the Test Sortie header and spawn an armed stock opponent.")
+	var matchup := RosterStore.get_last_test_matchup()
+	_check(
+		str(matchup.get("player_design_id", "")) == player_id
+		and str(matchup.get("enemy_design_id", "")) == enemy_id
+		and not str(matchup.get("arena_id", "")).is_empty(),
+		"Launching a Test Sortie persists the last matchup in the session store."
+	)
+	if launch_battle != null and launch_battle.has_method("advance_simulation") and is_instance_valid(launch_battle._back_button):
+		launch_battle._back_button.pressed.emit()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var battle_back_picker = main._current_screen
+	var battle_back_ok: bool = (
+		battle_back_picker != null and battle_back_picker.has_method("get_selected_matchup")
+		and str(battle_back_picker._selected_player_id) == player_id
+		and str(battle_back_picker._selected_enemy_id) == enemy_id
+		and str(main._test_sortie_back_target) == "menu"
+	)
+	_check(battle_back_ok, "Test Sortie battle Back returns to the picker with the last matchup pre-selected.")
+	if battle_back_picker != null and battle_back_picker.has_method("_on_back_pressed"):
+		battle_back_picker._on_back_pressed()
+		await get_tree().process_frame
+		await get_tree().process_frame
+	_check(main._current_screen == null and menu.visible, "Test Sortie picker Back from a menu-launched battle returns to the main menu.")
+
+	main._show_main_menu()
+	await get_tree().process_frame
+	main._menu_screen._on_action_pressed("test_sortie")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	picker = main._current_screen
+	var launch_ready := false
+	if picker != null and picker.has_method("select_player_design") and picker.has_method("select_enemy"):
+		launch_ready = bool(picker.select_player_design(player_id)) and bool(picker.select_enemy(enemy_id))
+	var victory_battle = null
+	var victory_ready := false
+	if launch_ready:
+		picker._launch_button.pressed.emit()
+		victory_battle = main._current_screen
+		if victory_battle != null and victory_battle.has_method("advance_simulation"):
+			victory_ready = (
+				bool(victory_battle._battle_config.get("test_sortie", false))
+				and victory_battle._player_slot_records.size() == 1 and victory_battle._enemy_slot_records.size() == 1
+				and str((victory_battle._player_slot_records[0] as Dictionary).get("id", "")) == player_id
+				and str((victory_battle._enemy_slot_records[0] as Dictionary).get("id", "")) == enemy_id
+			)
+			if not get_tree().paused:
+				victory_battle._toggle_pause()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var victory_finished_ok := false
+	var victory_summary_ok := false
+	var victory_buttons_ok := false
+	var victory_log_ok := false
+	var victory_instance_id := -1
+	if victory_ready:
+		victory_instance_id = int(victory_battle.get_instance_id())
+		victory_battle._enemy_ships[0].apply_damage(999999.0)
+		for index in range(4):
+			await get_tree().process_frame
+		victory_finished_ok = (
+			bool(victory_battle._finished) and bool(victory_battle._result_overlay.visible)
+			and str(victory_battle._result_title.text) == "VICTORY"
+		)
+		var summary_text := str(victory_battle._result_summary.text)
+		victory_summary_ok = summary_text.contains(player_name) and summary_text.contains(enemy_name) and summary_text.contains("Ships lost")
+		var buttons: Dictionary = victory_battle._result_buttons
+		victory_buttons_ok = (
+			buttons.has("try_again") and buttons.has("edit_design") and buttons.has("battle_log") and buttons.has("menu")
+			and not buttons.has("rematch") and not buttons.has("change_enemy")
+			and str((buttons["try_again"] as Button).text) == "TRY AGAIN"
+			and str((buttons["edit_design"] as Button).text) == "EDIT DESIGN"
+			and str((buttons["menu"] as Button).text) == "RETURN TO MENU"
+		)
+		var battle_log_button: Button = buttons.get("battle_log", null)
+		if battle_log_button != null:
+			battle_log_button.pressed.emit()
+			await get_tree().process_frame
+			victory_log_ok = bool(victory_battle._result_log_scroll.visible) and battle_log_button.text == "HIDE LOG"
+			battle_log_button.pressed.emit()
+			await get_tree().process_frame
+			victory_log_ok = victory_log_ok and not bool(victory_battle._result_log_scroll.visible) and battle_log_button.text == "BATTLE LOG"
+	_check(victory_finished_ok, "Destroying the stock enemy ends the Test Sortie in a Victory result screen.")
+	_check(victory_summary_ok, "Test Sortie result summary names the tested design, enemy design, and ships lost.")
+	_check(victory_buttons_ok, "Test Sortie Victory overlay offers Try Again, Edit Design, Battle Log, and Return to Menu without fleet rematch actions.")
+	_check(victory_log_ok, "Test Sortie result overlay reuses the existing Battle Log toggle.")
+
+	var retry_battle = null
+	var retry_immediate_ok := false
+	if victory_ready:
+		var try_again_button: Button = victory_battle._result_buttons.get("try_again", null)
+		if try_again_button != null:
+			try_again_button.pressed.emit()
+			retry_battle = main._current_screen
+			retry_immediate_ok = (
+				retry_battle != null and retry_battle.has_method("advance_simulation")
+				and int(retry_battle.get_instance_id()) != victory_instance_id
+				and bool(retry_battle._battle_config.get("test_sortie", false))
+				and int(retry_battle._mode_size) == 1
+				and retry_battle._player_ships.size() == 1 and retry_battle._enemy_ships.size() == 1
+				and retry_battle._player_slot_records.size() == 1 and retry_battle._enemy_slot_records.size() == 1
+				and str((retry_battle._player_slot_records[0] as Dictionary).get("id", "")) == player_id
+				and str((retry_battle._enemy_slot_records[0] as Dictionary).get("id", "")) == enemy_id
+				and _ships_match_spawn_layout(retry_battle, RosterStore.get_test_sortie_spawn_layout(), 1)
+			)
+			if retry_battle.has_method("advance_simulation") and not get_tree().paused:
+				retry_battle._toggle_pause()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var retry_ready: bool = retry_battle != null and retry_battle.has_method("advance_simulation")
+	if retry_ready:
+		retry_ready = retry_immediate_ok and not bool(retry_battle._finished)
+	_check(retry_ready, "TRY AGAIN relaunches the identical Test Sortie matchup in a fresh battle with one click.")
+	var retry_victory_ok := false
+	if retry_battle != null and retry_battle.has_method("advance_simulation") and not bool(retry_battle._finished):
+		retry_battle._enemy_ships[0].apply_damage(999999.0)
+		for index in range(4):
+			await get_tree().process_frame
+		retry_victory_ok = bool(retry_battle._finished) and str(retry_battle._result_title.text) == "VICTORY"
+		var edit_button: Button = retry_battle._result_buttons.get("edit_design", null)
+		if edit_button != null:
+			edit_button.pressed.emit()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var edit_screen = main._current_screen
+	var edit_loaded_ok: bool = (
+		edit_screen != null and edit_screen.has_method("_on_test_sortie_pressed")
+		and not edit_screen.has_method("advance_simulation")
+		and str(edit_screen._current_design_id) == player_id
+		and edit_screen._design != null and str(edit_screen._design.name) == player_name
+		and edit_screen._editor != null and not edit_screen._editor.read_only
+	)
+	_check(retry_victory_ok, "The relaunched Test Sortie can be finished again and reaches the result overlay.")
+	_check(edit_loaded_ok, "EDIT DESIGN returns directly to the shipyard with the tested design loaded and editable.")
+
+	dummy_config = RosterStore.build_test_sortie_config(player_id, "dummy")
+	main._show_battle_config(dummy_config)
+	var dummy_battle = main._current_screen
+	var dummy_ready: bool = dummy_battle != null and dummy_battle.has_method("advance_simulation")
+	if dummy_ready and not get_tree().paused:
+		dummy_battle._toggle_pause()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var dummy_spawn_ok := false
+	var dummy_hold_fire_ok := false
+	var dummy_defeat_ok := false
+	if dummy_ready:
+		dummy_spawn_ok = (
+			bool(dummy_battle._battle_config.get("test_sortie", false))
+			and bool(dummy_battle._battle_config.get("enemy_passive", false))
+			and str(dummy_battle._enemy_fleet_name) == "Dummy Target"
+			and dummy_battle._enemy_slot_records.size() == 1 and dummy_battle._player_slot_records.size() == 1
+			and str((dummy_battle._enemy_slot_records[0] as Dictionary).get("id", "")) == "dummy"
+			and dummy_battle._player_ships.size() == 1 and dummy_battle._enemy_ships.size() == 1
+			and dummy_battle._enemy_ships[0].get_roe_stance() == "hold_fire"
+			and not dummy_battle._enemy_ships[0].roe.can_fire()
+		)
+		var dummy_player: ShipController = dummy_battle._player_ships[0]
+		var dummy_enemy: ShipController = dummy_battle._enemy_ships[0]
+		_stage_ship(dummy_player, Vector3.ZERO, 0.0)
+		dummy_player.max_speed = 0.0
+		dummy_player.sensor_range = 120.0
+		dummy_player.set_roe_stance("aggressive")
+		_park_ship(dummy_enemy, Vector3(24.0, 0.0, 0.0), PI)
+		dummy_enemy.sensor_range = 120.0
+		dummy_battle.advance_simulation(2.0)
+		var dummy_shots := 0
+		for mount in dummy_enemy.mount_components:
+			dummy_shots += mount.total_shots
+		dummy_hold_fire_ok = dummy_shots == 0 and bool(dummy_enemy.alive) and not dummy_enemy.roe.can_fire()
+		if bool(dummy_enemy.alive) and bool(dummy_player.alive):
+			dummy_player.apply_damage(999999.0)
+			for index in range(4):
+				await get_tree().process_frame
+			dummy_defeat_ok = (
+				bool(dummy_battle._finished) and bool(dummy_battle._result_overlay.visible)
+				and str(dummy_battle._result_title.text) == "DEFEAT"
+				and str(dummy_battle._result_summary.text).contains("Dummy Target")
+				and str(dummy_battle._result_summary.text).contains(player_name)
+			)
+	_check(dummy_spawn_ok, "Dummy Target Test Sortie spawns a passive one-ship opponent with Hold Fire ROE.")
+	_check(dummy_hold_fire_ok, "Dummy Target holds fire during simulated DPS testing.")
+	_check(dummy_defeat_ok, "Destroying the player ship ends a Test Sortie in a Defeat result screen naming both designs.")
+	if dummy_ready and dummy_battle._result_buttons.has("menu"):
+		(dummy_battle._result_buttons["menu"] as Button).pressed.emit()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(main._current_screen == null and bool(main._menu_screen.visible) and not get_tree().paused, "Test Sortie Return to Menu closes the battle and restores the main menu.")
+	main._menu_screen.refresh_summary()
+	var session_text := str(main._menu_screen._session_label.text)
+	_check(
+		session_text.contains("Last test:") and session_text.contains(player_name) and session_text.contains("Dummy Target"),
+		"Main menu summarizes the last tested matchup after returning from a Test Sortie."
+	)
+
+func _run_stat_preview_runtime_checks(main) -> void:
+	get_tree().paused = false
+	main._show_shipyard()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var shipyard = main._current_screen
+	var preview_blueprint: Dictionary = BlueprintSerializer.create_empty_blueprint("bastion_frigate", Catalog.shipbuilding)
+	var preview_record: Dictionary = RosterStore.create_design("bastion_frigate", "Runtime Preview Fixture", preview_blueprint)
+	var preview_id := str(preview_record.get("id", ""))
+	if shipyard != null and not preview_id.is_empty():
+		shipyard.open_design(preview_id)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var editor: ShipyardEditor = shipyard._editor if shipyard != null else null
+	_check(
+		not preview_id.is_empty() and editor != null and not editor.read_only
+		and shipyard._stat_preview_panel != null and not bool(shipyard._stat_preview_panel.visible)
+		and shipyard._stat_preview_rows.size() == 6,
+		"Shipyard builds a hidden six-row placement preview panel for an editable design."
+	)
+	var blueprint_before := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) if editor != null else ""
+	var revision_before := editor._command_stack.revision if editor != null else -1
+	var undo_before := editor._command_stack.undo_depth() if editor != null else -1
+	var mass_before := float(shipyard._stats.get("mass", 0.0)) if shipyard != null else 0.0
+	var dirty_before: bool = bool(shipyard._dirty) if shipyard != null else false
+	if shipyard != null and editor != null:
+		shipyard._on_tray_part_pressed("module", "pulse_laser")
+		editor.preview_at_world_position(Vector3.ZERO, {"type": "node", "id": "core"})
+	var candidate = shipyard._active_placement_candidate if shipyard != null else null
+	var candidate_valid: bool = candidate != null and bool(candidate.valid)
+	var preview_options := {
+		"config": Catalog.shipbuilding,
+		"components": Catalog.components,
+		"combat_config": Catalog.get_combat_config(),
+		"hulls": Catalog.hulls
+	}
+	var expected_preview: Dictionary = StatChangePreviewScript.compute(shipyard._design, candidate, preview_options) if candidate_valid and shipyard != null else {}
+	var rows: Dictionary = shipyard._stat_preview_rows if shipyard != null else {}
+	var weapon_rows_ok: bool = bool(expected_preview.get("ok", false)) and shipyard != null and bool(shipyard._stat_preview_panel.visible)
+	for raw_key in ["mass", "cost", "power_balance", "delta_v", "weapon_dps", "crew_used"]:
+		var info: Dictionary = rows.get(str(raw_key), {})
+		var row: HBoxContainer = info.get("row", null)
+		var value: Label = info.get("value", null)
+		if row == null or value == null or not bool(row.visible) or str(value.text).is_empty():
+			weapon_rows_ok = false
+	_check(candidate_valid and weapon_rows_ok, "Hovering a valid weapon placement candidate shows all six PLACEMENT PREVIEW delta rows.")
+	var expected_by_key: Dictionary = {}
+	for raw_entry in expected_preview.get("rows", []):
+		if raw_entry is Dictionary:
+			expected_by_key[str((raw_entry as Dictionary).get("key", ""))] = raw_entry
+	var mass_entry: Dictionary = expected_by_key.get("mass", {})
+	var dps_entry: Dictionary = expected_by_key.get("weapon_dps", {})
+	var mass_info: Dictionary = rows.get("mass", {})
+	var dps_info: Dictionary = rows.get("weapon_dps", {})
+	var mass_value: Label = mass_info.get("value", null)
+	var dps_value: Label = dps_info.get("value", null)
+	var text_colors_ok := false
+	if mass_value != null and dps_value != null:
+		text_colors_ok = (
+			str(mass_value.text) == str(mass_entry.get("display_text", ""))
+			and str(mass_value.text).contains("\u2192") and str(mass_value.text).contains("(+")
+			and str(dps_value.text) == str(dps_entry.get("display_text", ""))
+			and float(dps_entry.get("delta", 0.0)) > 0.0
+			and mass_value.get_theme_color("font_color").is_equal_approx(UiKit.COL_DANGER)
+			and dps_value.get_theme_color("font_color").is_equal_approx(UiKit.COL_GOOD)
+		)
+	_check(
+		text_colors_ok
+		and is_equal_approx(float(mass_entry.get("delta", 0.0)), float(mass_entry.get("after_value", 0.0)) - float(mass_entry.get("before_value", 0.0))),
+		"Placement preview delta text and green/red colors match direction-aware compare semantics."
+	)
+	var blueprint_after_preview := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) if editor != null else ""
+	_check(
+		editor != null and blueprint_after_preview == blueprint_before
+		and editor._command_stack.revision == revision_before
+		and editor._command_stack.undo_depth() == undo_before
+		and shipyard != null and bool(shipyard._dirty) == dirty_before,
+		"Placement preview is read-only and leaves the blueprint, undo stack, and dirty state unchanged."
+	)
+	if shipyard != null and editor != null:
+		shipyard._on_tray_part_pressed("module", "fusion_core")
+		editor.preview_at_world_position(Vector3.ZERO, {"type": "node", "id": "core"})
+	var reactor_candidate = shipyard._active_placement_candidate if shipyard != null else null
+	var reactor_dps_info: Dictionary = rows.get("weapon_dps", {})
+	var reactor_dps_row: HBoxContainer = reactor_dps_info.get("row", null)
+	_check(
+		reactor_candidate != null and bool(reactor_candidate.valid)
+		and shipyard != null and bool(shipyard._stat_preview_panel.visible)
+		and reactor_dps_row != null and not bool(reactor_dps_row.visible),
+		"Non-weapon placement previews hide the weapon DPS row."
+	)
+	if shipyard != null and editor != null:
+		shipyard._on_tool_pressed(ShipyardEditor.TOOL_NODE)
+		editor.preview_at_world_position(Vector3.ZERO, {})
+	var invalid_candidate = editor._placement_candidate if editor != null else null
+	var invalid_preview_ok: bool = (
+		invalid_candidate != null and not bool(invalid_candidate.valid)
+		and shipyard != null and not bool(shipyard._stat_preview_panel.visible)
+		and shipyard._placement_feedback_label != null
+		and not str(shipyard._placement_feedback_label.text).strip_edges().is_empty()
+	)
+	_check(invalid_preview_ok, "Rejected placement candidates hide the delta panel and surface the rejection message.")
+	var blueprint_before_reject := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) if editor != null else ""
+	UiSfx.reset_telemetry()
+	var rejected_result = editor.commit_placement_candidate(invalid_candidate) if editor != null and invalid_candidate != null else null
+	var deny_events := int(UiSfx.get_event_counts().get("deny", 0))
+	var blueprint_after_reject := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) if editor != null else ""
+	_check(
+		rejected_result != null and not bool(rejected_result.ok)
+		and deny_events == 1 and blueprint_after_reject == blueprint_before_reject,
+		"Committing a rejected placement plays the deny sound and leaves the blueprint unchanged."
+	)
+	UiSfx.reset_telemetry()
+	var commit_result = null
+	if shipyard != null and editor != null:
+		shipyard._on_tray_part_pressed("module", "pulse_laser")
+		editor.preview_at_world_position(Vector3.ZERO, {"type": "node", "id": "core"})
+		var commit_candidate = shipyard._active_placement_candidate
+		if commit_candidate != null:
+			commit_result = editor.commit_placement_candidate(commit_candidate)
+	var commit_ok: bool = commit_result != null and bool(commit_result.ok)
+	var committed_module_id := ""
+	if commit_result != null:
+		committed_module_id = str(commit_result.operation.get("module_id", ""))
+		if committed_module_id.is_empty() and not commit_result.changed_ids.is_empty():
+			committed_module_id = str(commit_result.changed_ids[commit_result.changed_ids.size() - 1])
+	var hidden_ok: bool = shipyard != null and not bool(shipyard._stat_preview_panel.visible)
+	for raw_key in rows.keys():
+		var row_info: Dictionary = rows[raw_key]
+		var row: HBoxContainer = row_info.get("row", null)
+		var value_label: Label = row_info.get("value", null)
+		if row != null and bool(row.visible):
+			hidden_ok = false
+		if value_label != null and str(value_label.text) != "--":
+			hidden_ok = false
+	var commit_flash_ids: Array[String] = editor.get_last_flash_ids() if editor != null else []
+	_check(
+		commit_ok and hidden_ok
+		and editor != null and float(shipyard._stats.get("mass", 0.0)) > mass_before
+		and BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) != blueprint_before
+		and editor.get_active_flash_count() > 0 and commit_flash_ids.has(committed_module_id)
+		and int(UiSfx.get_event_counts().get("place_medium", 0)) == 1,
+		"Committing the previewed placement clears the delta, updates the baseline, and flashes and sounds the placed part."
+	)
+
+func _run_tactile_feedback_runtime_checks(main) -> void:
+	get_tree().paused = false
+	main._show_shipyard()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var shipyard = main._current_screen
+	var fixture_model: ShipDesign = ShipDesign.from_dict(
+		_runtime_network_source(
+			[
+				_runtime_network_node("core", 0.0, 0.0, 0.0),
+				_runtime_network_node("n1", 2.0, 0.0, 0.0),
+				_runtime_network_node("n2", 0.0, 0.0, 2.0)
+			],
+			[_runtime_network_edge("e0", "core", "n1")],
+			[]
+		),
+		Catalog.shipbuilding
+	)
+	var fixture_record: Dictionary = RosterStore.create_design_from_model(fixture_model, "Runtime Tactile Fixture")
+	var fixture_id := str(fixture_record.get("id", ""))
+	if shipyard != null and not fixture_id.is_empty():
+		shipyard.open_design(fixture_id)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var editor: ShipyardEditor = shipyard._editor if shipyard != null else null
+	_check(
+		not fixture_id.is_empty() and editor != null and not editor.read_only
+		and editor._graph.nodes.size() == 3 and editor._graph.edges.size() == 1,
+		"Tactile feedback fixture opens an editable three-joint, one-girder design."
+	)
+	var bus_index := AudioServer.get_bus_index("UI")
+	UiSfx.set_enabled(true)
+	UiSfx.set_master_volume_db(-14.0)
+	_check(
+		bus_index >= 0 and not AudioServer.is_bus_mute(bus_index)
+		and is_equal_approx(AudioServer.get_bus_volume_db(bus_index), -14.0),
+		"Build SFX volume routes through the single UI bus master volume."
+	)
+	UiSfx.set_enabled(true)
+	shipyard._sync_sound_button()
+	var toolbar_on: bool = shipyard._sound_button != null and str(shipyard._sound_button.text) == "SFX ON"
+	shipyard._on_sound_toggled()
+	var toolbar_off: bool = not UiSfx.enabled and shipyard._sound_button != null and str(shipyard._sound_button.text) == "SFX OFF"
+	shipyard._on_sound_toggled()
+	_check(
+		toolbar_on and toolbar_off and UiSfx.enabled and str(shipyard._sound_button.text) == "SFX ON",
+		"Shipyard toolbar SFX toggle stays synchronized with the UI bus mute state."
+	)
+	UiSfx.reset_telemetry()
+	var placed_node: Dictionary = editor.add_node_at_grid(Vector3(-2.0, 0.0, 0.0)) if editor != null else {}
+	var placed_node_id := str(placed_node.get("id", ""))
+	var heavy_ok: bool = (
+		editor != null and not placed_node.is_empty()
+		and int(UiSfx.get_event_counts().get("place_heavy", 0)) == 1
+		and editor.get_last_flash_ids().has(placed_node_id) and editor.get_active_flash_count() > 0
+	)
+	_check(heavy_ok, "Placing a structural joint fires the heavy placement sound and flashes the placed part.")
+	UiSfx.reset_telemetry()
+	var placed_edge: Dictionary = editor.add_edge_between("core", "n2", "steel", "cross_brace") if editor != null else {}
+	var placed_edge_id := str(placed_edge.get("id", ""))
+	var light_ok: bool = (
+		editor != null and not placed_edge.is_empty()
+		and int(UiSfx.get_event_counts().get("place_light", 0)) == 1
+		and editor.get_last_flash_ids().has(placed_edge_id) and editor.get_active_flash_count() > 0
+	)
+	_check(light_ok, "Placing a cross-brace fires the lighter placement sound and flashes the placed part.")
+	UiSfx.reset_telemetry()
+	var reactor: Dictionary = editor.mount_module("core", "fusion_core", "+x") if editor != null else {}
+	var reactor_id := str(reactor.get("id", ""))
+	var reactor_ok: bool = (
+		editor != null and not reactor.is_empty() and not reactor_id.is_empty()
+		and int(UiSfx.get_event_counts().get("place_medium", 0)) == 1
+		and int(UiSfx.get_event_counts().get("connect", 0)) == 0
+	)
+	_check(reactor_ok, "Placing a standalone module fires the medium placement sound without a connection event.")
+	UiSfx.reset_telemetry()
+	var weapon: Dictionary = editor.mount_module("n1", "pulse_laser", "+x") if editor != null else {}
+	var weapon_id := str(weapon.get("id", ""))
+	var connect_ids: Array[String] = editor.get_last_connect_flash_ids() if editor != null else []
+	var connect_ok: bool = (
+		editor != null and not weapon.is_empty() and not weapon_id.is_empty()
+		and int(UiSfx.get_event_counts().get("place_medium", 0)) == 1
+		and int(UiSfx.get_event_counts().get("connect", 0)) == 1
+		and not connect_ids.is_empty() and editor.get_active_flash_count() > 0
+	)
+	_check(connect_ok, "Auto-routing a power link on module placement fires a distinct connect sound and flashes the connection.")
+	var hover_screen := Vector2(-1.0, -1.0)
+	if editor != null:
+		var empty_screen := _runtime_find_empty_screen(editor)
+		if empty_screen.x >= 0.0:
+			editor._update_hover(empty_screen)
+		var module_nodes: Dictionary = editor.get_visual_result().get("module_nodes", {})
+		for raw_mid in module_nodes.keys():
+			var point := _runtime_module_screen(editor, str(raw_mid))
+			if _runtime_screen_in_viewport(editor, point) and not editor.hit_test(point).is_empty():
+				hover_screen = point
+				break
+		if hover_screen.x < 0.0:
+			var node_nodes: Dictionary = editor.get_visual_result().get("node_nodes", {})
+			for raw_nid in node_nodes.keys():
+				var holder = node_nodes[raw_nid]
+				if holder is Node3D:
+					var point := editor._camera.unproject_position(_runtime_holder_world_center(holder))
+					if _runtime_screen_in_viewport(editor, point) and not editor.hit_test(point).is_empty():
+						hover_screen = point
+						break
+		if empty_screen.x >= 0.0:
+			editor._update_hover(empty_screen)
+	UiSfx.reset_telemetry()
+	if editor != null and hover_screen.x >= 0.0:
+		editor._update_hover(hover_screen)
+	_check(
+		editor != null and hover_screen.x >= 0.0 and not str(editor.hover_type).is_empty()
+		and int(UiSfx.get_event_counts().get("hover", 0)) == 1,
+		"Hovering a part fires a single quiet hover tick through the UI bus."
+	)
+	var validation_blueprint := {
+		"version": BlueprintSerializer.CURRENT_VERSION,
+		"hull_class": "kestrel_corvette",
+		"grid_unit": float(Catalog.shipbuilding.get("grid_unit", 0.5)),
+		"nodes": [
+			{"id": "core", "pos": [0.0, 0.0, 0.0]},
+			{"id": "n1", "pos": [2.0, 0.0, 0.0]}
+		],
+		"edges": [
+			{"id": "e0", "a": "core", "b": "n1", "material": "steel", "girder_type": "i_beam"}
+		],
+		"panels": [],
+		"modules": [
+			{"id": "m1", "node": "core", "type": "fusion_core", "normal": [1.0, 0.0, 0.0], "host_type": "node", "host_id": "core"},
+			{"id": "m2", "node": "n1", "type": "ion_drive", "normal": [1.0, 0.0, 0.0], "host_type": "node", "host_id": "n1"}
+		],
+		"links": [],
+		"fatigue": {}
+	}
+	var valid_record: Dictionary = RosterStore.create_design("kestrel_corvette", "Runtime Validation Kestrel", validation_blueprint)
+	var valid_id := str(valid_record.get("id", ""))
+	if shipyard != null and not valid_id.is_empty():
+		shipyard.open_design(valid_id)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var validation_initial_ok: bool = (
+		shipyard != null and bool(shipyard._validation.get("valid", false))
+		and bool(shipyard._has_validation_state)
+	)
+	_check(validation_initial_ok, "Validation feedback fixture opens in a valid flight-ready state.")
+	var validation_error_ok := false
+	var validation_clear_ok := false
+	if shipyard != null and editor != null and validation_initial_ok:
+		var node_part: PartDefinition = PartCatalog.make_node_definition(Catalog.shipbuilding)
+		var isolated_candidate = null
+		for raw_y in [0.0, 0.5, -0.5]:
+			if isolated_candidate != null:
+				break
+			for xi in range(6, -7, -1):
+				if isolated_candidate != null:
+					break
+				for zi in range(3, -4, -1):
+					var probe := Vector3(float(xi) * 0.5, float(raw_y), float(zi) * 0.5)
+					var probe_candidate = editor.preview_placement_context(node_part, {"action": "add_node", "position": probe, "orientation": []})
+					if probe_candidate != null and bool(probe_candidate.valid):
+						isolated_candidate = probe_candidate
+						break
+		if isolated_candidate != null:
+			UiSfx.reset_telemetry()
+			var isolated_result = editor.commit_placement_candidate(isolated_candidate)
+			validation_error_ok = (
+				isolated_result != null and bool(isolated_result.ok)
+				and not bool(shipyard._validation.get("valid", true))
+				and int(UiSfx.get_event_counts().get("validation_error", 0)) == 1
+			)
+			UiSfx.reset_telemetry()
+			var undone: bool = editor.undo()
+			validation_clear_ok = (
+				undone and bool(shipyard._validation.get("valid", false))
+				and int(UiSfx.get_event_counts().get("validation_clear", 0)) == 1
+			)
+	_check(validation_error_ok, "A validation state change from valid to blocked plays the validation error cue.")
+	_check(validation_clear_ok, "Clearing the validation error through Undo plays the validation clear cue.")
+	UiSfx.set_enabled(false)
+	UiSfx.reset_telemetry()
+	var muted_play: bool = UiSfx.play_place("heavy")
+	var mute_index := AudioServer.get_bus_index("UI")
+	_check(
+		not muted_play and mute_index >= 0 and AudioServer.is_bus_mute(mute_index)
+		and UiSfx.get_event_counts().is_empty()
+		and int(UiSfx.get_suppressed_counts().get("place_heavy", 0)) == 1,
+		"Muting build sounds mutes the UI bus and suppresses sound events."
+	)
+	UiSfx.set_enabled(true)
+	_check(mute_index >= 0 and not AudioServer.is_bus_mute(mute_index), "Re-enabling build sounds unmutes the UI bus.")
+	UiSfx.reset_telemetry()
+	for index in range(20):
+		UiSfx.play_hover()
+	var hover_count := int(UiSfx.get_event_counts().get("hover", 0))
+	var hover_suppressed := int(UiSfx.get_suppressed_counts().get("hover", 0))
+	UiSfx.reset_telemetry()
+	for index in range(12):
+		UiSfx.play_deny()
+	var deny_count := int(UiSfx.get_event_counts().get("deny", 0))
+	var deny_suppressed := int(UiSfx.get_suppressed_counts().get("deny", 0))
+	_check(
+		hover_count == 1 and hover_suppressed == 19 and deny_count == 1 and deny_suppressed == 11,
+		"Repeated hover ticks and deny cues are rate-limited so normal building cannot create a sound storm."
+	)
+	main._show_main_menu()
+	await get_tree().process_frame
+	var menu = main._menu_screen
+	var sound_controls_ok := false
+	if menu != null:
+		UiSfx.set_enabled(true)
+		UiSfx.set_master_volume_db(-10.0)
+		menu.refresh_summary()
+		sound_controls_ok = (
+			menu._sound_check != null and bool(menu._sound_check.button_pressed)
+			and str(menu._sound_check.text) == "ON"
+			and menu._volume_slider != null and is_equal_approx(float(menu._volume_slider.value), -10.0)
+			and menu._volume_value_label != null and str(menu._volume_value_label.text).contains("dB")
+		)
+		menu._on_sound_toggled(false)
+		sound_controls_ok = sound_controls_ok and not UiSfx.enabled and AudioServer.is_bus_mute(bus_index) and str(menu._sound_check.text) == "OFF"
+		menu._on_sound_toggled(true)
+		sound_controls_ok = sound_controls_ok and UiSfx.enabled and not AudioServer.is_bus_mute(bus_index)
+		menu._on_sound_volume_changed(-18.0)
+		sound_controls_ok = sound_controls_ok and is_equal_approx(UiSfx.master_volume_db, -18.0) and is_equal_approx(AudioServer.get_bus_volume_db(bus_index), -18.0)
+	_check(sound_controls_ok, "Main menu build-sound toggle and volume slider control the UI bus and persist through UiSfx.")
+
+func _run_starter_template_runtime_checks(main, player_id: String) -> void:
+	get_tree().paused = false
+	main._show_shipyard()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var shipyard = main._current_screen
+	if shipyard != null and not player_id.is_empty():
+		shipyard.open_design(player_id)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var modal_ready: bool = shipyard != null and shipyard._starter_modal != null
+	_check(modal_ready, "Shipyard owns a Starter Template modal for the New Design flow.")
+	if not modal_ready:
+		return
+	shipyard._on_new_design_from_picker_pressed()
+	await get_tree().process_frame
+	var modal: StarterTemplateModal = shipyard._starter_modal
+	var default_open_ok: bool = (
+		modal.is_open()
+		and str(modal.get_active_tab()) == "skeleton"
+		and not str(modal.get_selected_item_id()).is_empty()
+		and modal._create_button != null and not bool(modal._create_button.disabled)
+	)
+	_check(default_open_ok, "New Design opens the Start From modal on the Class Skeleton tab with a usable default selection.")
+
+	var skeleton_selected: bool = modal.select_tab("skeleton") and modal.select_item("bastion_frigate")
+	var skeleton_result: Dictionary = modal.create_selected() if skeleton_selected else {}
+	var skeleton_record: Dictionary = skeleton_result.get("record", {}) if skeleton_result.get("record", {}) is Dictionary else {}
+	var skeleton_id := str(skeleton_record.get("id", ""))
+	var skeleton_model: ShipDesign = RosterStore.blueprint_record_to_model(skeleton_record, Catalog.shipbuilding) if not skeleton_record.is_empty() else null
+	var expected_skeleton: Dictionary = HullTemplateGeneratorScript.generate_blueprint("bastion_frigate", Catalog.components, {"loadout": []})
+	var skeleton_ok: bool = (
+		bool(skeleton_result.get("ok", false))
+		and not skeleton_id.is_empty() and not RosterStore.is_stock_design(skeleton_id)
+		and skeleton_model != null and skeleton_model.volumetric and skeleton_model.nodes.size() > 1
+		and skeleton_model.modules.is_empty()
+		and str(skeleton_model.hull_template) == "bastion_frigate"
+		and str(skeleton_record.get("hull_class", "")) == "bastion_frigate"
+		and not expected_skeleton.is_empty()
+		and BlueprintSerializer.stringify(skeleton_record.get("blueprint", {}), false, Catalog.shipbuilding) == BlueprintSerializer.stringify(expected_skeleton, false, Catalog.shipbuilding)
+	)
+	_check(skeleton_ok, "Class Skeleton creates a fresh editable volumetric hull from HullTemplateGenerator with no stock modules.")
+
+	var stock_source_before: Dictionary = RosterStore.get_design_record("stock_kestrel_corvette")
+	var stock_selected: bool = modal.select_tab("stock") and modal.select_item("stock_kestrel_corvette")
+	var stock_result: Dictionary = modal.create_selected() if stock_selected else {}
+	var stock_record: Dictionary = stock_result.get("record", {}) if stock_result.get("record", {}) is Dictionary else {}
+	var stock_copy_id := str(stock_record.get("id", ""))
+	var stock_source_after: Dictionary = RosterStore.get_design_record("stock_kestrel_corvette")
+	var stock_copy_ok: bool = (
+		bool(stock_result.get("ok", false))
+		and not stock_copy_id.is_empty() and stock_copy_id != "stock_kestrel_corvette"
+		and not RosterStore.is_stock_design(stock_copy_id)
+		and not stock_source_before.is_empty() and bool(stock_source_after.get("is_stock", false))
+		and BlueprintSerializer.stringify(stock_source_before.get("blueprint", {}), false, Catalog.shipbuilding) == BlueprintSerializer.stringify(stock_source_after.get("blueprint", {}), false, Catalog.shipbuilding)
+		and BlueprintSerializer.stringify(stock_record.get("blueprint", {}), false, Catalog.shipbuilding) == BlueprintSerializer.stringify(stock_source_after.get("blueprint", {}), false, Catalog.shipbuilding)
+	)
+	_check(stock_copy_ok, "Stock Ship duplicates a stock design as a fresh editable copy without changing the stock record.")
+
+	var player_source_before: Dictionary = RosterStore.get_design_record(player_id)
+	var user_selected: bool = modal.select_tab("user") and modal.select_item(player_id)
+	var user_result: Dictionary = modal.create_selected() if user_selected else {}
+	var user_record: Dictionary = user_result.get("record", {}) if user_result.get("record", {}) is Dictionary else {}
+	var user_copy_id := str(user_record.get("id", ""))
+	var player_source_after: Dictionary = RosterStore.get_design_record(player_id)
+	var user_copy_ok: bool = (
+		bool(user_result.get("ok", false))
+		and not player_source_before.is_empty() and not user_copy_id.is_empty()
+		and user_copy_id != player_id and not RosterStore.is_stock_design(user_copy_id)
+		and BlueprintSerializer.stringify(player_source_before.get("blueprint", {}), false, Catalog.shipbuilding) == BlueprintSerializer.stringify(player_source_after.get("blueprint", {}), false, Catalog.shipbuilding)
+		and BlueprintSerializer.stringify(user_record.get("blueprint", {}), false, Catalog.shipbuilding) == BlueprintSerializer.stringify(player_source_after.get("blueprint", {}), false, Catalog.shipbuilding)
+	)
+	_check(user_copy_ok, "Your Design clones the selected saved design under a fresh ID without altering the source.")
+
+	var empty_selected: bool = modal.select_tab("empty") and modal.select_item("kestrel_corvette")
+	var empty_result: Dictionary = modal.create_selected() if empty_selected else {}
+	var empty_record: Dictionary = empty_result.get("record", {}) if empty_result.get("record", {}) is Dictionary else {}
+	var empty_id := str(empty_record.get("id", ""))
+	var empty_model: ShipDesign = RosterStore.blueprint_record_to_model(empty_record, Catalog.shipbuilding) if not empty_record.is_empty() else null
+	var expected_empty: Dictionary = BlueprintSerializer.create_empty_blueprint("kestrel_corvette", Catalog.shipbuilding)
+	var empty_ok: bool = (
+		bool(empty_result.get("ok", false))
+		and not empty_id.is_empty() and not RosterStore.is_stock_design(empty_id)
+		and empty_model != null and empty_model.nodes.size() == 1
+		and empty_model.edges.is_empty() and empty_model.panels.is_empty() and empty_model.modules.is_empty()
+		and BlueprintSerializer.stringify(empty_record.get("blueprint", {}), false, Catalog.shipbuilding) == BlueprintSerializer.stringify(expected_empty, false, Catalog.shipbuilding)
+	)
+	_check(empty_ok, "Empty creates a core-only blueprint matching the existing blank design behavior.")
+
+	var created_ids := [skeleton_id, stock_copy_id, user_copy_id, empty_id]
+	var loaded_ok := true
+	for raw_id in created_ids:
+		var created_id := str(raw_id)
+		if created_id.is_empty():
+			loaded_ok = false
+			continue
+		shipyard.open_design(created_id)
+		await get_tree().process_frame
+		if (
+			shipyard._design == null or str(shipyard._current_design_id) != created_id
+			or bool(shipyard._load_error_active) or shipyard._editor == null or shipyard._editor.read_only
+		):
+			loaded_ok = false
+	_check(loaded_ok, "Every starter template option produces a saved design that opens editable in the shipyard.")
+
+	modal.select_tab("skeleton")
+	modal.select_item("kestrel_corvette")
+	var current_before := str(shipyard._current_design_id)
+	modal._on_create_pressed()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var integration_ok: bool = (
+		not modal.is_open() and str(shipyard._current_design_id) != current_before
+		and not str(shipyard._current_design_id).is_empty() and not RosterStore.is_stock_design(shipyard._current_design_id)
+		and shipyard._design != null and str(shipyard._design.hull_class) == "kestrel_corvette"
+		and shipyard._editor != null and not shipyard._editor.read_only
+	)
+	_check(integration_ok, "Creating a starter template through the modal button closes the modal and loads the new design in the shipyard.")
+
+	main._show_library("menu")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var library = main._current_screen
+	var library_modal_ready: bool = library != null and library._starter_modal != null and library.has_method("_on_new_design_pressed")
+	_check(library_modal_ready, "Design library owns the same Starter Template modal for its New Design action.")
+	if library_modal_ready:
+		library._on_new_design_pressed()
+		await get_tree().process_frame
+		var library_modal: StarterTemplateModal = library._starter_modal
+		var library_modal_ok: bool = (
+			library_modal.is_open() and str(library_modal.get_active_tab()) == "skeleton"
+			and library_modal._create_button != null and not bool(library_modal._create_button.disabled)
+		)
+		library_modal._on_cancel_pressed()
+		await get_tree().process_frame
+		_check(library_modal_ok and not library_modal.is_open(), "Library New Design opens the Start From modal on the default tab and CANCEL dismisses it.")
 
 func _run_hull_generator_runtime_checks() -> void:
 	var hull_ids := ["kestrel_corvette", "bastion_frigate", "leviathan_destroyer"]
