@@ -512,6 +512,13 @@ static func summarize_fleet_with_evaluations(fleet: Dictionary, evaluations: Dic
 	var total_effective_dps := 0.0
 	var total_crew := 0
 	var ship_count := 0
+	var total_delta_v := 0.0
+	var min_delta_v := INF
+	var total_fuel_capacity := 0.0
+	var total_usable_fuel := 0.0
+	var connected_ships := 0
+	var total_active_links := 0
+	var total_blocked_links := 0
 	var slots: Array = fleet.get("slots", []) if fleet.get("slots", []) is Array else []
 	for raw_entry in slots:
 		if raw_entry == null:
@@ -528,13 +535,38 @@ static func summarize_fleet_with_evaluations(fleet: Dictionary, evaluations: Dic
 		total_dps += float(stats.get("weapon_dps", 0.0))
 		total_effective_dps += float(stats.get("weapon_effective_dps", 0.0))
 		total_crew += int(stats.get("crew_used", 0))
+		var delta_v := float(stats.get("delta_v", 0.0))
+		total_delta_v += delta_v
+		min_delta_v = minf(min_delta_v, delta_v)
+		total_fuel_capacity += float(stats.get("fuel_capacity", 0.0))
+		total_usable_fuel += float(stats.get("usable_fuel", 0.0))
+		var connectivity: Dictionary = stats.get("connectivity", {})
+		var power_ok := int(connectivity.get("powered_consumer_count", 0)) >= int(connectivity.get("power_consumer_count", 0))
+		var engine_count := int(connectivity.get("engine_count", 0))
+		var fuel_ok := engine_count == 0 or int(connectivity.get("connected_engine_count", 0)) >= engine_count
+		if power_ok and fuel_ok and int(connectivity.get("blocked_link_count", 0)) == 0:
+			connected_ships += 1
+		total_active_links += int(connectivity.get("active_link_count", 0))
+		total_blocked_links += int(connectivity.get("blocked_link_count", 0))
 		ship_count += 1
+	if ship_count == 0:
+		min_delta_v = 0.0
+	if is_inf(min_delta_v):
+		min_delta_v = 0.0
 	return {
 		"total_mass": total_mass,
 		"total_cost": total_cost,
 		"total_dps": total_dps,
 		"total_effective_dps": total_effective_dps,
 		"total_crew": total_crew,
+		"total_delta_v": total_delta_v,
+		"average_delta_v": total_delta_v / float(ship_count) if ship_count > 0 else 0.0,
+		"min_delta_v": min_delta_v,
+		"total_fuel_capacity": total_fuel_capacity,
+		"total_usable_fuel": total_usable_fuel,
+		"connected_ships": connected_ships,
+		"total_active_links": total_active_links,
+		"total_blocked_links": total_blocked_links,
 		"ship_count": ship_count
 	}
 
@@ -590,6 +622,10 @@ static func _stat_value_for_compare(stats: Dictionary, key: String) -> float:
 			return float(stats.get("power_balance", 0.0))
 		"crew_used":
 			return float(stats.get("crew_used", 0))
+		"delta_v":
+			return float(stats.get("delta_v", 0.0))
+		"usable_fuel":
+			return float(stats.get("usable_fuel", 0.0))
 		"weapon_dps":
 			return float(stats.get("weapon_dps", 0.0))
 		"max_weapon_range":
@@ -612,6 +648,8 @@ static func compare_stat_rows(entries: Array) -> Array[Dictionary]:
 		{"key": "cost", "label": "Cost", "format": "cost"},
 		{"key": "twr", "label": "Thrust / Weight", "format": "twr"},
 		{"key": "power_balance", "label": "Power Balance", "format": "signed"},
+		{"key": "delta_v", "label": "Delta-v", "format": "delta_v"},
+		{"key": "usable_fuel", "label": "Usable Fuel", "format": "fuel"},
 		{"key": "crew_used", "label": "Crew Used", "format": "crew"},
 		{"key": "weapon_dps", "label": "Weapon DPS", "format": "dps"},
 		{"key": "max_weapon_range", "label": "Max Range", "format": "range"},
@@ -671,6 +709,10 @@ static func _format_compare_value(stats: Dictionary, _key: String, value: float,
 			return "%+d" % roundi(value)
 		"crew":
 			return "%d / %d" % [roundi(value), int(stats.get("crew_capacity", 0))]
+		"delta_v":
+			return "%.0f m/s" % value
+		"fuel":
+			return "%.1f t" % value
 		"dps":
 			return "%.1f" % value
 		"range":
@@ -1228,7 +1270,12 @@ func validate_fleet(fleet_or_id) -> Dictionary:
 func get_fleet_summary(fleet_or_id) -> Dictionary:
 	var fleet: Dictionary = fleet_or_id if fleet_or_id is Dictionary else get_fleet_record(str(fleet_or_id))
 	if fleet.is_empty():
-		return {"total_mass": 0.0, "total_cost": 0, "total_dps": 0.0, "total_effective_dps": 0.0, "total_crew": 0, "ship_count": 0}
+		return {
+			"total_mass": 0.0, "total_cost": 0, "total_dps": 0.0, "total_effective_dps": 0.0,
+			"total_crew": 0, "total_delta_v": 0.0, "average_delta_v": 0.0, "min_delta_v": 0.0,
+			"total_fuel_capacity": 0.0, "total_usable_fuel": 0.0, "connected_ships": 0,
+			"total_active_links": 0, "total_blocked_links": 0, "ship_count": 0
+		}
 	return summarize_fleet_with_evaluations(fleet, _evaluations_lookup())
 
 func compare_designs(design_ids: Array) -> Dictionary:
@@ -1249,7 +1296,7 @@ func compare_designs(design_ids: Array) -> Dictionary:
 		"error": "",
 		"designs": design_meta,
 		"rows": compare_stat_rows(entries),
-		"direction_note": "Green = better than the first selected design. Lower is better for mass, cost, and crew used; higher is better for TWR, power balance, DPS, range, accuracy, and armor."
+		"direction_note": "Green = better than the first selected design. Lower is better for mass, cost, and crew used; higher is better for TWR, power balance, delta-v, fuel, DPS, range, accuracy, and armor."
 	}
 
 func get_default_arena_id() -> String:

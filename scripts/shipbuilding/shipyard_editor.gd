@@ -6,6 +6,7 @@ const DryDockBuilderScript = preload("res://scripts/shipbuilding/dry_dock_builde
 const ShipyardCameraScript = preload("res://scripts/shipbuilding/shipyard_camera.gd")
 const PlacementRuleEngineScript = preload("res://scripts/shipbuilding/placement_rule_engine.gd")
 const PartCatalogScript = preload("res://scripts/shipbuilding/part_catalog.gd")
+const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_network.gd")
 const BlueprintCommandStackScript = preload("res://scripts/shipbuilding/blueprint_command_stack.gd")
 const DryDockScene = preload("res://scenes/drydock/dry_dock.tscn")
 const OrbitalEnvironmentScene = preload("res://scenes/drydock/orbital_environment.tscn")
@@ -21,6 +22,7 @@ const TOOL_NODE := "node"
 const TOOL_EDGE := "edge"
 const TOOL_PANEL := "panel"
 const TOOL_MODULE := "module"
+const TOOL_LINK := "link"
 const TOOL_DELETE := "delete"
 const WORK_PLANE_FRONT := "front"
 const WORK_PLANE_FLOOR := "floor"
@@ -36,6 +38,7 @@ const TOOL_LABELS := {
 	TOOL_EDGE: "Draw Edge",
 	TOOL_PANEL: "Plate Edge",
 	TOOL_MODULE: "Mount Module",
+	TOOL_LINK: "Link Ports",
 	TOOL_DELETE: "Delete"
 }
 
@@ -57,6 +60,8 @@ var selection_type: String = ""
 var selection_id: String = ""
 var debug_enabled: bool = false
 var silhouette_enabled: bool = false
+var network_overlay_enabled: bool = true
+var port_overlay_enabled: bool = true
 var dry_dock_enabled: bool = true
 var read_only: bool = false
 var hover_text: String = ""
@@ -72,6 +77,7 @@ var _placement_candidate: PlacementCandidate = null
 var _part_preview_root: Node3D
 var _port_indicator_root: Node3D
 var _port_targets: Array[Dictionary] = []
+var _link_start_port: Dictionary = {}
 var _edge_start_node: String = ""
 var _viewport_container: SubViewportContainer
 var _viewport: SubViewport
@@ -231,6 +237,7 @@ func set_design(p_design: ShipDesign) -> void:
 	_pending_before_snapshot = {}
 	_pending_command_label = ""
 	_edge_start_node = ""
+	_link_start_port = {}
 	_last_placement_result = {}
 	_placement_candidate = null
 	_last_preview_feedback = ""
@@ -266,6 +273,8 @@ func set_tool(tool: String) -> void:
 	if TOOL_LABELS.has(tool):
 		active_tool = tool
 		_edge_start_node = ""
+		if tool != TOOL_LINK:
+			_link_start_port = {}
 		_placement_candidate = null
 		_last_placement_result = {}
 		_clear_placement_preview()
@@ -275,9 +284,10 @@ func set_tool(tool: String) -> void:
 		show_selected_part_preview()
 
 func cancel_placement() -> bool:
-	if active_tool == TOOL_SELECT and _edge_start_node.is_empty():
+	if active_tool == TOOL_SELECT and _edge_start_node.is_empty() and _link_start_port.is_empty():
 		return false
 	_edge_start_node = ""
+	_link_start_port = {}
 	_placement_candidate = null
 	_last_placement_result = {}
 	active_tool = TOOL_SELECT
@@ -320,11 +330,34 @@ func set_debug_enabled(value: bool) -> void:
 		debug_enabled = value
 		_rebuild_visuals()
 
+func toggle_network_overlay() -> void:
+	network_overlay_enabled = not network_overlay_enabled
+	if not _refresh_ship_visuals():
+		_rebuild_visuals()
+
+func set_network_overlay_enabled(value: bool) -> void:
+	if network_overlay_enabled == value:
+		return
+	network_overlay_enabled = value
+	if not _refresh_ship_visuals():
+		_rebuild_visuals()
+
+func toggle_port_overlay() -> void:
+	port_overlay_enabled = not port_overlay_enabled
+	_rebuild_port_indicators()
+
+func set_port_overlay_enabled(value: bool) -> void:
+	if port_overlay_enabled == value:
+		return
+	port_overlay_enabled = value
+	_rebuild_port_indicators()
+
 func select_object(object_type: String, object_id: String) -> void:
 	selection_type = object_type if not object_id.is_empty() else ""
 	selection_id = object_id if not object_id.is_empty() else ""
 	if not _refresh_ship_visuals():
 		_rebuild_visuals()
+	_sync_port_indicator_visibility()
 	selection_changed.emit(selection_type, selection_id)
 
 func show_selected_part_preview(screen_position: Vector2 = Vector2(-1.0, -1.0)) -> Dictionary:
@@ -428,6 +461,8 @@ func commit_placement_candidate(candidate: PlacementCandidate) -> PlacementResul
 	if not result.ok:
 		_present_placement_result(result)
 		return result
+	if str(result.operation.get("type", "")) == "add_module":
+		ResourceNetworkScript.auto_route_missing(_graph, Catalog.components, config)
 	_placement_candidate = null
 	_edge_start_node = ""
 	selection_type = ""
@@ -559,6 +594,7 @@ func update_selected_module(component_id: String, normal_face: String) -> bool:
 	_push_undo("Change module")
 	_graph.modules[module_index]["type"] = component_id
 	_graph.modules[module_index]["normal"] = SkeletonGraph.vector_to_array(normal)
+	ResourceNetworkScript.auto_route_missing(_graph, Catalog.components, config)
 	_after_mutation()
 	return true
 
@@ -578,6 +614,12 @@ func delete_selection() -> bool:
 			removed = _graph.delete_panel(selection_id)
 		"module":
 			removed = _graph.delete_module(selection_id)
+		"link":
+			for index in range(_graph.links.size()):
+				if str(_graph.links[index].get("id", "")) == selection_id:
+					_graph.links.remove_at(index)
+					removed = true
+					break
 	if not removed:
 		_cancel_pending_command()
 		_emit_placement_feedback("The selected item could not be deleted.", false)
@@ -956,9 +998,11 @@ func _apply_snapshot(snapshot: Dictionary) -> void:
 	design.edges = restored.edges.duplicate(true)
 	design.panels = restored.panels.duplicate(true)
 	design.modules = restored.modules.duplicate(true)
+	design.links = restored.links.duplicate(true)
 	design.fatigue = restored.fatigue.duplicate(true)
 	_graph.load_design(design)
 	_pending_before_snapshot = {}
+	_link_start_port = {}
 	selection_type = ""
 	selection_id = ""
 	_after_mutation(true)
@@ -1102,29 +1146,53 @@ func _handle_left_click(screen_position: Vector2) -> void:
 		TOOL_MODULE:
 			var candidate := _evaluate_placement_from(snap_screen_position(screen_position), hit)
 			commit_placement_candidate(candidate)
+		TOOL_LINK:
+			if str(hit.get("type", "")) == "port":
+				_handle_link_port_click(hit)
+			else:
+				_emit_placement_feedback("Choose a highlighted resource port on a module to start or finish a manual link.", false)
 		_:
 			pass
 
 func hit_test(screen_position: Vector2) -> Dictionary:
 	if _graph == null or _camera == null:
 		return {}
-	if active_tool == TOOL_MODULE:
+	if active_tool == TOOL_MODULE or active_tool == TOOL_LINK or active_tool == TOOL_SELECT:
 		var best_port := {}
-		var best_port_distance := 16.0
+		var best_port_distance := 16.0 if active_tool == TOOL_MODULE or active_tool == TOOL_LINK else 11.0
+		var best_port_id := ""
 		for target in _port_targets:
+			var marker = target.get("marker", null)
+			if marker is MeshInstance3D and not (marker as MeshInstance3D).visible:
+				continue
+			if active_tool == TOOL_LINK and str(target.get("resource_type", "")).is_empty():
+				continue
 			var projected := _camera.unproject_position(target.get("position", Vector3.ZERO))
 			var distance := projected.distance_to(screen_position)
-			if distance <= best_port_distance:
+			var target_id := str(target.get("id", ""))
+			if distance <= best_port_distance and (best_port.is_empty() or absf(distance - best_port_distance) <= 0.001 and target_id < best_port_id):
 				best_port_distance = distance
 				best_port = target
+				best_port_id = target_id
 		if not best_port.is_empty():
+			var host_type := str(best_port.get("host_type", ""))
+			var host_id := str(best_port.get("host_id", ""))
 			return {
 				"type": "port",
 				"id": str(best_port.get("id", "")),
-				"node_id": str(best_port.get("node_id", "")),
+				"host_type": host_type,
+				"host_id": host_id,
+				"node_id": host_id if host_type == "node" else "",
+				"port_id": str(best_port.get("port_id", "")),
+				"port_type": str(best_port.get("type", "")),
+				"resource_type": str(best_port.get("resource_type", "")),
+				"capacity": float(best_port.get("capacity", 0.0)),
 				"face": str(best_port.get("face", "")),
+				"normal": best_port.get("normal", Vector3.RIGHT),
 				"position": best_port.get("position", Vector3.ZERO)
 			}
+		if active_tool == TOOL_LINK:
+			return {}
 	var best_node := ""
 	var best_node_distance := 12.0
 	for node in _graph.nodes:
@@ -1134,12 +1202,11 @@ func hit_test(screen_position: Vector2) -> Dictionary:
 		if distance <= best_node_distance:
 			best_node_distance = distance
 			best_node = str(node.get("id", ""))
+	if not best_node.is_empty() and active_tool == TOOL_EDGE:
+		return {"type": "node", "id": best_node}
 	if active_tool == TOOL_MODULE:
 		if not best_node.is_empty():
 			return {"type": "node", "id": best_node}
-		return {}
-	if not best_node.is_empty() and active_tool == TOOL_EDGE:
-		return {"type": "node", "id": best_node}
 	var best_edge := ""
 	var best_edge_distance := 9.0
 	for edge in _graph.edges:
@@ -1153,9 +1220,9 @@ func hit_test(screen_position: Vector2) -> Dictionary:
 		if distance <= best_edge_distance:
 			best_edge_distance = distance
 			best_edge = str(edge.get("id", ""))
-	if not best_edge.is_empty() and (active_tool == TOOL_PANEL or active_tool == TOOL_EDGE):
+	if not best_edge.is_empty() and (active_tool == TOOL_PANEL or active_tool == TOOL_EDGE or active_tool == TOOL_MODULE):
 		return {"type": "edge", "id": best_edge}
-	if active_tool == TOOL_PANEL:
+	if active_tool == TOOL_PANEL and best_edge.is_empty():
 		return {}
 	if not best_edge.is_empty() and active_tool == TOOL_SELECT:
 		var edge := _graph.get_edge(best_edge)
@@ -1176,18 +1243,17 @@ func hit_test(screen_position: Vector2) -> Dictionary:
 			best_panel = str(panel.get("id", ""))
 	if not best_panel.is_empty():
 		return {"type": "panel", "id": best_panel}
-	if not best_node.is_empty():
+	if not best_node.is_empty() and active_tool != TOOL_MODULE:
 		return {"type": "node", "id": best_node}
-	if not best_edge.is_empty():
+	if not best_edge.is_empty() and active_tool != TOOL_MODULE:
 		return {"type": "edge", "id": best_edge}
 	var best_module := ""
 	var best_module_distance := 14.0
-	for raw_module in _graph.modules:
+	for raw_module in ModuleMountSystem.resolve_modules(_graph, Catalog.components, config):
 		var module: Dictionary = raw_module
-		var module_node := _graph.get_node(str(module.get("node", "")))
-		if module_node.is_empty():
+		if not bool(module.get("host_valid", false)) or not bool(module.get("component_valid", false)):
 			continue
-		var module_world := SkeletonGraph.array_to_vector(module_node.get("pos", []))
+		var module_world: Vector3 = module.get("center", Vector3.ZERO)
 		var module_distance := _camera.unproject_position(module_world).distance_to(screen_position)
 		if module_distance <= best_module_distance:
 			best_module_distance = module_distance
@@ -1206,7 +1272,17 @@ func _update_hover(screen_position: Vector2) -> void:
 		next_id = str(hit.get("id", ""))
 	match next_type:
 		"port":
-			next_text = "MOUNT PORT %s | node %s | face %s" % [next_id, str(hit.get("node_id", "")), str(hit.get("face", ""))]
+			var capacity_text := ""
+			if float(hit.get("capacity", 0.0)) > 0.0:
+				capacity_text = " | capacity %.0f" % float(hit.get("capacity", 0.0))
+			next_text = "PORT %s [%s]%s | host %s %s | face %s" % [
+				str(hit.get("port_id", "")),
+				str(hit.get("port_type", "")),
+				capacity_text,
+				str(hit.get("host_type", "")),
+				str(hit.get("host_id", "")),
+				str(hit.get("face", ""))
+			]
 		"edge":
 			next_text = get_hover_text_for_edge(next_id)
 		"node":
@@ -1224,6 +1300,7 @@ func _update_hover(screen_position: Vector2) -> void:
 	if next_type != hover_type or next_id != hover_id:
 		hover_type = next_type
 		hover_id = next_id
+	_sync_port_indicator_visibility()
 	if hover_target_changed and design != null and not _refresh_ship_visuals():
 		_rebuild_visuals()
 	if _is_placement_tool(active_tool) and not read_only:
@@ -1427,25 +1504,79 @@ func _evaluate_placement_from(world_point: Vector3, hit: Dictionary) -> Placemen
 			}
 		TOOL_MODULE:
 			part = PartCatalogScript.get_part("module:%s" % selected_module_type, config, Catalog.components)
+			var host_type := "node"
+			var host_id := ""
 			var node_id := ""
 			var face := selected_mount_normal
-			var port_id := ""
+			var host_port_id := ""
 			if hit_type == "port":
-				port_id = hit_id
-				node_id = str(hit.get("node_id", ""))
+				host_type = str(hit.get("host_type", "node"))
+				host_id = str(hit.get("host_id", ""))
+				node_id = host_id if host_type == "node" else ""
+				host_port_id = str(hit.get("port_id", ""))
 				face = str(hit.get("face", face))
-			elif hit_type == "node":
-				node_id = hit_id
+			elif hit_type == "node" or hit_type == "edge" or hit_type == "panel" or hit_type == "module":
+				host_type = hit_type
+				host_id = hit_id
+				node_id = host_id if host_type == "node" else ""
+			if host_port_id.is_empty() and not host_id.is_empty() and part != null:
+				var required_port := _required_port_type_for_part(part)
+				var chosen := _best_host_port_for_face(host_type, host_id, required_port, face)
+				if not chosen.is_empty():
+					host_port_id = str(chosen.get("id", ""))
+					face = SkeletonGraph.normal_to_face(chosen.get("normal_vector", SkeletonGraph.face_normal(face)))
 			context = {
 				"action": "add_module",
 				"node_id": node_id,
+				"host_type": host_type,
+				"host_id": host_id,
+				"host_port": host_port_id,
 				"component_id": selected_module_type,
-				"normal": face,
-				"port_id": port_id
+				"normal": face
 			}
 		_:
 			return null
 	return PlacementRuleEngineScript.evaluate(_graph, part, context, config, Catalog.components)
+
+func _required_port_type_for_part(part: PartDefinition) -> String:
+	if part == null:
+		return ""
+	var mount_type := str(part.mount_type)
+	if mount_type.is_empty():
+		mount_type = "structural"
+	var compatibility = config.get("port_compatibility", {}).get(mount_type, [])
+	if compatibility is Array and not (compatibility as Array).is_empty():
+		return str((compatibility as Array)[0])
+	return mount_type
+
+func _best_host_port_for_face(host_type: String, host_id: String, required_port_type: String, preferred_face: String) -> Dictionary:
+	if host_type.is_empty() or host_id.is_empty() or required_port_type.is_empty():
+		return {}
+	var preferred_normal := SkeletonGraph.face_normal(SkeletonGraph.canonical_face_name(preferred_face))
+	var best: Dictionary = {}
+	var best_dot := 0.5
+	var fallback: Dictionary = {}
+	for port in ModuleMountSystem.host_ports(_graph, host_type, host_id, Catalog.components, config):
+		if str(port.get("type", "")) != required_port_type:
+			continue
+		var port_id := str(port.get("id", ""))
+		if fallback.is_empty() and port_id != "a" and port_id != "b":
+			fallback = port
+		var normal: Vector3 = port.get("normal_vector", Vector3.ZERO)
+		if normal.length_squared() <= 0.000001 or preferred_normal.length_squared() <= 0.000001:
+			continue
+		var facing := normal.normalized().dot(preferred_normal.normalized())
+		if facing > best_dot + 0.0001 or (absf(facing - best_dot) <= 0.0001 and not best.is_empty() and port_id < str(best.get("id", ""))):
+			best_dot = facing
+			best = port
+	if not best.is_empty():
+		return best
+	if not fallback.is_empty():
+		return fallback
+	for port in ModuleMountSystem.host_ports(_graph, host_type, host_id, Catalog.components, config):
+		if str(port.get("type", "")) == required_port_type:
+			return port
+	return {}
 
 func _update_placement_preview_from(world_point: Vector3, hit: Dictionary) -> Dictionary:
 	if design == null or _graph == null or not _is_placement_tool(active_tool):
@@ -1660,8 +1791,13 @@ func _contextual_instruction() -> String:
 			return "Choose a girder edge to plate on face %s; Escape cancels." % selected_panel_face
 		TOOL_MODULE:
 			if selected_module_type.is_empty():
-				return "Select a module from the catalog, then choose a highlighted mounting port."
-			return "Choose a highlighted mounting port for %s; Escape cancels." % selected_module_type
+				return "Select a module from the catalog, then choose a highlighted mounting port or structural host."
+			return "Choose a highlighted mounting port or compatible host for %s; Escape cancels." % selected_module_type
+		TOOL_LINK:
+			if _link_start_port.is_empty():
+				return "Choose a power or fuel port to start a manual link; Escape cancels."
+			return "Link source %s [%s] locked. Choose a compatible target port; Escape cancels." % [
+				str(_link_start_port.get("port_id", "")), str(_link_start_port.get("port_type", ""))]
 		TOOL_DELETE:
 			return "Click a joint, girder, panel, or module to delete it; Escape returns to selection."
 	return "Select a part to inspect it, or choose a catalog part or builder tool to construct."
@@ -1685,59 +1821,169 @@ func _rebuild_port_indicators() -> void:
 		return
 	_clear_children(_port_indicator_root)
 	_port_targets.clear()
-	if _graph == null or active_tool != TOOL_MODULE or read_only:
+	if _graph == null:
 		return
-	var faces: Array = config.get("mount_normal_options", ["+x", "-x", "+y", "-y", "+z", "-z"])
-	var module_height := 0.24
-	if not selected_module_type.is_empty():
-		var selected_part := PartCatalogScript.get_part("module:%s" % selected_module_type, config, Catalog.components)
-		if selected_part != null:
-			module_height = maxf(selected_part.footprint.y, 0.02)
+	var network_visuals: Dictionary = config.get("network_visuals", {})
+	var marker_radius := maxf(float(network_visuals.get("port_marker_radius", 0.055)), 0.015)
+	var port_colors: Dictionary = network_visuals.get("port_colors", {})
+	var resource_types: Dictionary = config.get("resource_types", {})
 	var marker_mesh := SphereMesh.new()
-	marker_mesh.radius = 0.055
-	marker_mesh.height = 0.11
+	marker_mesh.radius = marker_radius
+	marker_mesh.height = marker_radius * 2.0
 	marker_mesh.radial_segments = 10
 	marker_mesh.rings = 5
-	var marker_color := PaletteData.color("ship.selection")
-	marker_color.a = 0.92
-	var marker_material := _make_unshaded_material(marker_color)
-	for raw_node in _graph.nodes:
-		var node: Dictionary = raw_node
-		var node_id := str(node.get("id", ""))
-		var node_position := SkeletonGraph.array_to_vector(node.get("pos", []))
-		for raw_face in faces:
-			var face := SkeletonGraph.canonical_face_name(str(raw_face))
-			var normal := SkeletonGraph.face_normal(face)
-			if normal.length_squared() <= 0.000001:
-				continue
-			var used: Dictionary = {}
-			for raw_module in _graph.modules:
-				var module: Dictionary = raw_module
-				if str(module.get("node", "")) != node_id:
-					continue
-				var module_normal := ModuleMountSystem.parse_normal(module.get("normal", "+x"))
-				if module_normal.dot(normal) > 0.999:
-					used[int(module.get("port_ordinal", 0))] = true
-			var ordinal := 0
-			while used.has(ordinal):
-				ordinal += 1
-			var port_id := "%s:%s:%d" % [node_id, face, ordinal]
-			var marker_position := node_position + normal * (module_height * 0.5 + float(ordinal) * (module_height + 0.06))
-			var marker := MeshInstance3D.new()
-			marker.name = "Port_%s_%s_%d" % [node_id, face.replace("+", "p").replace("-", "n"), ordinal]
-			marker.mesh = marker_mesh
-			marker.material_override = marker_material
-			marker.position = marker_position
-			marker.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			_port_indicator_root.add_child(marker)
-			_port_targets.append({
-				"id": port_id,
-				"node_id": node_id,
-				"face": face,
-				"normal": normal,
-				"ordinal": ordinal,
-				"position": marker_position
-			})
+	var marker_materials: Dictionary = {}
+	for raw_port in ModuleMountSystem.all_host_ports(_graph, Catalog.components, config):
+		var port: Dictionary = raw_port
+		var host_type := str(port.get("host_type", ""))
+		var host_id := str(port.get("host_id", ""))
+		var port_id := str(port.get("id", ""))
+		var port_type := str(port.get("type", ""))
+		var position: Vector3 = port.get("position_world", Vector3.ZERO)
+		var normal: Vector3 = port.get("normal_vector", Vector3.FORWARD)
+		var resource_type := str(resource_types.get(port_type, ""))
+		var marker_material: StandardMaterial3D = marker_materials.get(port_type, null)
+		if marker_material == null:
+			var color_ref := str(port_colors.get(port_type, "palette:ship.selection"))
+			var marker_color := PaletteData.resolve(color_ref, PaletteData.color("ship.selection"))
+			marker_color.a = 0.94
+			marker_material = _make_unshaded_material(marker_color)
+			marker_materials[port_type] = marker_material
+		var target_id := "%s:%s:%s" % [host_type, host_id, port_id]
+		var marker := MeshInstance3D.new()
+		marker.name = "Port_%s_%s" % [host_type, target_id.replace(":", "_")]
+		marker.mesh = marker_mesh
+		marker.material_override = marker_material
+		marker.position = position
+		marker.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_port_indicator_root.add_child(marker)
+		_port_targets.append({
+			"id": target_id,
+			"host_type": host_type,
+			"host_id": host_id,
+			"port_id": port_id,
+			"type": port_type,
+			"resource_type": resource_type,
+			"capacity": float(port.get("capacity", 0.0)),
+			"face": SkeletonGraph.normal_to_face(normal),
+			"normal": normal,
+			"position": position,
+			"marker": marker
+		})
+	_sync_port_indicator_visibility()
+
+func _sync_port_indicator_visibility() -> void:
+	if _port_indicator_root == null:
+		return
+	var focus_host_type := ""
+	var focus_host_id := ""
+	if hover_type == "port":
+		var hover_target := _port_target_by_id(hover_id)
+		focus_host_type = str(hover_target.get("host_type", ""))
+		focus_host_id = str(hover_target.get("host_id", ""))
+	elif hover_type == "node" or hover_type == "edge" or hover_type == "panel" or hover_type == "module":
+		focus_host_type = hover_type
+		focus_host_id = hover_id
+	if selection_type == "port":
+		var selected_port := _port_target_by_id(selection_id)
+		focus_host_type = str(selected_port.get("host_type", focus_host_type))
+		focus_host_id = str(selected_port.get("host_id", focus_host_id))
+	elif selection_type == "node" or selection_type == "edge" or selection_type == "panel" or selection_type == "module":
+		focus_host_type = selection_type
+		focus_host_id = selection_id
+	var show_all := port_overlay_enabled or active_tool == TOOL_MODULE or active_tool == TOOL_LINK
+	for raw_target in _port_targets:
+		var target: Dictionary = raw_target
+		var marker = target.get("marker", null)
+		if not (marker is MeshInstance3D):
+			continue
+		var marker_instance: MeshInstance3D = marker
+		var host_focused := (
+			not focus_host_type.is_empty()
+			and focus_host_type == str(target.get("host_type", ""))
+			and focus_host_id == str(target.get("host_id", ""))
+		)
+		var is_link_start := (
+			not _link_start_port.is_empty()
+			and str(_link_start_port.get("host_type", "")) == str(target.get("host_type", ""))
+			and str(_link_start_port.get("host_id", "")) == str(target.get("host_id", ""))
+			and str(_link_start_port.get("port_id", "")) == str(target.get("port_id", ""))
+		)
+		marker_instance.visible = show_all or host_focused or is_link_start
+		marker_instance.scale = Vector3.ONE * (1.65 if is_link_start else 1.0)
+
+func _port_target_by_id(target_id: String) -> Dictionary:
+	for target in _port_targets:
+		if str(target.get("id", "")) == target_id:
+			return target
+	return {}
+
+func _handle_link_port_click(hit: Dictionary) -> void:
+	var port_type := str(hit.get("port_type", ""))
+	var resource_type := str(hit.get("resource_type", config.get("resource_types", {}).get(port_type, "")))
+	if resource_type.is_empty():
+		_emit_placement_feedback("Port %s is %s; choose a power or fuel resource port." % [
+			str(hit.get("port_id", "")), port_type], false)
+		return
+	var host_type := str(hit.get("host_type", ""))
+	var host_id := str(hit.get("host_id", ""))
+	if host_type != "module" or not _graph.has_module(host_id):
+		_emit_placement_feedback("Resource links connect module ports. Choose a port shown on a mounted module.", false)
+		return
+	var current := {
+		"host_type": host_type,
+		"host_id": host_id,
+		"port_id": str(hit.get("port_id", "")),
+		"port_type": port_type,
+		"resource_type": resource_type
+	}
+	if _link_start_port.is_empty():
+		_link_start_port = current
+		_rebuild_port_indicators()
+		_emit_placement_feedback("Link source %s:%s [%s] selected. Choose a compatible %s target port; Escape cancels." % [
+			host_id, str(current.get("port_id", "")), port_type, resource_type], true)
+		return
+	if str(_link_start_port.get("host_id", "")) == host_id and str(_link_start_port.get("port_id", "")) == str(current.get("port_id", "")):
+		_link_start_port = {}
+		_rebuild_port_indicators()
+		_emit_placement_feedback("Link source cleared.", true)
+		return
+	if str(_link_start_port.get("resource_type", "")) != resource_type:
+		_emit_placement_feedback("Cannot link %s to %s; choose another %s port." % [
+			str(_link_start_port.get("resource_type", "")), resource_type, str(_link_start_port.get("resource_type", ""))], false)
+		return
+	create_resource_link(
+		str(_link_start_port.get("host_id", "")),
+		str(_link_start_port.get("port_id", "")),
+		host_id,
+		str(current.get("port_id", ""))
+	)
+
+func create_resource_link(from_part: String, from_port: String, to_part: String, to_port: String) -> Dictionary:
+	if design == null or read_only:
+		return {}
+	_push_undo("Create resource link")
+	var link := ResourceNetworkScript.create_manual_link(
+		_graph, from_part, from_port, to_part, to_port, Catalog.components, config
+	)
+	if link.is_empty():
+		_cancel_pending_command()
+		var error := ResourceNetworkScript.last_error
+		if error.is_empty():
+			error = "The manual resource link could not be created."
+		_emit_placement_feedback(error, false)
+		return {}
+	_link_start_port = {}
+	_graph.sort_graph()
+	_graph.apply_to_design(design)
+	selection_type = "link"
+	selection_id = str(link.get("id", ""))
+	_after_mutation(true)
+	selection_changed.emit(selection_type, selection_id)
+	document_revision_changed.emit(_command_stack.revision)
+	_emit_placement_feedback("Manual %s link %s created from %s to %s." % [
+		str(link.get("resource_type", "resource")), selection_id, from_part, to_part], true)
+	return link
 
 func refresh_port_indicators() -> void:
 	_rebuild_port_indicators()
@@ -1894,6 +2140,7 @@ func _build_ship_visuals(edge_results: Dictionary) -> void:
 		"selection_id": selection_id,
 		"hover_type": hover_type,
 		"hover_id": hover_id,
+		"show_networks": network_overlay_enabled,
 		"silhouette": silhouette_enabled,
 		"metrics": _validated_geometry_metrics()
 	})
@@ -1949,6 +2196,7 @@ func _refresh_ship_visuals() -> bool:
 		"selection_id": selection_id,
 		"hover_type": hover_type,
 		"hover_id": hover_id,
+		"show_networks": network_overlay_enabled,
 		"silhouette": silhouette_enabled,
 		"metrics": _validated_geometry_metrics()
 	})
@@ -1978,7 +2226,7 @@ func _build_debug_overlay(edge_results: Dictionary) -> void:
 	_last_debug_counts["grid_lines"] = int(ceil(debug_extent * 2.0 / grid_unit)) * 2 + 2
 	var normal_mesh := ImmediateMesh.new()
 	var normal_material := _make_unshaded_material(PaletteData.color("ship.debug.normal"))
-	normal_mesh.surface_begin(Mesh.PRIMITIVE_LINES, normal_material)
+	var normal_vertices: Array[Vector3] = []
 	var panel_metrics: Dictionary = {}
 	for raw_metric in stats.get("load_result", {}).get("panel_result", {}).get("panels", []):
 		if raw_metric is Dictionary:
@@ -1989,19 +2237,23 @@ func _build_debug_overlay(edge_results: Dictionary) -> void:
 			continue
 		var center: Vector3 = metric.get("center", Vector3.ZERO) + (metric.get("normal", Vector3.ZERO) as Vector3) * float(config.get("panel", {}).get("offset", 0.04))
 		var normal: Vector3 = metric.get("normal", Vector3.ZERO)
-		normal_mesh.surface_add_vertex(center)
-		normal_mesh.surface_add_vertex(center + normal * 0.42)
+		normal_vertices.append(center)
+		normal_vertices.append(center + normal * 0.42)
 		_last_debug_counts["panel_normals"] = int(_last_debug_counts.get("panel_normals", 0)) + 1
-	normal_mesh.surface_end()
-	var normal_instance := MeshInstance3D.new()
-	normal_instance.mesh = normal_mesh
-	normal_instance.material_override = normal_material
-	normal_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_debug_root.add_child(normal_instance)
+	if not normal_vertices.is_empty():
+		normal_mesh.surface_begin(Mesh.PRIMITIVE_LINES, normal_material)
+		for vertex in normal_vertices:
+			normal_mesh.surface_add_vertex(vertex)
+		normal_mesh.surface_end()
+		var normal_instance := MeshInstance3D.new()
+		normal_instance.mesh = normal_mesh
+		normal_instance.material_override = normal_material
+		normal_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_debug_root.add_child(normal_instance)
 
 	var arrow_mesh := ImmediateMesh.new()
 	var arrow_material := _make_unshaded_material(PaletteData.color("ship.debug.thrust"))
-	arrow_mesh.surface_begin(Mesh.PRIMITIVE_LINES, arrow_material)
+	var arrow_vertices: Array[Vector3] = []
 	for source_entry in stats.get("load_result", {}).get("thrust_sources", []):
 		var origin: Vector3 = source_entry.get("origin", Vector3.ZERO)
 		var vector: Vector3 = source_entry.get("vector", Vector3.ZERO)
@@ -2009,23 +2261,27 @@ func _build_debug_overlay(edge_results: Dictionary) -> void:
 			continue
 		var direction := vector.normalized()
 		var tip := origin + direction * 1.15
-		arrow_mesh.surface_add_vertex(origin)
-		arrow_mesh.surface_add_vertex(tip)
+		arrow_vertices.append(origin)
+		arrow_vertices.append(tip)
 		var side := direction.cross(Vector3(0.0, 0.0, 1.0))
 		if side.length_squared() <= 0.0001:
 			side = direction.cross(Vector3.UP)
 		side = side.normalized()
-		arrow_mesh.surface_add_vertex(tip)
-		arrow_mesh.surface_add_vertex(tip - direction * 0.22 + side * 0.10)
-		arrow_mesh.surface_add_vertex(tip)
-		arrow_mesh.surface_add_vertex(tip - direction * 0.22 - side * 0.10)
+		arrow_vertices.append(tip)
+		arrow_vertices.append(tip - direction * 0.22 + side * 0.10)
+		arrow_vertices.append(tip)
+		arrow_vertices.append(tip - direction * 0.22 - side * 0.10)
 		_last_debug_counts["thrust_arrows"] = int(_last_debug_counts.get("thrust_arrows", 0)) + 1
-	arrow_mesh.surface_end()
-	var arrow_instance := MeshInstance3D.new()
-	arrow_instance.mesh = arrow_mesh
-	arrow_instance.material_override = arrow_material
-	arrow_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_debug_root.add_child(arrow_instance)
+	if not arrow_vertices.is_empty():
+		arrow_mesh.surface_begin(Mesh.PRIMITIVE_LINES, arrow_material)
+		for vertex in arrow_vertices:
+			arrow_mesh.surface_add_vertex(vertex)
+		arrow_mesh.surface_end()
+		var arrow_instance := MeshInstance3D.new()
+		arrow_instance.mesh = arrow_mesh
+		arrow_instance.material_override = arrow_material
+		arrow_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_debug_root.add_child(arrow_instance)
 
 	for node in _graph.nodes:
 		var node_id := str(node.get("id", ""))

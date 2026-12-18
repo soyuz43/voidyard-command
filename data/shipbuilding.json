@@ -1,8 +1,92 @@
 {
-  "schema_version": 2,
+  "schema_version": 4,
   "grid_unit": 0.5,
   "core_node_id": "core",
   "serialization_precision": 4,
+  "part_categories": [
+    "girder", "panel", "reactor", "engine", "fuel_tank", "shield", "weapon",
+    "armor", "crew", "bridge", "utility", "conduit", "hardpoint", "node"
+  ],
+  "port_types": [
+    "structural", "power_out", "power_in", "fuel_out", "fuel_in",
+    "weapon_mount", "sensor_mount"
+  ],
+  "port_compatibility": {
+    "structural": ["structural"],
+    "power_out": ["power_in"],
+    "power_in": ["power_out"],
+    "fuel_out": ["fuel_in"],
+    "fuel_in": ["fuel_out"],
+    "weapon_mount": ["weapon_mount"],
+    "sensor_mount": ["sensor_mount"]
+  },
+  "resource_types": {
+    "power_out": "power",
+    "power_in": "power",
+    "fuel_out": "fuel",
+    "fuel_in": "fuel"
+  },
+  "mounting": {
+    "stack_clearance": 0.06,
+    "port_match_tolerance": 0.15,
+    "module_envelope_margin": 0.55
+  },
+  "routing": {
+    "auto_route_max_length": 32.0,
+    "adjacency_tolerance": 0.85,
+    "conduit_mass_per_metre": 0.12,
+    "conduit_cost_per_metre": 18.0,
+    "channel_search_radius_cells": 4,
+    "mount_clearance": 0.04,
+    "overlap_tolerance": 0.025,
+    "max_grid_cells": 120000,
+    "tie_break": "lexicographic_xyz",
+    "neighbor_order": [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]
+  },
+  "fuel": {
+    "unit": "tonne",
+    "g0": 9.80665,
+    "isp_sample_seconds": 4200.0
+  },
+  "network_visuals": {
+    "link_width": 0.075,
+    "port_marker_radius": 0.055,
+    "power_color": "palette:ship.network.power",
+    "fuel_color": "palette:ship.network.fuel",
+    "blocked_color": "palette:ship.network.blocked",
+    "port_colors": {
+      "structural": "palette:ship.port.structural",
+      "power_out": "palette:ship.port.power_out",
+      "power_in": "palette:ship.port.power_in",
+      "fuel_out": "palette:ship.port.fuel_out",
+      "fuel_in": "palette:ship.port.fuel_in",
+      "weapon_mount": "palette:ship.port.weapon_mount",
+      "sensor_mount": "palette:ship.port.sensor_mount"
+    }
+  },
+  "node_definition": {
+    "dimensions": { "width": 0.3, "height": 0.3, "depth": 0.3 },
+    "ports": [
+      { "id": "structural_pos_x", "type": "structural", "position": [0.15, 0.0, 0.0], "normal": [1.0, 0.0, 0.0] },
+      { "id": "structural_neg_x", "type": "structural", "position": [-0.15, 0.0, 0.0], "normal": [-1.0, 0.0, 0.0] },
+      { "id": "structural_pos_y", "type": "structural", "position": [0.0, 0.15, 0.0], "normal": [0.0, 1.0, 0.0] },
+      { "id": "structural_neg_y", "type": "structural", "position": [0.0, -0.15, 0.0], "normal": [0.0, -1.0, 0.0] },
+      { "id": "structural_pos_z", "type": "structural", "position": [0.0, 0.0, 0.15], "normal": [0.0, 0.0, 1.0] },
+      { "id": "structural_neg_z", "type": "structural", "position": [0.0, 0.0, -0.15], "normal": [0.0, 0.0, -1.0] },
+      { "id": "weapon_mount_pos_x", "type": "weapon_mount", "position": [0.15, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 1.0 },
+      { "id": "weapon_mount_neg_x", "type": "weapon_mount", "position": [-0.15, 0.0, 0.0], "normal": [-1.0, 0.0, 0.0], "capacity": 1.0 },
+      { "id": "weapon_mount_pos_y", "type": "weapon_mount", "position": [0.0, 0.15, 0.0], "normal": [0.0, 1.0, 0.0], "capacity": 1.0 },
+      { "id": "weapon_mount_neg_y", "type": "weapon_mount", "position": [0.0, -0.15, 0.0], "normal": [0.0, -1.0, 0.0], "capacity": 1.0 },
+      { "id": "weapon_mount_pos_z", "type": "weapon_mount", "position": [0.0, 0.0, 0.15], "normal": [0.0, 0.0, 1.0], "capacity": 1.0 },
+      { "id": "weapon_mount_neg_z", "type": "weapon_mount", "position": [0.0, 0.0, -0.15], "normal": [0.0, 0.0, -1.0], "capacity": 1.0 },
+      { "id": "sensor_mount_pos_x", "type": "sensor_mount", "position": [0.15, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 1.0 },
+      { "id": "sensor_mount_neg_x", "type": "sensor_mount", "position": [-0.15, 0.0, 0.0], "normal": [-1.0, 0.0, 0.0], "capacity": 1.0 },
+      { "id": "sensor_mount_pos_y", "type": "sensor_mount", "position": [0.0, 0.15, 0.0], "normal": [0.0, 1.0, 0.0], "capacity": 1.0 },
+      { "id": "sensor_mount_neg_y", "type": "sensor_mount", "position": [0.0, -0.15, 0.0], "normal": [0.0, -1.0, 0.0], "capacity": 1.0 },
+      { "id": "sensor_mount_pos_z", "type": "sensor_mount", "position": [0.0, 0.0, 0.15], "normal": [0.0, 0.0, 1.0], "capacity": 1.0 },
+      { "id": "sensor_mount_neg_z", "type": "sensor_mount", "position": [0.0, 0.0, -0.15], "normal": [0.0, 0.0, -1.0], "capacity": 1.0 }
+    ]
+  },
   "hull_budgets": {
     "kestrel_corvette": {
       "legacy_slots": 8,
@@ -32,6 +116,14 @@
   "girder_types": {
     "keel_beam": {
       "label": "Keel Beam",
+      "dimensions": { "width": 0.6, "height": 0.6, "depth": 2.0 },
+      "ports": [
+        { "id": "a", "type": "structural", "position": [0.0, 0.0, -1.0], "normal": [0.0, 0.0, -1.0] },
+        { "id": "b", "type": "structural", "position": [0.0, 0.0, 1.0], "normal": [0.0, 0.0, 1.0] },
+        { "id": "surface_top", "type": "structural", "position": [0.0, 0.3, 0.0], "normal": [0.0, 1.0, 0.0], "capacity": 1.0 },
+        { "id": "surface_bottom", "type": "structural", "position": [0.0, -0.3, 0.0], "normal": [0.0, -1.0, 0.0], "capacity": 1.0 }
+      ],
+      "conduit_capable": true,
       "mass_per_length": 4.0,
       "strength_rating": 200000.0,
       "section_area": 0.12,
@@ -43,6 +135,14 @@
     },
     "i_beam": {
       "label": "I-Beam",
+      "dimensions": { "width": 0.4, "height": 0.4, "depth": 2.0 },
+      "ports": [
+        { "id": "a", "type": "structural", "position": [0.0, 0.0, -1.0], "normal": [0.0, 0.0, -1.0] },
+        { "id": "b", "type": "structural", "position": [0.0, 0.0, 1.0], "normal": [0.0, 0.0, 1.0] },
+        { "id": "surface_top", "type": "structural", "position": [0.0, 0.2, 0.0], "normal": [0.0, 1.0, 0.0], "capacity": 1.0 },
+        { "id": "surface_bottom", "type": "structural", "position": [0.0, -0.2, 0.0], "normal": [0.0, -1.0, 0.0], "capacity": 1.0 }
+      ],
+      "conduit_capable": true,
       "mass_per_length": 2.2,
       "strength_rating": 180000.0,
       "section_area": 0.08,
@@ -54,6 +154,14 @@
     },
     "truss_strut": {
       "label": "Truss Strut",
+      "dimensions": { "width": 0.3, "height": 0.3, "depth": 2.0 },
+      "ports": [
+        { "id": "a", "type": "structural", "position": [0.0, 0.0, -1.0], "normal": [0.0, 0.0, -1.0] },
+        { "id": "b", "type": "structural", "position": [0.0, 0.0, 1.0], "normal": [0.0, 0.0, 1.0] },
+        { "id": "surface_top", "type": "structural", "position": [0.0, 0.15, 0.0], "normal": [0.0, 1.0, 0.0], "capacity": 1.0 },
+        { "id": "surface_bottom", "type": "structural", "position": [0.0, -0.15, 0.0], "normal": [0.0, -1.0, 0.0], "capacity": 1.0 }
+      ],
+      "conduit_capable": true,
       "mass_per_length": 1.2,
       "strength_rating": 140000.0,
       "section_area": 0.04,
@@ -65,6 +173,14 @@
     },
     "cross_brace": {
       "label": "Cross Brace",
+      "dimensions": { "width": 0.2, "height": 0.2, "depth": 2.0 },
+      "ports": [
+        { "id": "a", "type": "structural", "position": [0.0, 0.0, -1.0], "normal": [0.0, 0.0, -1.0] },
+        { "id": "b", "type": "structural", "position": [0.0, 0.0, 1.0], "normal": [0.0, 0.0, 1.0] },
+        { "id": "surface_top", "type": "structural", "position": [0.0, 0.12, 0.0], "normal": [0.0, 1.0, 0.0], "capacity": 1.0 },
+        { "id": "surface_bottom", "type": "structural", "position": [0.0, -0.12, 0.0], "normal": [0.0, -1.0, 0.0], "capacity": 1.0 }
+      ],
+      "conduit_capable": true,
       "mass_per_length": 0.9,
       "strength_rating": 120000.0,
       "section_area": 0.025,
@@ -78,6 +194,11 @@
   "materials": {
     "steel": {
       "label": "Steel",
+      "dimensions": { "width": 1.0, "height": 0.10, "depth": 1.0 },
+      "ports": [
+        { "id": "structural_outer", "type": "structural", "position": [0.0, 0.05, 0.0], "normal": [0.0, 1.0, 0.0], "capacity": 1.0 }
+      ],
+      "conduit_capable": true,
       "mass_multiplier": 1.0,
       "strength_multiplier": 1.0,
       "stiffness_multiplier": 1.0,
@@ -92,6 +213,11 @@
     },
     "aluminum": {
       "label": "Aluminum",
+      "dimensions": { "width": 1.0, "height": 0.08, "depth": 1.0 },
+      "ports": [
+        { "id": "structural_outer", "type": "structural", "position": [0.0, 0.04, 0.0], "normal": [0.0, 1.0, 0.0], "capacity": 1.0 }
+      ],
+      "conduit_capable": true,
       "mass_multiplier": 0.65,
       "strength_multiplier": 0.6,
       "stiffness_multiplier": 0.333333,
@@ -106,6 +232,11 @@
     },
     "titanium": {
       "label": "Titanium",
+      "dimensions": { "width": 1.0, "height": 0.10, "depth": 1.0 },
+      "ports": [
+        { "id": "structural_outer", "type": "structural", "position": [0.0, 0.05, 0.0], "normal": [0.0, 1.0, 0.0], "capacity": 1.0 }
+      ],
+      "conduit_capable": true,
       "mass_multiplier": 0.72,
       "strength_multiplier": 1.15,
       "stiffness_multiplier": 0.68,
@@ -120,6 +251,11 @@
     },
     "composite": {
       "label": "Composite",
+      "dimensions": { "width": 1.0, "height": 0.14, "depth": 1.0 },
+      "ports": [
+        { "id": "structural_outer", "type": "structural", "position": [0.0, 0.07, 0.0], "normal": [0.0, 1.0, 0.0], "capacity": 1.0 }
+      ],
+      "conduit_capable": true,
       "mass_multiplier": 0.48,
       "strength_multiplier": 1.35,
       "stiffness_multiplier": 0.82,
@@ -174,7 +310,12 @@
       "shield": { "shape": "dome", "size": [0.32, 0.22, 0.32], "color": "palette:ship.module.shield", "emission": 0.9, "transparent": true },
       "weapon": { "shape": "turret", "size": [0.26, 0.17, 0.44], "color": "palette:ship.module.weapon", "emission": 0.7, "damage_scale": { "base": 0.72, "per_damage": 0.0052, "min": 0.72, "max": 1.55 } },
       "armor": { "shape": "slab", "size": [0.40, 0.11, 0.40], "color": "palette:ship.module.armor", "emission": 0.0 },
-      "utility": { "shape": "mast", "size": [0.12, 0.36, 0.12], "color": "palette:ship.module.utility", "emission": 0.45 }
+      "utility": { "shape": "mast", "size": [0.12, 0.36, 0.12], "color": "palette:ship.module.utility", "emission": 0.45 },
+      "fuel_tank": { "shape": "tank", "color": "palette:ship.module.fuel", "emission": 0.18 },
+      "crew": { "shape": "box", "color": "palette:ship.module.crew", "emission": 0.08 },
+      "bridge": { "shape": "box", "color": "palette:ship.module.bridge", "emission": 0.16 },
+      "hardpoint": { "shape": "box", "color": "palette:ship.module.hardpoint", "emission": 0.05 },
+      "conduit": { "shape": "box", "color": "palette:ship.module.conduit", "emission": 0.32 }
     },
     "team": {
       "tint_strength": 0.40,
@@ -248,6 +389,14 @@
     "max_edge_length": 18.0
   },
   "mount_normal_options": ["+x", "-x", "+y", "-y", "+z", "-z"],
+  "layout_solver": {
+    "module_priority": [
+      "engine", "reactor", "weapon", "shield", "utility", "hardpoint",
+      "sensor", "crew", "bridge", "conduit", "armor", "fuel_tank"
+    ],
+    "allow_face_fallback": true,
+    "fallback_to_all_nodes": true
+  },
   "default_module_normals": {
     "reactor": "+y",
     "engine": "+x",

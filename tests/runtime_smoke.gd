@@ -36,7 +36,7 @@ func _run() -> void:
 	await get_tree().process_frame
 	_check(main._current_screen != null and main._current_screen.has_method("_on_battle_pressed"), "Main opens the shipyard.")
 	_check(Catalog.hull_order.size() == 3, "Catalog autoload loaded three hulls.")
-	_check(Catalog.components.size() == 20, "Catalog autoload loaded twenty modules.")
+	_check(Catalog.components.size() == 31, "Catalog autoload loaded thirty-one modules.")
 	var shipyard = main._current_screen
 	_check(shipyard._design != null, "Shipyard selects a starting design.")
 	shipyard._select_hull("bastion_frigate")
@@ -162,10 +162,10 @@ func _run() -> void:
 
 	var reactor_a: Dictionary = editor.mount_module(core_id, "fusion_core", "+y")
 	editor.mount_module(core_id, "fusion_core", "+y")
-	var engine_a: Dictionary = editor.mount_module(n4_id, "plasma_drive", "+x")
-	var engine_b: Dictionary = editor.mount_module(n4_id, "plasma_drive", "+x")
-	editor.mount_module(core_id, "deflector_mk1", "+y")
-	editor.mount_module(n1_id, "pulse_laser", "+x")
+	var engine_a: Dictionary = editor.mount_module(n2_id, "plasma_drive", "+x")
+	var engine_b: Dictionary = editor.mount_module(n4_id, "plasma_drive", "+y")
+	editor.mount_module(core_id, "deflector_mk1", "-y")
+	editor.mount_module(n3_id, "pulse_laser", "+x")
 	editor.mount_module(n3_id, "pulse_laser", "+x")
 	var engine_a_id := str(engine_a.get("id", ""))
 	var engine_b_id := str(engine_b.get("id", ""))
@@ -176,7 +176,7 @@ func _run() -> void:
 		"Mounting reactor, engine, shield, and weapon modules updates the graph module count."
 	)
 	_check(
-		stored_engine_a.get("normal", []) == [1.0, 0.0, 0.0] and stored_engine_b.get("normal", []) == [1.0, 0.0, 0.0]
+		stored_engine_a.get("normal", []) == [1.0, 0.0, 0.0] and stored_engine_b.get("normal", []) == [0.0, 1.0, 0.0]
 		and reactor_a.get("normal", []) == [0.0, 1.0, 0.0],
 		"Module mounts store their hardpoint orientation normal."
 	)
@@ -307,11 +307,11 @@ func _run() -> void:
 	)
 	var expected_blueprint: Dictionary = BlueprintSerializer.to_dict(shipyard._design, Catalog.shipbuilding)
 	var expected_json: String = BlueprintSerializer.stringify(shipyard._design, false, Catalog.shipbuilding)
-	var required_keys := ["version", "hull_class", "grid_unit", "nodes", "edges", "panels", "modules", "fatigue"]
-	var schema_ok := int(expected_blueprint.get("version", 0)) == 3 and expected_blueprint.size() == required_keys.size()
+	var required_keys := ["version", "hull_class", "grid_unit", "nodes", "edges", "panels", "modules", "links", "fatigue"]
+	var schema_ok := int(expected_blueprint.get("version", 0)) == BlueprintSerializer.CURRENT_VERSION and expected_blueprint.size() == required_keys.size()
 	for key in required_keys:
 		schema_ok = schema_ok and expected_blueprint.has(key)
-	_check(schema_ok, "Blueprint v3 exposes the required top-level schema fields.")
+	_check(schema_ok, "Blueprint v4 exposes the required top-level schema fields.")
 	var saved_payload = JSON.parse_string(FileAccess.get_file_as_string(test_save_path))
 	var storage_wrapper_ok := false
 	if saved_payload is Dictionary:
@@ -335,8 +335,8 @@ func _run() -> void:
 		Catalog.shipbuilding
 	)
 	_check(
-		loaded_design.name == "Smoke Graph Bastion" and loaded_json == expected_json and int(loaded_design.version) == 3,
-		"Blueprint v3 survives a save/load round trip deterministically."
+		loaded_design.name == "Smoke Graph Bastion" and loaded_json == expected_json and int(loaded_design.version) == BlueprintSerializer.CURRENT_VERSION,
+		"Blueprint v4 survives a save/load round trip deterministically."
 	)
 	_check(
 		absf(float(loaded_stats.get("mass", 0.0)) - float(expected_stats.get("mass", 0.0))) < 0.001
@@ -354,7 +354,7 @@ func _run() -> void:
 	for module in migrated_design.modules:
 		migrated_types[str(module.get("type", ""))] = true
 	_check(
-		int(migrated_design.version) == 3 and migrated_design.name == "Legacy Bastion"
+		int(migrated_design.version) == BlueprintSerializer.CURRENT_VERSION and migrated_design.name == "Legacy Bastion"
 		and migrated_design.nodes.size() > 1 and migrated_design.edges.size() > 0,
 		"Legacy v1 blueprint loads by migrating onto a default graph skeleton."
 	)
@@ -516,8 +516,253 @@ func _run() -> void:
 	await _run_tactical_scenarios(main, trial_design)
 
 	await _run_roster_runtime_checks(main)
+	await _run_resource_network_runtime_checks(main)
 
 	_finish()
+
+func _runtime_network_source(nodes: Array, edges: Array, modules: Array, links: Array = []) -> Dictionary:
+	return {
+		"version": BlueprintSerializer.CURRENT_VERSION,
+		"hull_class": "bastion_frigate",
+		"grid_unit": float(Catalog.shipbuilding.get("grid_unit", 0.5)),
+		"nodes": nodes,
+		"edges": edges,
+		"panels": [],
+		"modules": modules,
+		"links": links,
+		"fatigue": {}
+	}
+
+func _runtime_network_node(node_id: String, x: float, y: float, z: float = 0.0) -> Dictionary:
+	return {"id": node_id, "pos": [x, y, z]}
+
+func _runtime_network_edge(edge_id: String, node_a: String, node_b: String) -> Dictionary:
+	return {
+		"id": edge_id,
+		"a": node_a,
+		"b": node_b,
+		"material": "steel",
+		"girder_type": "keel_beam",
+		"section_rating": 0.0
+	}
+
+func _runtime_network_module(module_id: String, node_id: String, component_id: String, normal: Array) -> Dictionary:
+	return {"id": module_id, "node": node_id, "type": component_id, "normal": normal}
+
+func _runtime_find_warning(warnings: Array, needle: String) -> String:
+	for raw_warning in warnings:
+		var warning := str(raw_warning)
+		if warning.contains(needle):
+			return warning
+	return ""
+
+func _runtime_link_touching(links: Array, resource_type: String, part_id: String) -> Dictionary:
+	for raw_link in links:
+		var link: Dictionary = raw_link
+		if str(link.get("resource_type", "")) != resource_type:
+			continue
+		if str(link.get("from_part", "")) == part_id or str(link.get("to_part", "")) == part_id:
+			return link
+	return {}
+
+func _run_resource_network_runtime_checks(main) -> void:
+	get_tree().paused = false
+	main._show_shipyard()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var shipyard = main._current_screen
+	var editor: ShipyardEditor = shipyard._editor
+
+	var skeleton_model := ShipDesign.from_dict(
+		_runtime_network_source(
+			[
+				_runtime_network_node("core", 0.0, 0.0, 0.0),
+				_runtime_network_node("n1", 4.0, 0.0, 0.0),
+				_runtime_network_node("n2", 4.0, 2.0, 0.0)
+			],
+			[
+				_runtime_network_edge("e0", "core", "n1"),
+				_runtime_network_edge("e1", "n1", "n2")
+			],
+			[]
+		),
+		Catalog.shipbuilding
+	)
+	var created: Dictionary = RosterStore.create_design_from_model(skeleton_model, "Runtime Network Fixture")
+	var design_id := str(created.get("id", ""))
+	shipyard.open_design(design_id)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(
+		not design_id.is_empty() and editor != null
+		and editor._graph.nodes.size() == 3 and editor._graph.edges.size() == 2
+		and editor._graph.modules.is_empty()
+		and not editor.read_only,
+		"Runtime network fixture opens an editable three-joint, two-girder skeleton without modules."
+	)
+
+	var reactor: Dictionary = editor.mount_module("core", "fusion_core", "+x")
+	await get_tree().process_frame
+	var reactor_id := str(reactor.get("id", ""))
+	_check(
+		not reactor.is_empty() and editor._graph.modules.size() == 1
+		and editor._graph.links.is_empty(),
+		"Placing a reactor on the core joint succeeds through the editor placement path with no links required yet."
+	)
+
+	var engine: Dictionary = editor.mount_module("core", "plasma_drive", "-x")
+	await get_tree().process_frame
+	var engine_id := str(engine.get("id", ""))
+	var engine_power_link := _runtime_link_touching(editor._graph.links, "power", engine_id)
+	_check(
+		not engine.is_empty() and not engine_power_link.is_empty()
+		and (engine_power_link.get("path", []) as Array).size() >= 2
+		and not _runtime_find_warning(shipyard._stats.get("resource_warnings", []), "no fuel connection").is_empty(),
+		"Placing a non-adjacent engine auto-routes a power link through the structure while fuel remains to be supplied."
+	)
+
+	var tank: Dictionary = editor.mount_module("n1", "fuel_tank_medium", "-x")
+	await get_tree().process_frame
+	var tank_id := str(tank.get("id", ""))
+	var engine_fuel_link := _runtime_link_touching(editor._graph.links, "fuel", engine_id)
+	_check(
+		not tank.is_empty() and not engine_fuel_link.is_empty()
+		and (engine_fuel_link.get("path", []) as Array).size() >= 2
+		and _runtime_link_touching(editor._graph.links, "fuel", tank_id).get("id", "") == engine_fuel_link.get("id", ""),
+		"Placing a fuel tank auto-routes a fuel link along the girder structure to the engine."
+	)
+
+	var weapon: Dictionary = editor.mount_module("n2", "pulse_laser", "+x")
+	await get_tree().process_frame
+	var weapon_id := str(weapon.get("id", ""))
+	var weapon_power_link := _runtime_link_touching(editor._graph.links, "power", weapon_id)
+	var connected_stats: Dictionary = shipyard._stats
+	var connected_summary: Dictionary = connected_stats.get("connectivity", {})
+	_check(
+		not weapon.is_empty() and not weapon_power_link.is_empty()
+		and editor._graph.links.size() == 3
+		and int(connected_summary.get("power_consumer_count", 0)) == 2
+		and int(connected_summary.get("powered_consumer_count", 0)) == 2
+		and bool(connected_summary.get("fuel_connected", false))
+		and int(connected_summary.get("connected_engine_count", 0)) == 1
+		and int(connected_summary.get("blocked_link_count", 0)) == 0
+		and (connected_stats.get("resource_warnings", []) as Array).is_empty()
+		and bool(shipyard._validation.get("valid", false)),
+		"Placing a non-adjacent weapon auto-routes power, and validation passes with reactor and tank connectivity intact."
+	)
+	_check(
+		float(connected_stats.get("usable_fuel", 0.0)) > 0.0
+		and float(connected_stats.get("delta_v", 0.0)) > 0.0
+		and connected_stats.get("delta_v") != null,
+		"Connected fuel tank and engine feed usable fuel into live shipyard delta-v stats."
+	)
+
+	var rejected := editor.commit_placement_context(
+		PartCatalog.get_part("module:pulse_laser", Catalog.shipbuilding, Catalog.components),
+		{
+			"action": "add_module",
+			"component_id": "pulse_laser",
+			"host_type": "edge",
+			"host_id": "e1",
+			"normal": "+x"
+		}
+	)
+	var rejection_message := str(rejected.message if rejected != null else "")
+	_check(
+		rejected != null and not rejected.ok
+		and rejected.error_codes().has("PORT_TYPE_MISMATCH")
+		and rejection_message.contains("weapon_mount")
+		and rejection_message.contains("girder e1")
+		and rejection_message.contains("weapon hardpoint")
+		and shipyard._placement_feedback_label.text.contains("weapon_mount")
+		and editor._graph.modules.size() == 4,
+		"Mounting a weapon on a bare girder is rejected with a structured missing-port reason surfaced in the shipyard UI."
+	)
+
+	shipyard._on_save_pressed()
+	var links_saved: Array = BlueprintSerializer.to_dict(editor.design, Catalog.shipbuilding).get("links", [])
+	var json_saved := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding)
+	var stored_record: Dictionary = RosterStore.get_design_record(design_id)
+	var stored_links: Array = (stored_record.get("blueprint", {}) as Dictionary).get("links", [])
+	_check(
+		links_saved.size() == 3 and stored_links.size() == 3
+		and JSON.stringify(stored_links) == JSON.stringify(links_saved) and not bool(shipyard._dirty),
+		"Saving a wired design persists its three link records through RosterStore."
+	)
+
+	RosterStore.reload_all()
+	shipyard.open_design(design_id)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var links_reloaded: Array = BlueprintSerializer.to_dict(editor.design, Catalog.shipbuilding).get("links", [])
+	var json_reloaded := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding)
+	var round_trip_paths_ok := links_reloaded.size() == 3
+	for raw_link in links_reloaded:
+		var link: Dictionary = raw_link
+		round_trip_paths_ok = round_trip_paths_ok and (link.get("path", []) as Array).size() >= 2
+	_check(
+		round_trip_paths_ok and json_reloaded == json_saved
+		and not _runtime_link_touching(editor._graph.links, "power", weapon_id).is_empty()
+		and not _runtime_link_touching(editor._graph.links, "fuel", engine_id).is_empty(),
+		"Saving, reloading storage, and reopening the design round-trips all link records and routed paths."
+	)
+
+	editor.select_object("edge", "e1")
+	var edge_deleted: bool = editor.delete_selection()
+	await get_tree().process_frame
+	var blocked_summary: Dictionary = shipyard._stats.get("connectivity", {})
+	var blocked_warning := _runtime_find_warning(shipyard._validation.get("warnings", []), "is blocked")
+	_check(
+		edge_deleted and int(blocked_summary.get("blocked_link_count", 0)) >= 1
+		and blocked_warning.contains("route structure removed")
+		and editor._graph.links.size() == 3,
+		"Deleting an intermediate girder leaves link records intact and flags their paths as blocked in validation."
+	)
+
+	var fuel_model := ShipDesign.from_dict(
+		_runtime_network_source(
+			[
+				_runtime_network_node("core", 0.0, 0.0, 0.0),
+				_runtime_network_node("n1", 4.0, 0.0, 0.0)
+			],
+			[_runtime_network_edge("e0", "core", "n1")],
+			[_runtime_network_module("m000", "core", "fusion_core", [1.0, 0.0, 0.0])]
+		),
+		Catalog.shipbuilding
+	)
+	var fuel_created: Dictionary = RosterStore.create_design_from_model(fuel_model, "Runtime Fuel Fixture")
+	var fuel_design_id := str(fuel_created.get("id", ""))
+	shipyard.open_design(fuel_design_id)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var mounted_engine: Dictionary = editor.mount_module("core", "plasma_drive", "-x")
+	await get_tree().process_frame
+	var fuel_missing_warning := _runtime_find_warning(shipyard._stats.get("resource_warnings", []), "no fuel connection")
+	var fuel_missing_summary: Dictionary = shipyard._stats.get("connectivity", {})
+	_check(
+		not fuel_design_id.is_empty() and not mounted_engine.is_empty()
+		and not bool(fuel_missing_summary.get("fuel_connected", true))
+		and float(shipyard._stats.get("delta_v", -1.0)) == 0.0
+		and not fuel_missing_warning.is_empty()
+		and fuel_missing_warning.contains("no route to a fuel tank"),
+		"An engine on a reactor-powered design with no fuel tank is flagged and yields zero delta-v."
+	)
+
+	var mounted_tank: Dictionary = editor.mount_module("n1", "fuel_tank_medium", "-x")
+	await get_tree().process_frame
+	var fuel_connected_warning := _runtime_find_warning(shipyard._stats.get("resource_warnings", []), "no fuel connection")
+	var fuel_connected_summary: Dictionary = shipyard._stats.get("connectivity", {})
+	var fuel_link_after_tank := _runtime_link_touching(editor._graph.links, "fuel", str(mounted_engine.get("id", "")))
+	_check(
+		not mounted_tank.is_empty() and fuel_connected_warning.is_empty()
+		and not fuel_link_after_tank.is_empty()
+		and bool(fuel_connected_summary.get("fuel_connected", false))
+		and int(fuel_connected_summary.get("connected_engine_count", 0)) == 1
+		and float(shipyard._stats.get("usable_fuel", 0.0)) > 0.0
+		and float(shipyard._stats.get("delta_v", 0.0)) > 0.0
+		and bool(shipyard._validation.get("valid", false)),
+		"Adding a fuel tank auto-routes a fuel link, clears the engine warning, and produces positive delta-v."
+	)
 
 func _run_theme_token_checks() -> void:
 	var theme: Theme = UiKit.make_theme()
@@ -910,7 +1155,7 @@ func _run_shipyard_foundation_runtime_checks(shipyard, editor: ShipyardEditor) -
 	var undo_before := editor._command_stack.undo_depth()
 
 	var catalog_entries: Array[PartDefinition] = Catalog.get_part_definitions(false)
-	var tray_keys_ok: bool = shipyard._parts_tray_buttons.size() == catalog_entries.size() and catalog_entries.size() == 26
+	var tray_keys_ok: bool = shipyard._parts_tray_buttons.size() == catalog_entries.size() and catalog_entries.size() == 37
 	var catalog_selection_ok := true
 	var selection_cancel_ok := true
 	var catalog_errors: Array[String] = []
@@ -1056,7 +1301,7 @@ func _run_shipyard_foundation_runtime_checks(shipyard, editor: ShipyardEditor) -
 		"action": "add_module",
 		"node_id": core_id,
 		"component_id": "targeting_uplink",
-		"normal": "+z"
+		"normal": "-y"
 	})
 	var visual_after_commit: Dictionary = editor.get_visual_result()
 	var visual_counts_after: Dictionary = visual_after_commit.get("counts", {})
@@ -1163,7 +1408,7 @@ func _run_shipyard_foundation_runtime_checks(shipyard, editor: ShipyardEditor) -
 	# Incremental refresh: selection changes rebuild only affected holders; silhouette toggles in place.
 	var base_visual: Dictionary = editor.get_visual_result()
 	var total_holders := 0
-	for count_key in ["girders", "panels", "modules", "joints"]:
+	for count_key in ["girders", "panels", "modules", "links", "joints"]:
 		total_holders += int(base_visual.get("counts", {}).get(count_key, 0))
 	editor.select_object("node", core_id)
 	var selected_visual: Dictionary = editor.get_visual_result()

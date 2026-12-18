@@ -216,7 +216,10 @@ func _build_right_panel(body: HBoxContainer) -> void:
 	vbox.add_theme_constant_override("separation", 6)
 	panel.add_child(vbox)
 	vbox.add_child(_label("FLEET SUMMARY", 12, UiKit.COL_ACCENT))
-	for definition in [["mass", "Total Mass"], ["cost", "Total Cost"], ["dps", "Total DPS"], ["crew", "Total Crew"]]:
+	for definition in [
+		["mass", "Total Mass"], ["cost", "Total Cost"], ["dps", "Total DPS"], ["crew", "Total Crew"],
+		["delta_v", "Avg / Min Delta-v"], ["fuel", "Fuel / Capacity"], ["connectivity", "Connected Ships"]
+	]:
 		var row := HBoxContainer.new()
 		vbox.add_child(row)
 		var name_label := _label(str(definition[1]), 12, UiKit.COL_MUTED)
@@ -410,6 +413,14 @@ func _build_slot_card(index: int, design_id: String, state: Dictionary, is_stock
 	if stats.is_empty():
 		stats = RosterStore.get_design_evaluation(design_id).get("stats", {})
 	info.add_child(_label("Mass %.1f t  |  Cost %d cr  |  TWR %.2f  |  DPS %.1f" % [float(stats.get("mass", 0.0)), int(stats.get("cost", 0)), float(stats.get("twr", 0.0)), float(stats.get("weapon_dps", 0.0))], 11, UiKit.COL_TEXT))
+	var connectivity: Dictionary = stats.get("connectivity", {})
+	var warning_count := int(connectivity.get("warning_count", 0))
+	info.add_child(_label("Delta-v %.0f m/s  |  Fuel %.1f / %.1f t  |  %s" % [
+		float(stats.get("delta_v", 0.0)),
+		float(stats.get("usable_fuel", 0.0)),
+		float(stats.get("fuel_capacity", 0.0)),
+		"Links OK" if warning_count == 0 else "%d link warning(s)" % warning_count
+	], 10, UiKit.COL_GOOD if warning_count == 0 else UiKit.COL_WARN))
 	var issue_parts := PackedStringArray()
 	for raw_error in state.get("blocking_errors", []):
 		issue_parts.append("ERROR: %s" % str(raw_error))
@@ -761,6 +772,13 @@ func _refresh_summary_and_validation() -> void:
 	_set_summary("cost", "%d cr" % int(summary.get("total_cost", 0)))
 	_set_summary("dps", "%.1f" % float(summary.get("total_dps", 0.0)))
 	_set_summary("crew", "%d" % int(summary.get("total_crew", 0)))
+	_set_summary("delta_v", "%.0f / %.0f m/s" % [float(summary.get("average_delta_v", 0.0)), float(summary.get("min_delta_v", 0.0))])
+	_set_summary("fuel", "%.1f / %.1f t" % [float(summary.get("total_usable_fuel", 0.0)), float(summary.get("total_fuel_capacity", 0.0))])
+	var blocked_links := int(summary.get("total_blocked_links", 0))
+	_set_summary("connectivity", "%d / %d%s" % [
+		int(summary.get("connected_ships", 0)), int(summary.get("ship_count", 0)),
+		" | %d blocked" % blocked_links if blocked_links > 0 else ""
+	])
 	for child in _validation_box.get_children():
 		_validation_box.remove_child(child)
 		child.queue_free()

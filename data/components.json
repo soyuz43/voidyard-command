@@ -5,6 +5,13 @@
       "name": "Fission Core",
       "category": "reactor",
       "description": "Reliable baseline reactor for light hulls.",
+      "dimensions": { "width": 1.0, "height": 1.2, "depth": 1.0 },
+      "mount_type": "structural",
+      "stackable": true,
+      "ports": [
+        { "id": "power_out_port", "type": "power_out", "position": [-0.5, 0.0, 0.0], "normal": [-1.0, 0.0, 0.0], "capacity": 40.0 },
+        { "id": "power_out_starboard", "type": "power_out", "position": [0.5, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 40.0 }
+      ],
       "power_generated": 40,
       "mass": 18,
       "crew": 4,
@@ -16,6 +23,13 @@
       "name": "Fusion Core",
       "category": "reactor",
       "description": "Efficient mid-tier power plant.",
+      "dimensions": { "width": 1.4, "height": 1.8, "depth": 1.4 },
+      "mount_type": "structural",
+      "stackable": true,
+      "ports": [
+        { "id": "power_out_port", "type": "power_out", "position": [-0.7, 0.0, 0.0], "normal": [-1.0, 0.0, 0.0], "capacity": 82.0 },
+        { "id": "power_out_starboard", "type": "power_out", "position": [0.7, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 82.0 }
+      ],
       "power_generated": 82,
       "mass": 32,
       "crew": 6,
@@ -27,6 +41,13 @@
       "name": "Antimatter Core",
       "category": "reactor",
       "description": "Massive output with a matching mass and crew cost.",
+      "dimensions": { "width": 2.0, "height": 2.4, "depth": 2.0 },
+      "mount_type": "structural",
+      "stackable": true,
+      "ports": [
+        { "id": "power_out_port", "type": "power_out", "position": [-1.0, 0.0, 0.0], "normal": [-1.0, 0.0, 0.0], "capacity": 140.0 },
+        { "id": "power_out_starboard", "type": "power_out", "position": [1.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 140.0 }
+      ],
       "power_generated": 140,
       "mass": 50,
       "crew": 10,
@@ -38,7 +59,16 @@
       "name": "Ion Drive",
       "category": "engine",
       "description": "Light and efficient propulsion.",
+      "dimensions": { "width": 1.0, "height": 1.2, "depth": 1.4 },
+      "mount_type": "structural",
+      "stackable": true,
+      "ports": [
+        { "id": "power_in", "type": "power_in", "position": [0.5, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 18.0 },
+        { "id": "fuel_in", "type": "fuel_in", "position": [-0.5, 0.0, 0.0], "normal": [-1.0, 0.0, 0.0], "capacity": 0.004 }
+      ],
       "thrust": 220,
+      "isp": 4200,
+      "fuel_burn_rate": 0.004,
       "power_draw": 18,
       "mass": 22,
       "crew": 3,
@@ -50,7 +80,16 @@
       "name": "Plasma Drive",
       "category": "engine",
       "description": "Strong all-round thruster for line warships.",
+      "dimensions": { "width": 1.4, "height": 1.8, "depth": 2.0 },
+      "mount_type": "structural",
+      "stackable": true,
+      "ports": [
+        { "id": "power_in", "type": "power_in", "position": [0.7, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 34.0 },
+        { "id": "fuel_in", "type": "fuel_in", "position": [-0.7, 0.0, 0.0], "normal": [-1.0, 0.0, 0.0], "capacity": 0.008 }
+      ],
       "thrust": 460,
+      "isp": 5200,
+      "fuel_burn_rate": 0.008,
       "power_draw": 34,
       "mass": 34,
       "crew": 5,
@@ -62,7 +101,16 @@
       "name": "Warp Drive",
       "category": "engine",
       "description": "High thrust and high power draw in a heavy package.",
+      "dimensions": { "width": 2.0, "height": 2.4, "depth": 2.8 },
+      "mount_type": "structural",
+      "stackable": true,
+      "ports": [
+        { "id": "power_in", "type": "power_in", "position": [1.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 56.0 },
+        { "id": "fuel_in", "type": "fuel_in", "position": [-1.0, 0.0, 0.0], "normal": [-1.0, 0.0, 0.0], "capacity": 0.016 }
+      ],
       "thrust": 760,
+      "isp": 6800,
+      "fuel_burn_rate": 0.016,
       "power_draw": 56,
       "mass": 50,
       "crew": 8,
@@ -70,10 +118,70 @@
       "build_time": 11
     },
     {
+      "id": "fuel_tank_small",
+      "name": "Small Fuel Tank",
+      "category": "fuel_tank",
+      "description": "Compact deuterium tank for short-range craft.",
+      "dimensions": { "width": 1.2, "height": 1.0, "depth": 1.6 },
+      "mount_type": "structural",
+      "stackable": false,
+      "ports": [
+        { "id": "fuel_out_port", "type": "fuel_out", "position": [-0.6, 0.0, 0.0], "normal": [-1.0, 0.0, 0.0], "capacity": 24.0 },
+        { "id": "fuel_out_starboard", "type": "fuel_out", "position": [0.6, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 24.0 }
+      ],
+      "fuel_capacity": 24,
+      "mass": 6,
+      "crew": 0,
+      "cost": 180,
+      "build_time": 2
+    },
+    {
+      "id": "fuel_tank_medium",
+      "name": "Medium Fuel Tank",
+      "category": "fuel_tank",
+      "description": "Line-fleet fuel bunker with a balanced dry mass.",
+      "dimensions": { "width": 1.6, "height": 1.4, "depth": 2.2 },
+      "mount_type": "structural",
+      "stackable": false,
+      "ports": [
+        { "id": "fuel_out_port", "type": "fuel_out", "position": [-0.8, 0.0, 0.0], "normal": [-1.0, 0.0, 0.0], "capacity": 60.0 },
+        { "id": "fuel_out_starboard", "type": "fuel_out", "position": [0.8, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 60.0 }
+      ],
+      "fuel_capacity": 60,
+      "mass": 14,
+      "crew": 1,
+      "cost": 420,
+      "build_time": 4
+    },
+    {
+      "id": "fuel_tank_large",
+      "name": "Large Fuel Tank",
+      "category": "fuel_tank",
+      "description": "Capital-ship bunkerage for long delta-v burns.",
+      "dimensions": { "width": 2.2, "height": 2.0, "depth": 3.0 },
+      "mount_type": "structural",
+      "stackable": false,
+      "ports": [
+        { "id": "fuel_out_port", "type": "fuel_out", "position": [-1.1, 0.0, 0.0], "normal": [-1.0, 0.0, 0.0], "capacity": 140.0 },
+        { "id": "fuel_out_starboard", "type": "fuel_out", "position": [1.1, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 140.0 }
+      ],
+      "fuel_capacity": 140,
+      "mass": 28,
+      "crew": 2,
+      "cost": 850,
+      "build_time": 7
+    },
+    {
       "id": "deflector_mk1",
       "name": "Deflector Mk I",
       "category": "shield",
       "description": "Entry-level shield projector.",
+      "dimensions": { "width": 0.8, "height": 0.8, "depth": 0.8 },
+      "mount_type": "structural",
+      "stackable": false,
+      "ports": [
+        { "id": "power_in", "type": "power_in", "position": [0.4, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 14.0 }
+      ],
       "shield_capacity": 190,
       "shield_regen": 8,
       "power_draw": 14,
@@ -87,6 +195,12 @@
       "name": "Deflector Mk II",
       "category": "shield",
       "description": "Balanced shield with stronger regeneration.",
+      "dimensions": { "width": 1.2, "height": 1.2, "depth": 1.2 },
+      "mount_type": "structural",
+      "stackable": false,
+      "ports": [
+        { "id": "power_in", "type": "power_in", "position": [0.6, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 28.0 }
+      ],
       "shield_capacity": 380,
       "shield_regen": 15,
       "power_draw": 28,
@@ -100,6 +214,12 @@
       "name": "Aegis Array",
       "category": "shield",
       "description": "Capital-grade shield array with heavy power demand.",
+      "dimensions": { "width": 1.8, "height": 1.8, "depth": 1.8 },
+      "mount_type": "structural",
+      "stackable": false,
+      "ports": [
+        { "id": "power_in", "type": "power_in", "position": [0.9, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 46.0 }
+      ],
       "shield_capacity": 680,
       "shield_regen": 24,
       "power_draw": 46,
@@ -113,6 +233,12 @@
       "name": "Pulse Laser",
       "category": "weapon",
       "description": "Rapid-fire close-range laser battery.",
+      "dimensions": { "width": 0.8, "height": 0.8, "depth": 1.6 },
+      "mount_type": "weapon_mount",
+      "stackable": false,
+      "ports": [
+        { "id": "power_in", "type": "power_in", "position": [0.4, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 7.0 }
+      ],
       "mount_class": "turret",
       "traversal_deg_per_sec": 150.0,
       "tracking_tolerance_deg": 3.0,
@@ -136,6 +262,12 @@
       "name": "Plasma Battery",
       "category": "weapon",
       "description": "Mid-range weapon with solid burst damage.",
+      "dimensions": { "width": 1.2, "height": 1.2, "depth": 2.0 },
+      "mount_type": "weapon_mount",
+      "stackable": false,
+      "ports": [
+        { "id": "power_in", "type": "power_in", "position": [0.6, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 14.0 }
+      ],
       "mount_class": "turret",
       "traversal_deg_per_sec": 95.0,
       "tracking_tolerance_deg": 3.5,
@@ -159,6 +291,12 @@
       "name": "Rail Cannon",
       "category": "weapon",
       "description": "Long-range heavy slug thrower with a slow cycle.",
+      "dimensions": { "width": 1.6, "height": 1.6, "depth": 3.2 },
+      "mount_type": "weapon_mount",
+      "stackable": false,
+      "ports": [
+        { "id": "power_in", "type": "power_in", "position": [0.8, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 18.0 }
+      ],
       "mount_class": "fixed_forward",
       "traversal_deg_per_sec": 54.0,
       "tracking_tolerance_deg": 1.8,
@@ -182,6 +320,12 @@
       "name": "Missile Pod",
       "category": "weapon",
       "description": "Longest reach, but slow projectiles and poor accuracy.",
+      "dimensions": { "width": 1.2, "height": 1.4, "depth": 2.4 },
+      "mount_type": "weapon_mount",
+      "stackable": false,
+      "ports": [
+        { "id": "power_in", "type": "power_in", "position": [0.6, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 10.0 }
+      ],
       "mount_class": "turret",
       "traversal_deg_per_sec": 75.0,
       "tracking_tolerance_deg": 5.0,
@@ -201,10 +345,45 @@
       "color": "palette:fx.weapon.missile"
     },
     {
+      "id": "point_defense",
+      "name": "Point-Defense Battery",
+      "category": "weapon",
+      "description": "Small rapid-fire battery built to intercept close threats.",
+      "dimensions": { "width": 0.6, "height": 0.6, "depth": 0.8 },
+      "mount_type": "weapon_mount",
+      "stackable": false,
+      "ports": [
+        { "id": "power_in", "type": "power_in", "position": [0.3, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 4.0 }
+      ],
+      "mount_class": "turret",
+      "traversal_deg_per_sec": 210.0,
+      "tracking_tolerance_deg": 5.0,
+      "damage_type": "kinetic",
+      "shield_penetration_bonus": 0.0,
+      "armor_penetration_bonus": 0.0,
+      "damage": 8,
+      "fire_rate": 4.0,
+      "range": 42,
+      "accuracy": 0.86,
+      "projectile_speed": 220,
+      "power_draw": 4,
+      "mass": 4,
+      "crew": 1,
+      "cost": 120,
+      "build_time": 1,
+      "color": "palette:fx.weapon.laser"
+    },
+    {
       "id": "ceramic_plating",
       "name": "Ceramic Plating",
       "category": "armor",
       "description": "Light armor layer with minimal mass penalty.",
+      "dimensions": { "width": 1.0, "height": 1.0, "depth": 0.3 },
+      "mount_type": "structural",
+      "stackable": false,
+      "ports": [
+        { "id": "structural_outer", "type": "structural", "position": [0.0, 0.0, 0.0], "normal": [0.0, 1.0, 0.0], "capacity": 1.0 }
+      ],
       "armor": 16,
       "mass": 30,
       "crew": 0,
@@ -216,6 +395,12 @@
       "name": "Composite Plating",
       "category": "armor",
       "description": "Balanced protection for formed battle lines.",
+      "dimensions": { "width": 1.2, "height": 1.2, "depth": 0.4 },
+      "mount_type": "structural",
+      "stackable": false,
+      "ports": [
+        { "id": "structural_outer", "type": "structural", "position": [0.0, 0.0, 0.0], "normal": [0.0, 1.0, 0.0], "capacity": 1.0 }
+      ],
       "armor": 34,
       "mass": 55,
       "crew": 0,
@@ -227,6 +412,12 @@
       "name": "Reactive Plating",
       "category": "armor",
       "description": "Heavy armor that punishes weak engines.",
+      "dimensions": { "width": 1.4, "height": 1.4, "depth": 0.6 },
+      "mount_type": "structural",
+      "stackable": false,
+      "ports": [
+        { "id": "structural_outer", "type": "structural", "position": [0.0, 0.0, 0.0], "normal": [0.0, 1.0, 0.0], "capacity": 1.0 }
+      ],
       "armor": 60,
       "mass": 90,
       "crew": 0,
@@ -238,6 +429,12 @@
       "name": "Targeting Uplink",
       "category": "utility",
       "description": "Adds +8 percentage points to every weapon's hit chance.",
+      "dimensions": { "width": 0.6, "height": 0.8, "depth": 0.6 },
+      "mount_type": "structural",
+      "stackable": false,
+      "ports": [
+        { "id": "power_in", "type": "power_in", "position": [0.3, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 5.0 }
+      ],
       "accuracy_bonus": 0.08,
       "power_draw": 5,
       "mass": 4,
@@ -250,6 +447,12 @@
       "name": "Sensor Array",
       "category": "utility",
       "description": "Extends weapon range by 12 percent.",
+      "dimensions": { "width": 0.8, "height": 1.2, "depth": 0.8 },
+      "mount_type": "sensor_mount",
+      "stackable": false,
+      "ports": [
+        { "id": "power_in", "type": "power_in", "position": [0.4, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 6.0 }
+      ],
       "range_bonus": 0.12,
       "power_draw": 6,
       "mass": 5,
@@ -262,6 +465,12 @@
       "name": "Damage Control",
       "category": "utility",
       "description": "Repairs 4 hull per second and improves shield regeneration by 15 percent.",
+      "dimensions": { "width": 0.8, "height": 0.8, "depth": 0.8 },
+      "mount_type": "structural",
+      "stackable": false,
+      "ports": [
+        { "id": "power_in", "type": "power_in", "position": [0.4, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 5.0 }
+      ],
       "hull_repair": 4,
       "shield_regen_bonus": 0.15,
       "power_draw": 5,
@@ -275,12 +484,145 @@
       "name": "Vector Thrusters",
       "category": "utility",
       "description": "Improves turn rate by 18 percent.",
+      "dimensions": { "width": 0.6, "height": 0.6, "depth": 0.8 },
+      "mount_type": "structural",
+      "stackable": false,
+      "ports": [
+        { "id": "power_in", "type": "power_in", "position": [0.3, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 4.0 }
+      ],
       "turn_rate_bonus": 0.18,
       "power_draw": 4,
       "mass": 5,
       "crew": 1,
       "cost": 280,
       "build_time": 2
+    },
+    {
+      "id": "crew_quarters",
+      "name": "Crew Quarters",
+      "category": "crew",
+      "description": "Pressurized berthing and life support for twelve crew.",
+      "dimensions": { "width": 1.6, "height": 1.2, "depth": 2.2 },
+      "mount_type": "structural",
+      "stackable": true,
+      "ports": [
+        { "id": "power_in", "type": "power_in", "position": [0.8, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 2.0 }
+      ],
+      "crew_capacity": 12,
+      "power_draw": 2,
+      "mass": 12,
+      "crew": 0,
+      "cost": 260,
+      "build_time": 4
+    },
+    {
+      "id": "command_bridge",
+      "name": "Command Bridge",
+      "category": "bridge",
+      "description": "Armored command deck with berths for six watchstanders.",
+      "dimensions": { "width": 1.4, "height": 1.4, "depth": 1.8 },
+      "mount_type": "structural",
+      "stackable": false,
+      "ports": [
+        { "id": "power_in", "type": "power_in", "position": [0.7, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 6.0 }
+      ],
+      "crew_capacity": 6,
+      "power_draw": 6,
+      "mass": 16,
+      "crew": 2,
+      "cost": 620,
+      "build_time": 6
+    },
+    {
+      "id": "capacitor_bank",
+      "name": "Capacitor Bank",
+      "category": "utility",
+      "description": "Buffers forty units of ship power for peak weapon loads.",
+      "dimensions": { "width": 0.8, "height": 1.0, "depth": 0.8 },
+      "mount_type": "structural",
+      "stackable": true,
+      "ports": [
+        { "id": "power_in", "type": "power_in", "position": [0.4, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 2.0 }
+      ],
+      "power_storage": 40,
+      "power_draw": 2,
+      "mass": 8,
+      "crew": 0,
+      "cost": 340,
+      "build_time": 3
+    },
+    {
+      "id": "radiator_array",
+      "name": "Radiator Array",
+      "category": "utility",
+      "description": "Deployable heat-rejection panels for high-output reactors.",
+      "dimensions": { "width": 1.2, "height": 1.8, "depth": 0.4 },
+      "mount_type": "structural",
+      "stackable": false,
+      "ports": [
+        { "id": "power_in", "type": "power_in", "position": [0.6, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 3.0 }
+      ],
+      "heat_dissipation": 60,
+      "power_draw": 3,
+      "mass": 8,
+      "crew": 0,
+      "cost": 210,
+      "build_time": 3
+    },
+    {
+      "id": "weapon_hardpoint",
+      "name": "Weapon Hardpoint",
+      "category": "hardpoint",
+      "description": "Armored mounting ring that gives a bare girder a weapon or sensor socket.",
+      "dimensions": { "width": 0.8, "height": 0.8, "depth": 0.8 },
+      "mount_type": "structural",
+      "stackable": false,
+      "ports": [
+        { "id": "weapon_mount", "type": "weapon_mount", "position": [-0.2, 0.0, -0.4], "normal": [0.0, 0.0, -1.0], "capacity": 1.0 },
+        { "id": "sensor_mount", "type": "sensor_mount", "position": [0.2, 0.0, -0.4], "normal": [0.0, 0.0, -1.0], "capacity": 1.0 }
+      ],
+      "mass": 6,
+      "crew": 0,
+      "cost": 160,
+      "build_time": 2
+    },
+    {
+      "id": "power_conduit",
+      "name": "Power Conduit",
+      "category": "conduit",
+      "description": "Rigid high-current conduit used to bridge power-routing gaps.",
+      "dimensions": { "width": 0.5, "height": 0.5, "depth": 1.0 },
+      "mount_type": "structural",
+      "stackable": true,
+      "conduit_capable": true,
+      "ports": [
+        { "id": "power_in", "type": "power_in", "position": [-0.25, 0.0, 0.0], "normal": [-1.0, 0.0, 0.0], "capacity": 40.0 },
+        { "id": "power_out", "type": "power_out", "position": [0.25, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 40.0 }
+      ],
+      "power_draw": 0,
+      "mass": 2,
+      "crew": 0,
+      "cost": 90,
+      "build_time": 1
+    },
+    {
+      "id": "fuel_line",
+      "name": "Fuel Line",
+      "category": "conduit",
+      "description": "Armored propellant line used to bridge fuel-routing gaps.",
+      "dimensions": { "width": 0.5, "height": 0.5, "depth": 1.0 },
+      "mount_type": "structural",
+      "stackable": true,
+      "conduit_capable": true,
+      "ports": [
+        { "id": "fuel_in", "type": "fuel_in", "position": [-0.25, 0.0, 0.0], "normal": [-1.0, 0.0, 0.0], "capacity": 25.0 },
+        { "id": "fuel_out", "type": "fuel_out", "position": [0.25, 0.0, 0.0], "normal": [1.0, 0.0, 0.0], "capacity": 25.0 }
+      ],
+      "power_draw": 0,
+      "mass": 1.5,
+      "crew": 0,
+      "cost": 70,
+      "build_time": 1
     }
   ]
 }

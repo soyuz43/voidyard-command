@@ -3,7 +3,7 @@ extends RefCounted
 
 const HULLS_PATH := "res://data/hulls.json"
 const COMPONENTS_PATH := "res://data/components.json"
-const CURRENT_VERSION := 3
+const CURRENT_VERSION := 4
 const MIN_SUPPORTED_VERSION := 1
 const VALID_FACES := ["+x", "-x", "+y", "-y", "+z", "-z"]
 
@@ -18,6 +18,7 @@ static func to_dict(source, config: Dictionary = {}) -> Dictionary:
 	var edges: Array = _canonical_edges(_read(source, "edges", []), precision)
 	var panels: Array = _canonical_panels(_read(source, "panels", []), precision)
 	var modules: Array = _canonical_modules(_read(source, "modules", []), precision)
+	var links: Array = _canonical_links(_read(source, "links", []), precision)
 	var fatigue := _canonical_fatigue(_read(source, "fatigue", {}), precision)
 	return {
 		"version": CURRENT_VERSION,
@@ -27,6 +28,7 @@ static func to_dict(source, config: Dictionary = {}) -> Dictionary:
 		"edges": edges,
 		"panels": panels,
 		"modules": modules,
+		"links": links,
 		"fatigue": fatigue
 	}
 
@@ -106,6 +108,8 @@ static func validate_payload(data: Dictionary, config: Dictionary = {}) -> Dicti
 			errors.append("Blueprint 'panels' must be an array.")
 		if data.has("modules") and not (data.get("modules", []) is Array):
 			errors.append("Blueprint 'modules' must be an array.")
+		if data.has("links") and not (data.get("links", []) is Array):
+			errors.append("Blueprint 'links' must be an array.")
 		if data.has("fatigue") and not (data.get("fatigue", {}) is Dictionary):
 			errors.append("Blueprint 'fatigue' must be an object.")
 		var node_ids: Dictionary = {}
@@ -145,6 +149,43 @@ static func validate_payload(data: Dictionary, config: Dictionary = {}) -> Dicti
 				errors.append("Panel '%s' has an invalid face '%s'." % [str(panel.get("id", "")), face])
 			if not edge_ids.has(str(panel.get("edge", ""))):
 				errors.append("Panel '%s' references a missing edge." % str(panel.get("id", "")))
+		var module_ids: Dictionary = {}
+		for raw_module in data.get("modules", []):
+			if not (raw_module is Dictionary):
+				errors.append("Blueprint contains a non-object module entry.")
+				continue
+			var module: Dictionary = raw_module
+			var module_id := str(module.get("id", ""))
+			if module_id.is_empty() or module_ids.has(module_id):
+				errors.append("Blueprint contains a missing or duplicate module ID.")
+			module_ids[module_id] = true
+		var link_ids: Dictionary = {}
+		for raw_link in data.get("links", []):
+			if not (raw_link is Dictionary):
+				errors.append("Blueprint contains a non-object link entry.")
+				continue
+			var link: Dictionary = raw_link
+			var link_id := str(link.get("id", ""))
+			if link_id.is_empty() or link_ids.has(link_id):
+				errors.append("Blueprint contains a missing or duplicate link ID.")
+			link_ids[link_id] = true
+			if not module_ids.has(str(link.get("from_part", ""))) or not module_ids.has(str(link.get("to_part", ""))):
+				errors.append("Link '%s' references a missing module." % link_id)
+			if str(link.get("from_port", "")).is_empty() or str(link.get("to_port", "")).is_empty():
+				errors.append("Link '%s' must name both endpoint ports." % link_id)
+			var resource_type := str(link.get("resource_type", ""))
+			if resource_type != "power" and resource_type != "fuel":
+				errors.append("Link '%s' has an invalid resource type '%s'." % [link_id, resource_type])
+			var path = link.get("path", [])
+			if not (path is Array) or (path as Array).size() < 2:
+				errors.append("Link '%s' must carry a path with at least two points." % link_id)
+			else:
+				for raw_point in path:
+					if not (raw_point is Array) or (raw_point as Array).size() < 3:
+						errors.append("Link '%s' contains an invalid path point." % link_id)
+						break
+			if link.has("manual") and not (link.get("manual") is bool):
+				errors.append("Link '%s' manual flag must be boolean." % link_id)
 	return {"valid": errors.is_empty(), "errors": errors}
 
 static func migrate_v1(payload: Dictionary, config: Dictionary = {}) -> Dictionary:
@@ -282,6 +323,8 @@ static func create_default_blueprint(hull_id: String, hull: Dictionary, componen
 	top_forward.reverse()
 	var top_back: Array[String] = top_nodes.duplicate()
 	var bottom_back: Array[String] = bottom_nodes.duplicate()
+	var desired_modules: Array[Dictionary] = []
+	var module_index := 1
 	for slot_key in slot_keys:
 		var component_id := str(loadout.get(slot_key, ""))
 		var component: Dictionary = components.get(component_id, {})
@@ -292,9 +335,107 @@ static func create_default_blueprint(hull_id: String, hull: Dictionary, componen
 		category_ordinals[category] = ordinal + 1
 		var node_id := _mount_node_for_category(category, ordinal, core_id, aft_center, top_forward, top_back, bottom_back)
 		var face := str(data.get("default_module_normals", {}).get(category, "+x"))
-		graph.add_module(node_id, component_id, SkeletonGraph.face_normal(face))
+		desired_modules.append({
+			"id": "m%03d" % module_index,
+			"node": node_id,
+			"host_type": "node",
+			"host_id": node_id,
+			"type": component_id,
+			"normal": SkeletonGraph.vector_to_array(SkeletonGraph.face_normal(face))
+		})
+		module_index += 1
+	_solve_module_layout(graph, desired_modules, components, data)
 
 	return to_dict(graph, data)
+
+static func relayout_blueprint(source, components: Dictionary = {}, config: Dictionary = {}) -> Dictionary:
+	var data := MaterialLibrary.load_config(config)
+	var component_map := components if not components.is_empty() else _load_components()
+	if source is Dictionary and not is_supported(source):
+		return {}
+	var canonical := to_dict(source, data)
+	var graph := SkeletonGraph.new(data)
+	var design := ShipDesign.from_dict(canonical, data)
+	if design == null:
+		return {}
+	graph.load_design(design)
+	var desired_modules: Array[Dictionary] = []
+	for raw_module in graph.modules:
+		if raw_module is Dictionary:
+			desired_modules.append((raw_module as Dictionary).duplicate(true))
+	_solve_module_layout(graph, desired_modules, component_map, data)
+	return to_dict(graph, data)
+
+static func _solve_module_layout(graph: SkeletonGraph, desired_modules: Array[Dictionary], components: Dictionary, data: Dictionary) -> void:
+	graph.modules.clear()
+	graph.links.clear()
+	var node_ids: Array[String] = []
+	for raw_node in graph.nodes:
+		if raw_node is Dictionary:
+			node_ids.append(str((raw_node as Dictionary).get("id", "")))
+	node_ids.sort()
+	var solver: Dictionary = data.get("layout_solver", {})
+	var priority: Array = solver.get("module_priority", [])
+	var mount_faces: Array = data.get("mount_normal_options", ["+x", "-x", "+y", "-y", "+z", "-z"])
+	var allow_face_fallback := bool(solver.get("allow_face_fallback", true))
+	var fallback_to_all_nodes := bool(solver.get("fallback_to_all_nodes", true))
+	var ordered_modules: Array[Dictionary] = desired_modules.duplicate(true)
+	ordered_modules.sort_custom(func(first, second):
+		var first_component: Dictionary = components.get(str(first.get("type", "")), {})
+		var second_component: Dictionary = components.get(str(second.get("type", "")), {})
+		var first_category := str(first_component.get("category", ""))
+		var second_category := str(second_component.get("category", ""))
+		var first_rank := priority.find(first_category)
+		var second_rank := priority.find(second_category)
+		if first_rank != second_rank:
+			if first_rank < 0:
+				return false
+			if second_rank < 0:
+				return true
+			return first_rank < second_rank
+		return str(first.get("id", "")) < str(second.get("id", "")))
+	for raw_module in ordered_modules:
+		var module: Dictionary = raw_module
+		var component_id := str(module.get("type", ""))
+		var component: Dictionary = components.get(component_id, {})
+		if component.is_empty():
+			graph.modules.append(module.duplicate(true))
+			continue
+		var category := str(component.get("category", ""))
+		var default_face := str(data.get("default_module_normals", {}).get(category, "+x"))
+		var requested_normal := ModuleMountSystem.parse_normal(module.get("normal", default_face), SkeletonGraph.face_normal(default_face))
+		var preferred_face := SkeletonGraph.normal_to_face(requested_normal)
+		var faces: Array[String] = [preferred_face]
+		if allow_face_fallback:
+			for raw_face in mount_faces:
+				if not faces.has(str(raw_face)):
+					faces.append(str(raw_face))
+		var preferred_node := str(module.get("node", module.get("host_id", "")))
+		var ordered_nodes: Array[String] = []
+		if node_ids.has(preferred_node):
+			ordered_nodes.append(preferred_node)
+		if fallback_to_all_nodes:
+			for node_id in node_ids:
+				if not ordered_nodes.has(node_id):
+					ordered_nodes.append(node_id)
+		var placed := false
+		for face in faces:
+			for node_id in ordered_nodes:
+				var candidate = PlacementRuleEngine.preview_module(graph, component_id, node_id, face, "", data, components)
+				if candidate == null or not candidate.valid:
+					continue
+				var desired_id := str(module.get("id", ""))
+				if not desired_id.is_empty():
+					candidate.parameters["new_module_id"] = desired_id
+				var result = PlacementRuleEngine.commit(graph, candidate, data, components)
+				if result.ok:
+					placed = true
+					break
+			if placed:
+				break
+		if not placed:
+			graph.modules.append(module.duplicate(true))
+	graph.sort_graph()
 
 static func create_empty_blueprint(hull_id: String, config: Dictionary = {}) -> Dictionary:
 	var data := MaterialLibrary.load_config(config)
@@ -390,9 +531,44 @@ static func _canonical_modules(raw_modules, precision: int) -> Array:
 			canonical["port"] = str(module.get("port", ""))
 		if module.has("port_ordinal"):
 			canonical["port_ordinal"] = int(module.get("port_ordinal", 0))
+		if module.has("host_type"):
+			canonical["host_type"] = str(module.get("host_type", ""))
+		if module.has("host_id"):
+			canonical["host_id"] = str(module.get("host_id", ""))
+		if module.has("host_port"):
+			canonical["host_port"] = str(module.get("host_port", ""))
+		if module.has("position") and module.get("position") is Array and (module.get("position") as Array).size() >= 3:
+			canonical["position"] = SkeletonGraph.vector_to_array(SkeletonGraph.array_to_vector(module.get("position")), precision)
 		if module.has("orientation"):
 			canonical["orientation"] = _canonical_vector_or_face(module.get("orientation"), precision)
 		result.append(canonical)
+	return result
+
+static func _canonical_links(raw_links, precision: int) -> Array:
+	var result: Array = []
+	if not (raw_links is Array):
+		return result
+	var sorted: Array = (raw_links as Array).duplicate()
+	sorted.sort_custom(func(first, second): return str((first as Dictionary).get("id", "")) < str((second as Dictionary).get("id", "")))
+	for raw in sorted:
+		if not (raw is Dictionary):
+			continue
+		var link: Dictionary = raw
+		var path: Array = []
+		if link.get("path", []) is Array:
+			for raw_point in link.get("path", []):
+				if raw_point is Array and (raw_point as Array).size() >= 3:
+					path.append(SkeletonGraph.vector_to_array(SkeletonGraph.array_to_vector(raw_point), precision))
+		result.append({
+			"id": str(link.get("id", "")),
+			"from_part": str(link.get("from_part", "")),
+			"from_port": str(link.get("from_port", "")),
+			"to_part": str(link.get("to_part", "")),
+			"to_port": str(link.get("to_port", "")),
+			"resource_type": str(link.get("resource_type", "")),
+			"path": path,
+			"manual": bool(link.get("manual", false))
+		})
 	return result
 
 static func _canonical_vector_or_face(raw, precision: int):

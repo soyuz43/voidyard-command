@@ -24,7 +24,7 @@ func configure(p_record: Dictionary, p_compact: bool = false, p_compare_selected
 	active = p_active
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	custom_minimum_size = Vector2(270, 96) if compact else Vector2(285, 316)
+	custom_minimum_size = Vector2(270, 114) if compact else Vector2(285, 340)
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	UiKit.apply_variation(self, _current_variation())
 	if not gui_input.is_connected(_on_gui_input):
@@ -116,7 +116,22 @@ func _build() -> void:
 	var stats_label := _label(stat_text, 11 if compact else 12, UiKit.COL_TEXT)
 	stats_label.clip_text = true
 	stats_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	stats_label.tooltip_text = stat_text
 	vbox.add_child(stats_label)
+
+	var connectivity: Dictionary = stats.get("connectivity", {})
+	var connectivity_warnings := int(connectivity.get("warning_count", 0))
+	var detail_text := "Delta-v %.0f m/s  |  Fuel %.1f / %.1f t  |  %s" % [
+		float(stats.get("delta_v", 0.0)),
+		float(stats.get("usable_fuel", 0.0)),
+		float(stats.get("fuel_capacity", 0.0)),
+		"Links OK" if connectivity_warnings == 0 else "%d link warning(s)" % connectivity_warnings
+	]
+	var detail_label := _label(detail_text, 10 if compact else 11, UiKit.COL_GOOD if connectivity_warnings == 0 else UiKit.COL_WARN)
+	detail_label.clip_text = true
+	detail_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	detail_label.tooltip_text = detail_text
+	vbox.add_child(detail_label)
 
 	if compact:
 		var hint := _label("Click to choose", 10, UiKit.COL_MUTED)

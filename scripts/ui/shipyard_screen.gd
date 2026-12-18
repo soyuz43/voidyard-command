@@ -12,6 +12,7 @@ const STAT_DEFINITIONS := [
 	["hull_hp", "Hull Integrity"], ["hull_repair", "Hull Repair"], ["weapon_dps", "Weapon DPS"],
 	["weapon_effective_dps", "Effective DPS"], ["mounts", "Mounts / Traversal"], ["max_weapon_range", "Max Weapon Range"],
 	["average_accuracy", "Average Hit Chance"], ["power", "Power Used / Output"], ["crew", "Crew"],
+	["fuel", "Fuel / Capacity"], ["delta_v", "Delta-v"], ["connectivity", "Connectivity"],
 	["structure", "Nodes / Edges / Panels"], ["max_stress", "Max Stress Ratio"]
 ]
 const PART_ICON_PATHS := {
@@ -22,7 +23,12 @@ const PART_ICON_PATHS := {
 	"shield": "res://assets/icons/part_shield.svg",
 	"weapon": "res://assets/icons/part_weapon.svg",
 	"armor": "res://assets/icons/part_armor.svg",
-	"utility": "res://assets/icons/part_utility.svg"
+	"utility": "res://assets/icons/part_utility.svg",
+	"fuel_tank": "res://assets/icons/part_reactor.svg",
+	"crew": "res://assets/icons/part_utility.svg",
+	"bridge": "res://assets/icons/part_utility.svg",
+	"conduit": "res://assets/icons/part_girder.svg",
+	"hardpoint": "res://assets/icons/part_weapon.svg"
 }
 const WORK_PLANE_DEPTH_AXES := {
 	ShipyardEditor.WORK_PLANE_FRONT: "Z",
@@ -75,6 +81,8 @@ var _selection_controls: VBoxContainer
 var _selection_duplicate_button: Button
 var _selection_delete_button: Button
 var _debug_button: Button
+var _network_button: Button
+var _port_button: Button
 var _silhouette_button: Button
 var _dry_dock_button: Button
 var _camera_preset_buttons: Dictionary = {}
@@ -624,6 +632,18 @@ func _build_center_panel(body: HBoxContainer) -> void:
 	_debug_button.text = "DEBUG OFF"
 	_debug_button.pressed.connect(_on_debug_pressed)
 	toolbar.add_child(_debug_button)
+	_network_button = Button.new()
+	_network_button.text = "NETWORK OFF [N]"
+	_network_button.toggle_mode = true
+	_network_button.tooltip_text = "Toggle power and fuel conduit rendering (N)."
+	_network_button.pressed.connect(_on_network_pressed)
+	toolbar.add_child(_network_button)
+	_port_button = Button.new()
+	_port_button.text = "PORTS OFF [P]"
+	_port_button.toggle_mode = true
+	_port_button.tooltip_text = "Toggle mounting-port markers on all parts (P). Hover and selection reveal ports regardless."
+	_port_button.pressed.connect(_on_port_pressed)
+	toolbar.add_child(_port_button)
 	_silhouette_button = Button.new()
 	_silhouette_button.text = "SILHOUETTE [H]"
 	_silhouette_button.toggle_mode = true
@@ -681,6 +701,7 @@ func _build_center_panel(body: HBoxContainer) -> void:
 	_selection_label = _make_label("No selection", 12, UiKit.COL_ACCENT)
 	footer.add_child(_selection_label)
 	_tool_buttons[ShipyardEditor.TOOL_SELECT].button_pressed = true
+	_sync_overlay_buttons()
 	_update_contextual_controls()
 
 func _build_right_panel(body: HBoxContainer) -> void:
@@ -830,6 +851,7 @@ func _apply_design_model(model: ShipDesign, is_stock: bool, design_id: String, h
 	_editor.set_design(_design)
 	_editor.mark_saved()
 	_editor.set_tool(ShipyardEditor.TOOL_SELECT)
+	_sync_overlay_buttons()
 	_sync_editor_controls_from_ui()
 	_refresh_identity_labels(_selected_hull_id)
 	_apply_read_only_ui(is_stock)
@@ -973,6 +995,28 @@ func _update_stat_labels() -> void:
 	elif power_generated > 0.0 and power_used / power_generated > 0.95:
 		power_color = UiKit.COL_WARN
 	_set_stat("power", "%d / %d (%s)" % [roundi(power_used), roundi(power_generated), _signed_number(power_balance)], power_color)
+	var usable_fuel := float(_stats.get("usable_fuel", 0.0))
+	var fuel_capacity := float(_stats.get("fuel_capacity", 0.0))
+	var fuel_connected := bool(_stats.get("fuel_connected", false))
+	var fuel_color := UiKit.COL_GOOD if fuel_connected else UiKit.COL_WARN
+	_set_stat("fuel", "%.1f / %.1f t (%s)" % [usable_fuel, fuel_capacity, "linked" if fuel_connected else "no route"], fuel_color)
+	var delta_v := float(_stats.get("delta_v", 0.0))
+	var weighted_isp := float(_stats.get("weighted_isp", 0.0))
+	_set_stat("delta_v", "%.0f m/s  |  Isp %.0f s" % [delta_v, weighted_isp], UiKit.COL_GOOD if delta_v > 0.0 else UiKit.COL_WARN)
+	var connectivity: Dictionary = _stats.get("connectivity", {})
+	var power_consumers := int(connectivity.get("power_consumer_count", 0))
+	var powered_consumers := int(connectivity.get("powered_consumer_count", 0))
+	var engines := int(connectivity.get("engine_count", 0))
+	var connected_engines := int(connectivity.get("connected_engine_count", 0))
+	var active_links := int(connectivity.get("active_link_count", 0))
+	var blocked_links := int(connectivity.get("blocked_link_count", 0))
+	var connectivity_color := UiKit.COL_GOOD
+	if blocked_links > 0 or powered_consumers < power_consumers or (engines > 0 and connected_engines < engines):
+		connectivity_color = UiKit.COL_WARN
+	var connectivity_text := "Power %d/%d | Fuel %d/%d | Links %d" % [powered_consumers, power_consumers, connected_engines, engines, active_links]
+	if blocked_links > 0:
+		connectivity_text += " (%d blocked)" % blocked_links
+	_set_stat("connectivity", connectivity_text, connectivity_color)
 	var crew_used := int(_stats.get("crew_used", 0))
 	var crew_capacity := int(_stats.get("crew_capacity", 0))
 	_set_stat("crew", "%d / %d" % [crew_used, crew_capacity], UiKit.COL_DANGER if crew_used > crew_capacity else UiKit.COL_TEXT)
@@ -1189,6 +1233,32 @@ func _on_debug_pressed() -> void:
 	_editor.toggle_debug_overlay()
 	_debug_button.text = "DEBUG ON" if _editor.debug_enabled else "DEBUG OFF"
 
+func _on_network_pressed() -> void:
+	if _editor == null:
+		return
+	_editor.toggle_network_overlay()
+	_sync_overlay_buttons()
+	_status_label.text = "Power/fuel network overlay: %s." % ("ON" if _editor.network_overlay_enabled else "OFF")
+	_status_label.add_theme_color_override("font_color", UiKit.COL_ACCENT)
+
+func _on_port_pressed() -> void:
+	if _editor == null:
+		return
+	_editor.toggle_port_overlay()
+	_sync_overlay_buttons()
+	_status_label.text = "Port marker overlay: %s." % ("ON" if _editor.port_overlay_enabled else "OFF")
+	_status_label.add_theme_color_override("font_color", UiKit.COL_ACCENT)
+
+func _sync_overlay_buttons() -> void:
+	if _editor == null:
+		return
+	if _network_button != null:
+		_network_button.set_pressed_no_signal(_editor.network_overlay_enabled)
+		_network_button.text = "NETWORK ON [N]" if _editor.network_overlay_enabled else "NETWORK OFF [N]"
+	if _port_button != null:
+		_port_button.set_pressed_no_signal(_editor.port_overlay_enabled)
+		_port_button.text = "PORTS ON [P]" if _editor.port_overlay_enabled else "PORTS OFF [P]"
+
 func _on_silhouette_pressed() -> void:
 	if _editor == null:
 		return
@@ -1290,7 +1360,7 @@ func _save_current_design() -> bool:
 	_refresh_identity_labels(_selected_hull_id)
 	if _design_list != null:
 		_design_list.refresh(_current_design_id)
-	_status_label.text = "Design saved to designs.json (schema v3)."
+	_status_label.text = "Design saved to designs.json (schema v%d)." % BlueprintSerializer.CURRENT_VERSION
 	_status_label.add_theme_color_override("font_color", UiKit.COL_GOOD)
 	return true
 
@@ -1654,6 +1724,8 @@ func _update_placement_summary() -> void:
 			]
 		ShipyardEditor.TOOL_MODULE:
 			_placement_summary_label.text = "MOUNT MODULE | %s | port" % _selected_metadata(_module_option, _editor.selected_module_type)
+		ShipyardEditor.TOOL_LINK:
+			_placement_summary_label.text = "LINK PORTS | select a power or fuel port, then a compatible target"
 		ShipyardEditor.TOOL_DELETE:
 			_placement_summary_label.text = "DELETE MODE | click a ship part"
 		_:
@@ -1708,6 +1780,12 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 	elif key_event.keycode == KEY_F3:
 		_on_debug_pressed()
+		get_viewport().set_input_as_handled()
+	elif key_event.keycode == KEY_N:
+		_on_network_pressed()
+		get_viewport().set_input_as_handled()
+	elif key_event.keycode == KEY_P:
+		_on_port_pressed()
 		get_viewport().set_input_as_handled()
 	elif key_event.keycode == KEY_H:
 		_on_silhouette_pressed()

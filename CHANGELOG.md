@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.9.0] - 2026-12-17
+
+### Added
+
+- Realistic, meter-dimensioned part catalog in `data/components.json` and `data/shipbuilding.json`: 31 modules (reactors, engines, fuel tanks, shields, weapons, armor, crew quarters, command bridge, utilities, hardpoints, and power/fuel conduits), four girder types, and four panel materials (two buildable, two reserved), for 39 authored parts / 37 buildable. Every part carries explicit `dimensions` in meters, mass, cost, and category data; grid footprints are derived as `ceil(dimensions / grid_unit)` at `grid_unit = 0.5` m.
+- Typed port schema (`id`, `type`, meter `position`, `normal`, optional `capacity`) and data-driven port types/compatibility in `data/shipbuilding.json`: `structural`, `power_out`, `power_in`, `fuel_out`, `fuel_in`, `weapon_mount`, and `sensor_mount`. Host ports are resolved for nodes, girder edges, panels, and module hosts.
+- Port-type compatibility in `PlacementRuleEngine` with facing/tolerance checks, occupied-port handling, oriented AABB footprint overlap, hull-envelope checks, existing budgets/BFS connectivity, and structured `PORT_TYPE_MISMATCH`, `PORT_OCCUPIED`, and `GEOMETRY_OVERLAP` feedback naming the missing port and destination hint (for example, a pulse laser on a bare keel beam).
+- Pure deterministic resource network (`scripts/shipbuilding/resource_network.gd`): adjacent compatible port auto-connect, link records `{id, from_part, from_port, to_part, to_port, resource_type, path, manual}`, A* routing over girder/panel/module conduit-channel cells with lexicographic tie-breaking, 32 m auto-route range, manual source-to-target links, blocked-path detection, and link mass/cost (`0.12 t/m`, `18 cr/m`) included in ship totals.
+- Design-time fuel and delta-v: tank `fuel_capacity` in tonnes, engine `isp` and `fuel_burn_rate`, connected usable fuel, thrust-weighted Isp, and `delta_v = Isp_weighted * 9.80665 * ln((dry_mass + usable_fuel) / dry_mass)` exposed by `ShipCalculator`, the shipyard LIVE PERFORMANCE panel, and fleet roster/deploy summaries.
+- Resource validation warnings for unconnected consumers, suppliers with no consumers, links blocked by later structure edits, engines with no fuel tank, and missing fuel routes; aggregate power deficit remains the existing blocking error.
+- Shipyard network readability: `NETWORK [N]` toggle for yellow power and orange fuel conduits (blocked links in the blocked color), `PORTS [P]` overlay and hover/selection port markers with type/capacity/host/face readout, and a `Link Ports` tool for manual routed links. Parts render at authored meter dimensions through the shared builder.
+- Blueprint v4 serialization with canonical sorted `links`, validation of link endpoints/paths/resource types, and v1-v3 migration into v4 (v1 slot migration and earlier graph payloads receive an empty link list when none exist). Design records remain schema v3 with a nested v4 blueprint.
+- Interactive GUI verification harness (`tests/network_gui_verification.gd` / `.tscn`): 11 checks, 0 failed, 8 captures under `.userdata/captures/network_gui_*.png` plus `.userdata/captures/network_gui_verification_report.json`, covering stock scale, meter-size comparison, power/fuel conduits, toggles, port hover, bare-girder rejection, resource stats, fleet roster, and deploy.
+
+### Changed
+
+- `PartDefinition` and `PartCatalog` now carry meter dimensions, computed footprint cells, typed ports, `mount_type`, `conduit_capable`, and data-driven category grouping. `ModuleMountSystem` resolves host ports, meter module AABBs, and combat hardpoints from the same data.
+- `ShipCalculator`/`LoadSolver` layer `ResourceNetwork.analyze()` over existing aggregate stats: link mass enters total/dry mass and link cost enters total cost; `calculate_graph()` exposes `delta_v`, `weighted_isp`, `usable_fuel`, `fuel_capacity`, `fuel_connected`, and connectivity counts. `LoadSolver` equilibrium/traversal equations are unchanged; its aggregate mass input now includes links.
+- `ShipVisualBuilder.build()`/`refresh()` renders meter-dimensioned module primitives and shared conduit/port visuals for both shipyard and battle. Palette tokens were added for fuel/crew/bridge/hardpoint/conduit modules, power/fuel/blocked links, and port types.
+- Stock designs Kestrel, Bastion, and Leviathan keep their existing graph frames, but module records were bound to explicit host ports, one armor module per hull was replaced by its class-appropriate fuel tank, and routed power/fuel links were authored (Kestrel 12 nodes / 13 edges / 15 panels / 8 modules / 8 links; Bastion 20 / 24 / 32 / 14 / 11; Leviathan 32 / 37 / 56 / 22 / 18). All three validate.
+- `BlueprintSerializer.create_default_blueprint()` and the new `relayout_blueprint()` solve module placement through `PlacementRuleEngine` using the data-driven `layout_solver` priority and mount faces, so generated and relaid stock layouts obey the same port/overlap/envelope rules as manual placement.
+- Fleet roster and deploy summaries now display per-ship/fleet delta-v, fuel, and connectivity status alongside existing mass/cost/validation data.
+
+### Tests
+
+- Formula suite extended from 371 to **392** checks (+21): meter dimensions and `ceil(dimensions / grid_unit)` footprints, port-type compatibility and rejection reasons, adjacent auto-connect, deterministic auto-route, connectivity validation, delta-v (known case, zero fuel, monotonic fuel), fuel connectivity, stock-design validation, and blueprint v4 link round-trip.
+- Runtime suite extended from 273 to **285** checks (+12): non-adjacent reactor/weapon auto-routing, bare-girder weapon rejection with structured feedback, blocked-link detection after intermediate structure deletion, link save/load round-trip, and fuel tank/engine connectivity pass/fail paths.
+- Headless regression: **392 formula checks and 285 runtime checks passed** (`.\run.ps1 -Mode test`, exit 0).
+- GUI regression: **11 checks, 0 failed, 8 captures** with `Godot_v4.7.2-stable_win64.exe`.
+
+### Notes / Boundaries
+
+- Fuel is design-time only: no real-time combat fuel consumption, refueling, or strategic logistics. Engines do not burn fuel in battle.
+- No combat-mechanics or strategic-layer changes were made; structural combat, grid snap, diagonal edges, and load-solver equations are unchanged.
+
 ## [0.8.0] - 2026-12-17
 
 ### Added

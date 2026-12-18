@@ -8,6 +8,8 @@ static func analyze(source, config: Dictionary = {}) -> Dictionary:
 	var edges: Dictionary = _index_by_id(_extract(source, "edges"))
 	var panels: Array = _extract(source, "panels")
 	var modules: Array = _extract(source, "modules")
+	var panel_map: Dictionary = _index_by_id(panels)
+	var module_map: Dictionary = _index_by_id(modules)
 
 	var core_present := nodes.has(core_id)
 	var adjacency: Dictionary = {}
@@ -71,13 +73,13 @@ static func analyze(source, config: Dictionary = {}) -> Dictionary:
 	orphan_panels.sort()
 
 	var orphan_modules: Array[String] = []
+	var module_reachability: Dictionary = {}
 	for raw_module in modules:
 		if not (raw_module is Dictionary):
 			continue
 		var module: Dictionary = raw_module
 		var module_id := str(module.get("id", ""))
-		var node_id := str(module.get("node", ""))
-		if not nodes.has(node_id) or not reachable.has(node_id):
+		if not _module_host_reachable(module_id, module_map, edges, panel_map, nodes, reachable, orphan_edges, {}):
 			orphan_modules.append(module_id)
 	orphan_modules.sort()
 
@@ -92,6 +94,50 @@ static func analyze(source, config: Dictionary = {}) -> Dictionary:
 		"orphan_modules": orphan_modules,
 		"invalid_edges": invalid_edges
 	}
+
+static func _module_host_reachable(
+		module_id: String,
+		module_map: Dictionary,
+		edges: Dictionary,
+		panel_map: Dictionary,
+		nodes: Dictionary,
+		reachable_nodes: Dictionary,
+		orphan_edges: Array[String],
+		visiting: Dictionary
+	) -> bool:
+	if module_id.is_empty() or not module_map.has(module_id) or visiting.has(module_id):
+		return false
+	var module: Dictionary = module_map.get(module_id, {})
+	var node_id := str(module.get("node", ""))
+	var host_type := str(module.get("host_type", "node")).to_lower()
+	var host_id := str(module.get("host_id", node_id))
+	if host_type == "node" and host_id.is_empty():
+		host_id = node_id
+	match host_type:
+		"node":
+			return nodes.has(host_id) and bool(reachable_nodes.get(host_id, false))
+		"edge":
+			if not edges.has(host_id) or orphan_edges.has(host_id):
+				return false
+			var edge: Dictionary = edges[host_id]
+			return bool(reachable_nodes.get(str(edge.get("a", "")), false)) and bool(reachable_nodes.get(str(edge.get("b", "")), false))
+		"panel":
+			if not panel_map.has(host_id):
+				return false
+			var panel: Dictionary = panel_map[host_id]
+			var edge_id := str(panel.get("edge", ""))
+			if not edges.has(edge_id) or orphan_edges.has(edge_id):
+				return false
+			var edge: Dictionary = edges[edge_id]
+			return bool(reachable_nodes.get(str(edge.get("a", "")), false)) and bool(reachable_nodes.get(str(edge.get("b", "")), false))
+		"module":
+			if not module_map.has(host_id):
+				return false
+			visiting[module_id] = true
+			var result := _module_host_reachable(host_id, module_map, edges, panel_map, nodes, reachable_nodes, orphan_edges, visiting)
+			visiting.erase(module_id)
+			return result
+	return false
 
 static func _extract(source, key: String) -> Array:
 	if source == null:

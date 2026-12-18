@@ -115,7 +115,9 @@ static func _validate_parts(design: ShipDesign, data: Dictionary, components: Di
 		node_by_id[node_id] = node
 		_validate_envelope(design, SkeletonGraph.array_to_vector(node.get("pos", [])), data, hulls, issues, "Node %s" % node_id)
 	var edge_ids: Dictionary = {}
+	var edge_by_id: Dictionary = {}
 	var panel_keys: Dictionary = {}
+	var panel_by_id: Dictionary = {}
 	var limits: Dictionary = data.get("limits", {})
 	for raw_edge in design.edges:
 		var edge: Dictionary = raw_edge
@@ -124,6 +126,7 @@ static func _validate_parts(design: ShipDesign, data: Dictionary, components: Di
 			issues.append({"code": "INVALID_EDGE_ID", "message": "Edge IDs must be present and unique.", "blocking": true, "path": "edges"})
 			continue
 		edge_ids[edge_id] = true
+		edge_by_id[edge_id] = edge
 		var first_id := str(edge.get("a", ""))
 		var second_id := str(edge.get("b", ""))
 		if not node_by_id.has(first_id) or not node_by_id.has(second_id) or first_id == second_id:
@@ -150,6 +153,7 @@ static func _validate_parts(design: ShipDesign, data: Dictionary, components: Di
 		if panel_keys.has(panel_key):
 			issues.append({"code": "DUPLICATE_PANEL", "message": "Multiple panels occupy edge %s face %s." % [edge_id, face], "blocking": true, "path": "panels"})
 		panel_keys[panel_key] = true
+		panel_by_id[panel_id] = panel
 		if MaterialLibraryScript.get_material(str(panel.get("material", "")), data).is_empty():
 			issues.append({"code": "INVALID_PANEL_MATERIAL", "message": "Panel %s uses an unknown material." % panel_id, "blocking": true, "path": "panels"})
 	var module_ids: Dictionary = {}
@@ -160,17 +164,68 @@ static func _validate_parts(design: ShipDesign, data: Dictionary, components: Di
 			issues.append({"code": "INVALID_MODULE_ID", "message": "Module IDs must be present and unique.", "blocking": true, "path": "modules"})
 			continue
 		module_ids[module_id] = true
-		if not node_by_id.has(str(module.get("node", ""))):
-			issues.append({"code": "INVALID_MODULE_REFERENCE", "message": "Module %s references a missing joint." % module_id, "blocking": true, "path": "modules"})
+		var node_id := str(module.get("node", ""))
+		var host_type := str(module.get("host_type", "node")).to_lower()
+		var host_id := str(module.get("host_id", node_id))
+		if host_type == "node" and host_id.is_empty():
+			host_id = node_id
+		var host_exists := false
+		match host_type:
+			"node":
+				host_exists = node_by_id.has(host_id)
+			"edge":
+				host_exists = edge_by_id.has(host_id)
+			"panel":
+				host_exists = panel_by_id.has(host_id)
+			"module":
+				host_exists = module_ids.has(host_id) or not host_id.is_empty()
+		if not host_exists:
+			issues.append({"code": "INVALID_MODULE_REFERENCE", "message": "Module %s references a missing %s host %s." % [module_id, host_type, host_id], "blocking": true, "path": "modules"})
 		if not components.has(str(module.get("type", ""))):
 			issues.append({"code": "INVALID_MODULE_DEFINITION", "message": "Module %s uses an unknown component." % module_id, "blocking": true, "path": "modules"})
+	var resolved_modules := ModuleMountSystemScript.resolve_modules(design, components, data)
+	var accepted_modules: Array[Dictionary] = []
+	var module_envelope_margin := float(data.get("mounting", {}).get("module_envelope_margin", 0.0))
+	for raw_entry in resolved_modules:
+		var entry: Dictionary = raw_entry
+		if not bool(entry.get("component_valid", false)) or not bool(entry.get("host_valid", false)):
+			continue
+		var module_id := str(entry.get("id", ""))
+		if not bool(entry.get("port_valid", false)):
+			issues.append({"code": "INVALID_MODULE_PORT", "message": "Module %s requires a compatible %s port on its host." % [module_id, ModuleMountSystemScript._required_host_port_type(entry.get("component", {}), data)], "blocking": true, "path": "modules"})
+			continue
+		var aabb_min: Vector3 = entry.get("aabb_min", Vector3.ZERO)
+		var aabb_max: Vector3 = entry.get("aabb_max", Vector3.ZERO)
+		for corner in [
+			Vector3(aabb_min.x, aabb_min.y, aabb_min.z), Vector3(aabb_min.x, aabb_min.y, aabb_max.z),
+			Vector3(aabb_min.x, aabb_max.y, aabb_min.z), Vector3(aabb_min.x, aabb_max.y, aabb_max.z),
+			Vector3(aabb_max.x, aabb_min.y, aabb_min.z), Vector3(aabb_max.x, aabb_min.y, aabb_max.z),
+			Vector3(aabb_max.x, aabb_max.y, aabb_min.z), Vector3(aabb_max.x, aabb_max.y, aabb_max.z)
+		]:
+			_validate_envelope(design, corner, data, hulls, issues, "Module %s footprint" % module_id, module_envelope_margin)
+		accepted_modules.append(entry)
+	var overlap_tolerance := float(data.get("routing", {}).get("overlap_tolerance", 0.025))
+	for first_index in range(accepted_modules.size()):
+		var first: Dictionary = accepted_modules[first_index]
+		var first_min: Vector3 = first.get("aabb_min", Vector3.ZERO)
+		var first_max: Vector3 = first.get("aabb_max", Vector3.ZERO)
+		for second_index in range(first_index + 1, accepted_modules.size()):
+			var second: Dictionary = accepted_modules[second_index]
+			var second_min: Vector3 = second.get("aabb_min", Vector3.ZERO)
+			var second_max: Vector3 = second.get("aabb_max", Vector3.ZERO)
+			if (
+				first_min.x < second_max.x - overlap_tolerance and first_max.x > second_min.x + overlap_tolerance
+				and first_min.y < second_max.y - overlap_tolerance and first_max.y > second_min.y + overlap_tolerance
+				and first_min.z < second_max.z - overlap_tolerance and first_max.z > second_min.z + overlap_tolerance
+			):
+				issues.append({"code": "GEOMETRY_OVERLAP", "message": "Modules %s and %s overlap in physical space." % [str(first.get("id", "")), str(second.get("id", ""))], "blocking": true, "path": "modules"})
 
-static func _validate_envelope(design: ShipDesign, point: Vector3, data: Dictionary, hulls: Dictionary, issues: Array[Dictionary], label: String) -> void:
+static func _validate_envelope(design: ShipDesign, point: Vector3, data: Dictionary, hulls: Dictionary, issues: Array[Dictionary], label: String, extra_margin: float = 0.0) -> void:
 	var hull := _find_hull(design.hull_id, hulls)
 	var dimensions: Dictionary = hull.get("dimensions", {})
 	if dimensions.is_empty():
 		return
-	var tolerance := maxf(float(data.get("grid_unit", 0.5)) * 0.5, 0.001)
+	var tolerance := maxf(float(data.get("grid_unit", 0.5)) * 0.5, 0.001) + maxf(extra_margin, 0.0)
 	if absf(point.x) > float(dimensions.get("length", 0.0)) * 0.5 + tolerance \
 			or absf(point.y) > float(dimensions.get("width", 0.0)) * 0.5 + tolerance \
 			or absf(point.z) > float(dimensions.get("height", 0.0)) * 0.5 + tolerance:

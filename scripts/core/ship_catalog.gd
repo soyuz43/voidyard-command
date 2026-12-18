@@ -202,12 +202,23 @@ func make_empty_design(hull_id: String) -> ShipDesign:
 func component_summary(component: Dictionary) -> String:
 	var category := str(component.get("category", ""))
 	var parts := PackedStringArray()
+	var dimensions = component.get("dimensions", {})
+	if dimensions is Dictionary:
+		parts.append("%.1f x %.1f x %.1f m" % [
+			float((dimensions as Dictionary).get("width", 0.0)),
+			float((dimensions as Dictionary).get("height", 0.0)),
+			float((dimensions as Dictionary).get("depth", 0.0))
+		])
 	match category:
 		"reactor":
 			parts.append("+%d PWR" % int(component.get("power_generated", 0)))
 		"engine":
 			parts.append("%d THRUST" % int(component.get("thrust", 0)))
+			parts.append("Isp %.0f s" % float(component.get("isp", 0.0)))
+			parts.append("%.3f FUEL/s" % float(component.get("fuel_burn_rate", 0.0)))
 			parts.append("%d PWR" % int(component.get("power_draw", 0)))
+		"fuel_tank":
+			parts.append("%.0f t FUEL" % float(component.get("fuel_capacity", 0.0)))
 		"shield":
 			parts.append("%d SHIELD" % int(component.get("shield_capacity", 0)))
 			parts.append("%.1f REGEN/s" % float(component.get("shield_regen", 0.0)))
@@ -221,6 +232,26 @@ func component_summary(component: Dictionary) -> String:
 			parts.append("%d PWR" % int(component.get("power_draw", 0)))
 		"armor":
 			parts.append("+%d ARMOR" % int(component.get("armor", 0)))
+		"crew":
+			parts.append("+%d BERTHS" % int(component.get("crew_capacity", 0)))
+			parts.append("%d PWR" % int(component.get("power_draw", 0)))
+		"bridge":
+			parts.append("%d CREW" % int(component.get("crew", 0)))
+			parts.append("+%d BERTHS" % int(component.get("crew_capacity", 0)))
+			parts.append("%d PWR" % int(component.get("power_draw", 0)))
+		"hardpoint":
+			parts.append("WEAPON / SENSOR MOUNT")
+		"conduit":
+			var resource_label := "POWER"
+			for raw_port in component.get("ports", []):
+				if raw_port is Dictionary and str((raw_port as Dictionary).get("type", "")).begins_with("fuel"):
+					resource_label = "FUEL"
+					break
+			parts.append("%s LINK" % resource_label)
+			for raw_port in component.get("ports", []):
+				if raw_port is Dictionary and float((raw_port as Dictionary).get("capacity", 0.0)) > 0.0:
+					parts.append("%.0f CAP" % float((raw_port as Dictionary).get("capacity", 0.0)))
+					break
 		"utility":
 			if float(component.get("accuracy_bonus", 0.0)) > 0.0:
 				parts.append("+%d%% ACC" % roundi(float(component.get("accuracy_bonus", 0.0)) * 100.0))
@@ -232,6 +263,10 @@ func component_summary(component: Dictionary) -> String:
 				parts.append("+%d%% SHIELD REGEN" % roundi(float(component.get("shield_regen_bonus", 0.0)) * 100.0))
 			if float(component.get("turn_rate_bonus", 0.0)) > 0.0:
 				parts.append("+%d%% TURN" % roundi(float(component.get("turn_rate_bonus", 0.0)) * 100.0))
+			if float(component.get("power_storage", 0.0)) > 0.0:
+				parts.append("%.0f POWER STORAGE" % float(component.get("power_storage", 0.0)))
+			if float(component.get("heat_dissipation", 0.0)) > 0.0:
+				parts.append("%.0f HEAT" % float(component.get("heat_dissipation", 0.0)))
 			parts.append("%d PWR" % int(component.get("power_draw", 0)))
 	parts.append("%dt" % roundi(float(component.get("mass", 0.0))))
 	parts.append("%dcr" % int(component.get("cost", 0)))

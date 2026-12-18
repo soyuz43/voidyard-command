@@ -26,11 +26,12 @@ Or open `project.godot` in the Godot editor and press F5.
 ## Current Vertical Slice
 
 - **Skeleton shipyard:** A freeform girder-graph builder with three hull classes (Kestrel corvette, Bastion frigate, Leviathan destroyer). Hulls map their legacy 8/14/22-slot budgets to graph node, edge, module, mass, and cost limits. Nodes and girders snap to a 3D grid on an XY build plane with Z depth stepping. Girders, panel slabs, modules, node joints, the editor grid, and an optional hull-silhouette view render from data through the shared `ShipVisualBuilder` (primitive-based, with no mesh lofting). The shipyard opens in a fitted 3/4 perspective hero shot with an orbit camera and a persistent orbital dry dock: one fixed rig for every hull class (keel spine rail, side gantry rails, end arches, station core and pylons) with adaptive cradles, clamp arms, and end braces that slide along the rails to hold the ship, under a lit planet, starfield, atmosphere rim, sun key light, and cool fill.
-- **Girders, materials, and plating:** Four girder types (`keel_beam`, `i_beam`, `truss_strut`, `cross_brace`) and available steel/aluminum materials are data-driven. Titanium and composite rows are reserved in data but hidden from the UI. Panels attach to edge faces, add hull mass and armor, and derive facing normals that feed the combat defense arcs. Outer and inner rings plate independently, making single-hull and double-hull layouts constructible with different mass and facing armor.
-- **Modules and graph stats:** Twenty modules across reactors, engines, shields, weapons, armor, and utility systems mount to graph nodes with a hardpoint orientation. `ShipCalculator.calculate_design()` remains the single source of truth for mass, thrust, speed, turn rate, power, crew, shields, armor, DPS, range, accuracy, cost, and build time.
+- **Girders, materials, and plating:** Four meter-dimensioned girder types (`keel_beam`, `i_beam`, `truss_strut`, `cross_brace`) and available steel/aluminum panel materials are data-driven. Titanium and composite rows are reserved in data but hidden from the UI. Panels attach to edge faces, add hull mass and armor, and derive facing normals that feed the combat defense arcs. Outer and inner rings plate independently, making single-hull and double-hull layouts constructible with different mass and facing armor.
+- **Realistic catalog, modules, and graph stats:** Thirty-one data-driven modules cover reactors, engines, fuel tanks, shields, weapons, armor, crew quarters, a command bridge, utilities, hardpoints, and power/fuel conduit fallbacks. With four girder types and two buildable panel materials, the catalog holds 37 buildable parts (39 total including two reserved panel materials). Every authored part carries explicit `dimensions` in meters, and its footprint in grid cells is `ceil(dimensions / grid_unit)`. `ShipCalculator.calculate_design()` remains the single source of truth for mass, thrust, speed, turn rate, power, crew, shields, armor, DPS, range, accuracy, cost, build time, fuel, connectivity, and delta-v.
+- **Ports, compatibility, and resource networks:** Parts declare typed mounting and resource ports (`structural`, `power_out`, `power_in`, `fuel_out`, `fuel_in`, `weapon_mount`, `sensor_mount`). `PlacementRuleEngine` enforces grid snap, port-type match and facing, port occupancy and stacking, AABB overlap, hull envelope, hull budgets, and core connectivity, returning structured rejections such as `PORT_TYPE_MISMATCH`. Adjacent compatible resource ports auto-connect; non-adjacent consumers auto-route deterministic A* conduit links through girder/panel interiors (32 m range), with manual `Link Ports` links and `power_conduit`/`fuel_line` catalog fallbacks. Connectivity validation surfaces unconnected consumers, unloaded suppliers, and blocked paths; power conduits render yellow, fuel conduits orange. Fuel is a design-time tonne resource feeding rocket-equation delta-v; there is no combat fuel consumption.
 - **Structural solver and validation:** A deterministic core-rooted truss solver computes per-edge axial load, bending moment, stress ratio, and safe/marginal/overstressed classification. Overstressed girders, net torque from off-axis thrust, and mass imbalance are actionable warnings; disconnected structure, power deficit, missing engines, crew overflow, and hull budget excesses block launch.
 - **Structural combat:** Weapon impacts ray-cast the live girder graph nearest-first through panel and edge oriented boxes. AP vs. AC penetration, breached panels, spaced-armor gaps, overstress-reduced and fatigue-reduced edge integrity, deterministic severing, BFS island detection, and `SectionDetacher`-spawned rigid-body detached sections turn the ship graph into destructible structure. Detached sections drift, spin, lose all subsystem and command authority, and are logged with the failed girder's material and type.
-- **Design library and persistence:** Named designs are first-class records in `user://designs.json` (schema v3), each holding a stable ID, name, hull class, nested v2 blueprint, tags, notes, favorite flag, and timestamps. Designs are not tied to hull slots: multiple named designs can share a hull class. Stock designs are read-only data (`data/designs_stock.json`) that open in a preview and require **Duplicate to edit**. On first load, `RosterStore` migrates the legacy per-hull v2 file `user://shipyard_designs.json` into v3 records without modifying the original file.
+- **Design library and persistence:** Named designs are first-class records in `user://designs.json` (schema v3), each holding a stable ID, name, hull class, nested v4 blueprint (including resource links), tags, notes, favorite flag, and timestamps. Designs are not tied to hull slots: multiple named designs can share a hull class. Stock designs are read-only data (`data/designs_stock.json`) that open in a preview and require **Duplicate to edit**. On first load, `RosterStore` migrates the legacy per-hull v2 file `user://shipyard_designs.json` into v3 records without modifying the original file.
 - **Fleet roster and deployment:** Fleets in `user://fleets.json` (schema v1) reference design IDs in ordered slots and carry a data-driven `slot_count` (2, 3, or 4). The fleet editor validates empty slots, dangling references, blocking design errors, and non-blocking warnings; summaries reuse `ShipCalculator`. Cost is displayed and summed but **not enforced** (there is no economy yet). Arena spawn layouts in `data/arenas.json` drive 2v2, 3v3, and 4v4 deployment. The deploy screen matches fleets by slot count, spawns the exact roster designs, and attributes post-battle losses by design name.
 - **Battle deployment:** A fleet-built battle on a 3D tactical plane with a fixed 60 Hz simulation, deterministic hit rolls, N-ship victory/defeat detection, and post-battle loss attribution. The battle scene loads graph-built ships through the same `ShipCalculator.calculate_design()` pipeline and renders them through the same `ShipVisualBuilder` graph-to-visual path as the shipyard, with team colors, blueprint-driven silhouettes, scale, and distance-based detail reduction.
 - **Navigation, Quick Battle, and session memory:** The main menu routes to Shipyard, Design Library, Fleet Roster, Deploy, Quick Battle, and Quit. Quick Battle launches a data-driven stock-fleet matchup. The last-used design, player fleet, enemy fleet, and battle command-card state are persisted in `user://session.json`.
@@ -74,6 +75,7 @@ Or open `project.godot` in the Godot editor and press F5.
 | `Draw Edge` | Click two nodes to create a girder with the selected material and girder type |
 | `Plate Edge` | Click an edge to add a panel on the selected face, material, and thickness |
 | `Mount Module` | Click a node to mount the selected module at the selected normal |
+| `Link Ports` | Click a resource source port, then a compatible target port, to create a manual routed link (`manual: true`) |
 | `Delete` | Remove the selected object; the core node is protected |
 | Delete / Backspace | Delete the selected object from the keyboard |
 | Right-mouse drag or middle-mouse drag | Orbit camera |
@@ -82,6 +84,8 @@ Or open `project.godot` in the Godot editor and press F5.
 | `HERO` / `TOP` / `SIDE` / `FRONT` buttons | Perspective hero or orthographic top/side/front presets |
 | `F` or `FIT [F]` | Home/fit the camera on the current ship and fixed dry-dock rig together |
 | `D` or `DRY DOCK ON/OFF [D]` | Toggle the fixed orbital dry-dock presentation |
+| `N` or `NETWORK ON/OFF [N]` | Toggle power and fuel conduit rendering; link records are preserved while hidden |
+| `P` or `PORTS ON/OFF [P]` | Toggle the port marker overlay; with it off, hovering a part or port still reveals that host's markers and the port-type readout |
 | Ctrl + Z / Ctrl + Shift + Z / Ctrl + Y | Undo / redo (also toolbar buttons) |
 | H | Toggle the hull-silhouette view (also the `SILHOUETTE [H]` toolbar button) |
 | F3 | Toggle the shipyard debug overlay |
@@ -163,9 +167,77 @@ The ship is represented by a freeform girder graph rather than a list of slots. 
 ### Grid Placement and Build Plane
 
 - `grid_unit` defaults to `0.5` from `data/shipbuilding.json`. Every node position is snapped on all three axes before it is stored or serialized.
+- Every catalog part carries explicit `dimensions` in meters (`width`, `height`, `depth` set in `data/shipbuilding.json` for girders/panels and `data/components.json` for modules). Its occupied footprint in grid cells is `ceil(dimensions / grid_unit)` per axis, computed by `PartCatalog.footprint_cells_for()`; at a 0.5 m grid a 2 x 2 x 2 m reactor covers 4 x 4 x 4 cells.
+- Port `position` and `normal` offsets are authored in meters relative to the part origin or host surface. Module footprints are placed by real meter extents around the resolved host port, not by abstract slot counts.
 - The primary build plane is the XY plane, with the ship running along +X. The `Build Plane Depth (Z)` control steps the active plane in Z; diagonal girders between grid nodes are allowed, but sub-grid and off-axis node placement are not.
 - The editor supports node placement, node-to-node girder drawing, edge plating, module mounting, selection, deletion, camera orbit/pan/zoom, and a 100-step undo/redo command stack.
-- `New Skeleton` creates a core-only graph. `Save` writes the v2 blueprint. `Reset` restores the hull's stock graph skeleton.
+- `New Skeleton` creates a core-only graph. `Save` writes the v4 blueprint (including resource links). `Reset` restores the hull's stock graph skeleton.
+
+### Realistic Part Catalog
+
+All catalog content is data-driven: girder cross-sections and segment lengths, panel material dimensions, joint dimensions, and module dimensions, ports, masses, costs, and resource values live in `data/shipbuilding.json` and `data/components.json`; scripts read them through `PartCatalog` and `PartDefinition`. The catalog holds **39 authored parts**: 4 girders, 4 panel materials (2 buildable, 2 reserved and hidden), and 31 modules. **37 parts are buildable** in the shipyard. Category order is data-driven (`part_categories` in `data/shipbuilding.json`) and drives the shipyard parts tray groups.
+
+#### Girders
+
+| Girder | Dimensions (m) | Mass / length (t/m) | Strength | Stiffness | Cost / length (cr) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `keel_beam` | 0.6 x 0.6 x 2.0 | 4.0 | 200000 | 1.00 | 18.0 |
+| `i_beam` | 0.4 x 0.4 x 2.0 | 2.2 | 180000 | 0.78 | 11.0 |
+| `truss_strut` | 0.3 x 0.3 x 2.0 | 1.2 | 140000 | 0.48 | 7.0 |
+| `cross_brace` | 0.2 x 0.2 x 2.0 | 0.9 | 120000 | 0.35 | 5.0 |
+
+A girder authors a 2.0 m segment, `a` / `b` structural end ports at `z = +/-1.0` m, and `surface_top` / `surface_bottom` structural ports at half-height (`y = +/-0.30`, `+/-0.20`, `+/-0.15`, `+/-0.12` m). Mass, strength, stiffness, and cost scale with edge length. The node joint (`node_definition`) is a 0.3 m cube with structural, weapon-mount, and sensor-mount ports on its six faces.
+
+#### Panel materials
+
+| Material | Dimensions (m, W x T x D) | Status | Panel density (t/m^3) | Panel armor density | Cost multiplier |
+| --- | --- | --- | ---: | ---: | ---: |
+| `steel` | 1.0 x 0.10 x 1.0 | Available | 60.0 | 120.0 | 1.00 |
+| `aluminum` | 1.0 x 0.08 x 1.0 | Available | 39.0 | 60.0 | 0.72 |
+| `titanium` | 1.0 x 0.10 x 1.0 | Reserved, hidden | 48.0 | 145.0 | 1.80 |
+| `composite` | 1.0 x 0.14 x 1.0 | Reserved, hidden | 32.0 | 170.0 | 2.60 |
+
+Placed panels pick a thickness per panel (0.05-0.30 m, default 0.10 m); area = edge length x panel span (1.0 m). Each material authors a `structural_outer` port on its outer face.
+
+#### Modules (`data/components.json`)
+
+| Part | Category | Dimensions (m, W x H x D) | Host mount | Power / resource stats | Key combat/utility stats | Mass (t) | Cost (cr) |
+| --- | --- | --- | --- | --- | --- | ---: | ---: |
+| `fission_core` | reactor | 1.0 x 1.2 x 1.0 | structural | +40 power | crew 4 | 18 | 300 |
+| `fusion_core` | reactor | 1.4 x 1.8 x 1.4 | structural | +82 power | crew 6 | 32 | 850 |
+| `antimatter_core` | reactor | 2.0 x 2.4 x 2.0 | structural | +140 power | crew 10 | 50 | 1700 |
+| `ion_drive` | engine | 1.0 x 1.2 x 1.4 | structural | 18 power, 220 thrust, Isp 4200 s, burn 0.004 | crew 3 | 22 | 280 |
+| `plasma_drive` | engine | 1.4 x 1.8 x 2.0 | structural | 34 power, 460 thrust, Isp 5200 s, burn 0.008 | crew 5 | 34 | 720 |
+| `warp_drive` | engine | 2.0 x 2.4 x 2.8 | structural | 56 power, 760 thrust, Isp 6800 s, burn 0.016 | crew 8 | 50 | 1500 |
+| `fuel_tank_small` | fuel_tank | 1.2 x 1.0 x 1.6 | structural | 24 t fuel | - | 6 | 180 |
+| `fuel_tank_medium` | fuel_tank | 1.6 x 1.4 x 2.2 | structural | 60 t fuel | crew 1 | 14 | 420 |
+| `fuel_tank_large` | fuel_tank | 2.2 x 2.0 x 3.0 | structural | 140 t fuel | crew 2 | 28 | 850 |
+| `deflector_mk1` | shield | 0.8 x 0.8 x 0.8 | structural | 14 power | 190 shield, 8/s regen | 10 | 320 |
+| `deflector_mk2` | shield | 1.2 x 1.2 x 1.2 | structural | 28 power | 380 shield, 15/s regen | 18 | 780 |
+| `aegis_array` | shield | 1.8 x 1.8 x 1.8 | structural | 46 power | 680 shield, 24/s regen | 30 | 1600 |
+| `pulse_laser` | weapon | 0.8 x 0.8 x 1.6 | `weapon_mount` | 7 power | 16 dmg, 2.4/s, range 68, acc 0.90 | 8 | 180 |
+| `plasma_battery` | weapon | 1.2 x 1.2 x 2.0 | `weapon_mount` | 14 power | 42 dmg, 1.0/s, range 82, acc 0.85 | 14 | 360 |
+| `rail_cannon` | weapon | 1.6 x 1.6 x 3.2 | `weapon_mount` | 18 power | 96 dmg, 0.38/s, range 112, acc 0.92 | 24 | 520 |
+| `missile_pod` | weapon | 1.2 x 1.4 x 2.4 | `weapon_mount` | 10 power | 62 dmg, 0.55/s, range 128, acc 0.80 | 12 | 430 |
+| `point_defense` | weapon | 0.6 x 0.6 x 0.8 | `weapon_mount` | 4 power | 8 dmg, 4.0/s, range 42, acc 0.86 | 4 | 120 |
+| `ceramic_plating` | armor | 1.0 x 1.0 x 0.3 | structural | - | +16 armor | 30 | 180 |
+| `composite_plating` | armor | 1.2 x 1.2 x 0.4 | structural | - | +34 armor | 55 | 420 |
+| `reactive_plating` | armor | 1.4 x 1.4 x 0.6 | structural | - | +60 armor | 90 | 980 |
+| `crew_quarters` | crew | 1.6 x 1.2 x 2.2 | structural | 2 power | +12 berths | 12 | 260 |
+| `command_bridge` | bridge | 1.4 x 1.4 x 1.8 | structural | 6 power | crew 2, +6 berths | 16 | 620 |
+| `targeting_uplink` | utility | 0.6 x 0.8 x 0.6 | structural | 5 power | crew 1, +8% accuracy | 4 | 350 |
+| `sensor_array` | utility | 0.8 x 1.2 x 0.8 | `sensor_mount` | 6 power | crew 2, +12% range | 5 | 300 |
+| `damage_control` | utility | 0.8 x 0.8 x 0.8 | structural | 5 power | crew 2, +4 hull repair, +15% shield regen | 6 | 320 |
+| `vector_thrusters` | utility | 0.6 x 0.6 x 0.8 | structural | 4 power | crew 1, +18% turn rate | 5 | 280 |
+| `capacitor_bank` | utility | 0.8 x 1.0 x 0.8 | structural | 2 power | 40 power storage | 8 | 340 |
+| `radiator_array` | utility | 1.2 x 1.8 x 0.4 | structural | 3 power | 60 heat dissipation | 8 | 210 |
+| `weapon_hardpoint` | hardpoint | 0.8 x 0.8 x 0.8 | structural | - | hosts `weapon_mount` + `sensor_mount` | 6 | 160 |
+| `power_conduit` | conduit | 0.5 x 0.5 x 1.0 | structural | power pass-through | conduit fallback part | 2 | 90 |
+| `fuel_line` | conduit | 0.5 x 0.5 x 1.0 | structural | fuel pass-through | conduit fallback part | 1.5 | 70 |
+
+Reactors and fuel tanks are physically proportional: the Antimatter Core is 2.0 x 2.4 x 2.0 m versus 1.0 x 1.2 x 1.0 m for the Fission Core, and the Rail Cannon is 1.6 x 1.6 x 3.2 m versus 0.6 x 0.6 x 0.8 m for the Point-Defense Battery. `power_conduit` and `fuel_line` are catalog *parts* (with dimensions, mass, and cost) used as a fallback bridge; an auto-routed *link* is a connection record, not a part.
+
+**Stock design updates:** The graph frames (nodes, edges, panels) for Kestrel, Bastion, and Leviathan are unchanged, but module records were re-bound to explicit host ports, one armor module per hull was replaced by its fuel tank (`fuel_tank_small`, `fuel_tank_medium`, `fuel_tank_large`) to make fuel and delta-v testable, and routed power/fuel links were authored. Final stock records contain: Kestrel 12 nodes / 13 edges / 15 panels / 8 modules / 8 links; Bastion 20 / 24 / 32 / 14 / 11; Leviathan 32 / 37 / 56 / 22 / 18. All three validate under the meter-dimensioned catalog and port rules.
 
 ### Visual Legend and Hull Silhouette
 
@@ -180,19 +252,21 @@ All ship visual parameters live under `visuals` in `data/shipbuilding.json`; col
 | Steel girder | Warm gray `#8f8474`, satin metallic treatment | `visuals.material_treatments.steel` |
 | Aluminum girder | Silver-white `#f0ede6`, polished metallic treatment (distinct at a glance) | `visuals.material_treatments.aluminum` |
 | Panel slab | 0.09-unit slab at 56% of the edge span; outer faces use warm hull gray `#81786c` plus a light skin `#c3b9aa`, inner faces use dark umber `#463f37`; outward faces are determined from the graph centroid | `visuals.panel` |
-| Reactor module | Warm yellow-green `#c8c85c` octahedron, strongly emissive | `visuals.modules.reactor` |
-| Engine module | Orange `#d97a3a` cone | `visuals.modules.engine` |
-| Shield module | Deliberate cyan `#45bfd1` translucent dome (the only blue-dominant module category) | `visuals.modules.shield` |
-| Weapon module | Crimson `#c94a58` turret; turret size scales with weapon damage | `visuals.modules.weapon` |
-| Armor module | Neutral steel `#7e7970` slab | `visuals.modules.armor` |
-| Utility module | Muted green `#7d9a66` mast | `visuals.modules.utility` |
+| Reactor module | Warm yellow-green `#c8c85c` emissive solid sized to the authored meter dimensions (large cores visibly larger) | `visuals.modules.reactor`, `data/components.json` |
+| Engine module | Orange `#d97a3a` body sized to authored meter dimensions | `visuals.modules.engine`, `data/components.json` |
+| Shield module | Deliberate cyan `#45bfd1` translucent dome (the only blue-dominant module category), meter-sized | `visuals.modules.shield` |
+| Weapon module | Crimson `#c94a58` gun body sized to authored meter dimensions; a rail cannon is visibly much larger than a point-defense battery | `visuals.modules.weapon`, `data/components.json` |
+| Armor module | Neutral steel `#7e7970` slab sized to authored dimensions | `visuals.modules.armor` |
+| Utility / crew / bridge / hardpoint / conduit modules | Category colors from `visuals.modules`, primitive bodies sized to authored meter dimensions | `visuals.modules`, `data/components.json` |
+| Power / fuel link | Yellow (`ship.network.power`) or orange (`ship.network.fuel`) conduit line along the link path; blocked links use `ship.network.blocked`; toggled by `NETWORK [N]` | `network_visuals`, `palette.json` |
+| Port marker | Small color-coded marker at each port position, sized by `network_visuals.port_marker_radius`, shown on hover/selection or with `PORTS [P]` | `network_visuals.port_colors` |
 | Node joint | Emissive warm-ivory sphere `#ded3c2` with amber core `#dba64b`; selection uses amber `#e3a64a` | `visuals.node_joint`, `visuals.selection` |
 | Editor grid | Warm umber minor grid `#4d463e`, major grid `#756958` every 4 cells, and an amber axis cue `#d99a3e` showing the active build plane | `visuals.grid` |
 | Team tint | Player teal `#2e9a8c`, enemy crimson `#c94a4f`; applies to combat hulls and detached sections; labels use `#45b8a7` / `#d96768` | `visuals.team` |
 
 Press `H` or the `SILHOUETTE [H]` toolbar button to toggle the **hull-silhouette view**. Skeleton view is the default for editing; silhouette mode adds a filled convex hull (`fill_color`, `fill_alpha`) and an outline (`outline_color`, `outline_width`, `outline_lift`) so the ship's overall mass is legible without staring through girders. Selecting a hull or pressing `Reset` invokes `ShipyardEditor.fit_camera_to_design()`, which frames the combined ship + dry-dock bounds in the active preset; the default is the perspective 3/4 hero view.
 
-The same `ShipVisualBuilder.build()` path renders shipyard ships, live battle ships, and detached sections. In battle, distance-based detail reduction (`visuals.detail`: full <= 55, reduced >= 85 with hysteresis) re-runs the same graph builder at reduced detail; it is not a separate mesh path.
+The same `ShipVisualBuilder.build()` path renders shipyard ships, live battle ships, and detached sections. Module holders consume the authored `dimensions` in meters from the catalog instead of abstract cell counts, so a large reactor or rail cannon is visibly larger than a Fission Core or Point-Defense Battery. `ShipVisualBuilder._link_entries()` / `_build_link()` render link records as conduit lines along the stored meter path when the network overlay is enabled. In battle, distance-based detail reduction (`visuals.detail`: full <= 55, reduced >= 85 with hysteresis) re-runs the same graph builder at reduced detail; it is not a separate mesh path. There are no Blender assets or procedural hull lofting; primitives remain the readability bar.
 
 ### Palette and Theme
 
@@ -222,11 +296,11 @@ The same `ShipVisualBuilder.build()` path renders shipyard ships, live battle sh
 - **Data schema (`data/dry_dock.json`):** `schema_version` and `model_id`; `dimensions` (fixed-rig flag and extents); `limits` (`min_primitives` 12, `max_primitives` 160); `camera` (FOV, near/far, preset yaw/pitch, fit padding, dock fit padding, orbit/zoom/pan sensitivities, distance/ortho bounds, fallbacks); `environment` (`tonemap_mode`, `exposure`, ambient/sky energy, and procedural `sky`, `planet`, and `atmosphere` blocks); `lighting` (key/fill/work-light colors, energies, rotations, shadow distance); `materials` (11 industrial groups with palette color, metallic, roughness, emission); `ship_bounds` (node/edge radii, minimum half extents, keel-band extraction ratios); `rig` (keel rail, side rails, arches, station/pylons); `fixtures` (work-area timing/retraction plus cradle, clamp, and end-brace geometry); `placement` (ghost/snap dimensions, invalid scale, and colors). Scripts read every value through `DryDockBuilder.config_*` helpers; missing keys log schema errors.
 - **Presentation only:** the dock and its fixtures never write to the blueprint, stats, validation, load solver, or combat state. Only fixture nodes move; the dock rig itself is fixed geometry shared by every hull class.
 
-### Blueprint v2 Schema
+### Blueprint v4 Schema (with v1-v3 Migration)
 
 ```json
 {
-  "version": 2,
+  "version": 4,
   "hull_class": "bastion_frigate",
   "grid_unit": 0.5,
   "nodes": [
@@ -247,7 +321,28 @@ The same `ShipVisualBuilder.build()` path renders shipyard ships, live battle sh
     { "id": "p001", "edge": "e001", "face": "+z", "material": "steel", "thickness": 0.1 }
   ],
   "modules": [
-    { "id": "m001", "node": "core", "type": "fusion_core", "normal": [0.0, 1.0, 0.0] }
+    {
+      "id": "m001",
+      "node": "core",
+      "type": "fusion_core",
+      "normal": [0.0, 1.0, 0.0],
+      "host_type": "node",
+      "host_id": "core",
+      "port": "core:+y:0",
+      "port_ordinal": 0
+    }
+  ],
+  "links": [
+    {
+      "id": "l001",
+      "from_part": "m002",
+      "from_port": "power_in",
+      "to_part": "m001",
+      "to_port": "power_out_port",
+      "resource_type": "power",
+      "path": [[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [1.0, 0.0, 0.0]],
+      "manual": false
+    }
   ],
   "fatigue": { "e001": 0.0 }
 }
@@ -256,10 +351,11 @@ The same `ShipVisualBuilder.build()` path renders shipyard ships, live battle sh
 - `nodes` store grid-snapped `[x, y, z]` positions.
 - `edges` store endpoint IDs, per-edge material and girder type, and the material-adjusted `section_rating`.
 - `panels` attach to one edge face; thickness is clamped to the panel limits in data.
-- `modules` mount to a node. `normal` is the required hardpoint orientation extension that feeds combat firing arcs and mount traversal.
+- `modules` mount to a node, girder edge, panel, or another module. They record the resolved host (`host_type`, `host_id`), mount `port`, and `port_ordinal`; `normal` is the hardpoint orientation extension that feeds combat firing arcs and mount traversal.
+- `links` are resource connection records: `id`, `from_part`, `from_port`, `to_part`, `to_port`, `resource_type` (`power` or `fuel`), `path` (grid-sampled `[x, y, z]` points in meters from source to target), and `manual`. Adjacent compatible resource ports auto-connect without a link record; links only exist for non-adjacent routed connections.
 - `fatigue` maps edge IDs to the lifetime-load accumulator consumed by combat as an advisory effective-integrity modifier.
 
-Design records are stored in `user://designs.json` (schema v3). The `blueprint` field contains one v2 blueprint:
+Design records are stored in `user://designs.json` (schema v3). The `blueprint` field contains one v4 blueprint:
 
 ```json
 {
@@ -272,7 +368,7 @@ Design records are stored in `user://designs.json` (schema v3). The `blueprint` 
       "name": "Bastion Flak Escort",
       "hull_class": "bastion_frigate",
       "is_stock": false,
-      "blueprint": { "version": 2, "hull_class": "bastion_frigate", "grid_unit": 0.5, "nodes": [], "edges": [], "panels": [], "modules": [], "fatigue": {} },
+      "blueprint": { "version": 4, "hull_class": "bastion_frigate", "grid_unit": 0.5, "nodes": [], "edges": [], "panels": [], "modules": [], "links": [], "fatigue": {} },
       "tags": ["escort", "flak"],
       "notes": "Screens the line against strike craft.",
       "favorite": true,
@@ -313,11 +409,8 @@ Fleets are stored in `user://fleets.json` (schema v1):
 #### Legacy v2 -> v3 Design Migration
 
 On first load, if `user://designs.json` does not exist and `user://shipyard_designs.json` does, `RosterStore` migrates each per-hull v2 blueprint into a design record with a stable `migrated_<hull>` ID, a fresh timestamp, a `migrated` tag, the original name (or the hull default name if unnamed), and `is_stock: false`. The nested blueprint graph is preserved through `BlueprintSerializer` deterministic serialization. The original `user://shipyard_designs.json` file is left untouched. Because migration only runs when `designs.json` is absent, repeated launches are idempotent.
-  }
-}
-```
 
-`BlueprintSerializer` sorts nodes, edges, panels, modules, and fatigue keys by stable ID before output and rounds floats to `serialization_precision` (4 decimals), making v2 output deterministic across save/load round trips.
+`BlueprintSerializer` normalizes and writes `version: 4`. It sorts nodes, edges, panels, modules, links, and fatigue keys by stable ID before output and rounds floats (including link path points) to `serialization_precision` (4 decimals), making output deterministic across save/load round trips. `from_dict()` accepts versions 1 through 4; earlier v2/v3 payloads are normalized into v4 with an empty `links` array, while v1 slot payloads run `migrate_v1()`.
 
 #### Legacy v1 Migration
 
@@ -327,7 +420,7 @@ On first load, if `user://designs.json` does not exist and `user://shipyard_desi
 2. Builds the default graph skeleton (nodes, girders, and outer panels).
 3. Converts every `category_index` slot assignment into a mounted graph module using the category's default mount normal.
 4. Preserves `design_id`, `name`, and hull identity.
-5. Returns a v2 blueprint; the next save writes the migrated graph to storage. The legacy `assignments` map is retained only as migration input, not as a runtime combat path.
+5. Returns a v4 blueprint (via `to_dict()`); the next save writes the migrated graph to storage. The legacy `assignments` map is retained only as migration input, not as a runtime combat path.
 
 ### Hull Budgets
 
@@ -343,21 +436,21 @@ The original slot distinction survives as graph budgets in `data/shipbuilding.js
 
 Girder types in `data/shipbuilding.json`:
 
-| Girder | Mass / length | Strength rating | Section area `A` | Section modulus `I/c` | Stiffness | Cost / length |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `keel_beam` | 4.0 | 200000 | 0.12 | 0.08 | 1.00 | 18.0 |
-| `i_beam` | 2.2 | 180000 | 0.08 | 0.04 | 0.78 | 11.0 |
-| `truss_strut` | 1.2 | 140000 | 0.04 | 0.015 | 0.48 | 7.0 |
-| `cross_brace` | 0.9 | 120000 | 0.025 | 0.008 | 0.35 | 5.0 |
+| Girder | Dimensions (m, W x H x D) | Mass / length | Strength rating | Section area `A` | Section modulus `I/c` | Stiffness | Cost / length |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `keel_beam` | 0.6 x 0.6 x 2.0 | 4.0 | 200000 | 0.12 | 0.08 | 1.00 | 18.0 |
+| `i_beam` | 0.4 x 0.4 x 2.0 | 2.2 | 180000 | 0.08 | 0.04 | 0.78 | 11.0 |
+| `truss_strut` | 0.3 x 0.3 x 2.0 | 1.2 | 140000 | 0.04 | 0.015 | 0.48 | 7.0 |
+| `cross_brace` | 0.2 x 0.2 x 2.0 | 0.9 | 120000 | 0.025 | 0.008 | 0.35 | 5.0 |
 
 Materials in `data/shipbuilding.json`:
 
-| Material | Mass x | Strength x | Stiffness x | Cost x | Endurance threshold | Panel density | Panel armor density | UI status |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `steel` | 1.00 | 1.00 | 1.00 | 1.00 | 0.40 | 60.0 | 120.0 | Available |
-| `aluminum` | 0.65 | 0.60 | 0.333333 | 0.72 | None (no endurance limit) | 39.0 | 60.0 | Available |
-| `titanium` | 0.72 | 1.15 | 0.68 | 1.80 | 0.46 | 48.0 | 145.0 | Reserved, hidden |
-| `composite` | 0.48 | 1.35 | 0.82 | 2.60 | 0.52 | 32.0 | 170.0 | Reserved, hidden |
+| Material | Dimensions (m, W x H x D) | Mass x | Strength x | Stiffness x | Cost x | Endurance threshold | Panel density | Panel armor density | UI status |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `steel` | 1.0 x 0.10 x 1.0 | 1.00 | 1.00 | 1.00 | 1.00 | 0.40 | 60.0 | 120.0 | Available |
+| `aluminum` | 1.0 x 0.08 x 1.0 | 0.65 | 0.60 | 0.333333 | 0.72 | None (no endurance limit) | 39.0 | 60.0 | Available |
+| `titanium` | 1.0 x 0.10 x 1.0 | 0.72 | 1.15 | 0.68 | 1.80 | 0.46 | 48.0 | 145.0 | Reserved, hidden |
+| `composite` | 1.0 x 0.14 x 1.0 | 0.48 | 1.35 | 0.82 | 2.60 | 0.52 | 32.0 | 170.0 | Reserved, hidden |
 
 `MaterialLibrary.effective_girder()` derives per-edge values from girder type x material x length:
 
@@ -368,11 +461,77 @@ Materials in `data/shipbuilding.json`:
 
 Titanium and composite rows are present in data with `available: false` and `reserved: true`, but `MaterialLibrary.get_materials(config, false)` hides them from the editor.
 
+### Ports, Compatibility, and Placement Rules
+
+Every part definition carries typed ports. A port record (`PartCatalog._normalize_ports`) has `id`, `type`, `position` (offset in **meters** from the part origin or host surface), `normal` (outward direction), and optional `capacity` (resource throughput/capacity). Port types and the compatibility map live in `data/shipbuilding.json` (`port_types`, `port_compatibility`).
+
+**Port types:**
+
+- `structural` - structural mounting for reactors, engines, fuel tanks, shields, armor modules, crew quarters, command bridge, utilities, hardpoints, conduits, and the girder/panel/joint structure itself.
+- `power_out` / `power_in` - resource type `power`; reactors supply on `power_out`, consumers demand on `power_in`.
+- `fuel_out` / `fuel_in` - resource type `fuel`; fuel tanks supply on `fuel_out`, engines demand on `fuel_in`.
+- `weapon_mount` - weapons require this port on the host. Node joints and Weapon Hardpoints provide it; bare girder edges and panels expose only `structural` ports.
+- `sensor_mount` - the Sensor Array requires this port on the host. Node joints and Weapon Hardpoints provide it.
+
+**Compatibility matrix** (`port_compatibility`, used for module mounting and for adjacent/link resource pairing):
+
+| Port type | Compatible with |
+| --- | --- |
+| `structural` | `structural` |
+| `power_out` | `power_in` |
+| `power_in` | `power_out` |
+| `fuel_out` | `fuel_in` |
+| `fuel_in` | `fuel_out` |
+| `weapon_mount` | `weapon_mount` |
+| `sensor_mount` | `sensor_mount` |
+
+Host ports are generated from data by `ModuleMountSystem.host_ports()`: node joints use `node_definition.ports` (structural + weapon_mount + sensor_mount on six faces), girder edges use the girder type's `ports` (`a`, `b`, `surface_top`, `surface_bottom`), panels use the material's `structural_outer`, and module hosts use the component's own `ports`. `ModuleMountSystem.module_port_world()` resolves module resource ports into world space in meters.
+
+**Placement rules (`PlacementRuleEngine`):**
+
+1. **Grid snap** - nodes and work-plane positions snap to `grid_unit` on all three axes (`SkeletonGraph.snap_position`); girder edges snap their endpoints.
+2. **Port-type match** - for a module, `_evaluate_module()` computes the required host port from the component's `mount_type` via `_required_mount_port_type()`, then searches `ModuleMountSystem.host_ports()` for a port with that type facing the requested normal within `mounting.port_match_tolerance` (0.15). A mismatch rejects with `PORT_TYPE_MISMATCH` and an actionable message from `_structural_port_mismatch_message()`, naming the missing port type, target part, and destination hint (for example: `No weapon_mount port on target girder e1 (Keel Beam) - mount this pulse laser on a hull module or a weapon hardpoint.`). Occupied explicit ports reject with `PORT_OCCUPIED`; stackable parts receive increasing `port_ordinal` offsets using `mounting.stack_clearance`.
+3. **Footprint non-overlap** - modules are placed by real meter extents around the host port; oriented AABBs are checked against every resolved module with `routing.overlap_tolerance` (`GEOMETRY_OVERLAP`). Girder collinear/projected span overlap is also checked (`GEOMETRY_OVERLAP`).
+4. **Hull envelope** - every node, girder, and module corner is validated against the hull envelope plus `mounting.module_envelope_margin` (`OUTSIDE_HULL_ENVELOPE`).
+5. **Budgets** - node, edge, and module counts, plus mass and cost budgets, are enforced against `hull_budgets` (`BUDGET_NODES`, `BUDGET_EDGES`, `BUDGET_MODULES`, and validation budget errors).
+6. **Structural connectivity** - after a valid candidate is applied to a trial graph, `_validate_connected_after_commit()` runs `ConnectivityChecker.analyze()` (core-rooted BFS) and rejects orphaned edges, panels, or modules (`DISCONNECTED_STRUCTURE`).
+7. **Girder/panel rules unchanged** - anchor/endpoint rules, duplicate-node/edge/panel checks, `FACE_PARALLEL_TO_EDGE`, edge length limits, and face validity remain in force.
+
+**Adjacent auto-connect:** `ResourceNetwork._adjacent_connections()` pairs every `*_out` port with every `*_in` port of compatible type on a different module when the world positions are within `routing.adjacency_tolerance` (0.85 m) and the outward normals oppose (`dot <= -0.25`). Such ports are connected in the resource port graph with no link record. Conduit-capable modules (`power_conduit`, `fuel_line`) bridge their own `in` and `out` ports in the port graph, so a placed conduit part passes the resource through by adjacency.
+
+### Resource Connectivity (Power and Fuel)
+
+Power and fuel connectivity are graph-theoretic and deterministic: `scripts/shipbuilding/resource_network.gd` exposes pure static functions over the blueprint and uses no physics bodies or ray casts.
+
+- **Resource ports:** `resource_types` in `data/shipbuilding.json` maps `power_out`/`power_in` to `power` and `fuel_out`/`fuel_in` to `fuel`. Reactors expose two `power_out` ports, fuel tanks expose two `fuel_out` ports, engines expose `power_in` and `fuel_in`, and shields, weapons, sensors, crew quarters, bridge, utilities, and conduits expose `power_in`.
+- **Auto-connect:** adjacent compatible ports connect without a link record (see Ports above). Structural connectivity is separate: the core-rooted BFS from `ConnectivityChecker` requires every mounted part to be structurally connected.
+- **Link records:** non-adjacent compatible ports connect through a link entry in `links`: `{id, from_part, from_port, to_part, to_port, resource_type, path, manual}`. A link is a connection record, not a catalog part. Link mass is `path_length * routing.conduit_mass_per_metre` (0.12 t/m) and link cost is `path_length * routing.conduit_cost_per_metre` (18 cr/m); `LoadSolver` includes link mass in total mass and `ShipCalculator` includes link cost in total cost.
+- **Auto-route:** `ResourceNetwork.auto_route_missing()` runs after design edits (placement, deletion, load). It sorts unconnected consumers deterministically and, for each, evaluates compatible supply ports sorted by `module_id|port_id`. `route_between_ports()` snaps each endpoint to the nearest valid conduit channel cell (within `routing.channel_search_radius_cells = 4` cells) and runs A* in `_find_cell_path()` over **structure cells**: girder, panel, and module interiors are valid conduit channels, while void cells are not. Movement is 6-neighbour Manhattan grid steps using the data-driven `routing.neighbor_order`; the heuristic is Manhattan distance. The shortest path is accepted only within `routing.auto_route_max_length` (32.0 m); ties between equal-length suppliers prefer the lexicographically smaller supplier key. The stored `path` is the world-space polyline in meters: source port, accepted channel-cell centres (0.5 m grid), target port. Same structure + endpoints yields the same path across reloads (deterministic heap tie-break, sorted ports/modules/suppliers).
+- **Manual links:** the `Link Ports` tool selects a resource source port and then a compatible target port; `ResourceNetwork.create_manual_link()` routes the same deterministic path and stores `manual: true`. A manual link for a consumer/resource replaces auto links for that consumer and prevents auto-routing from overriding it; deleting it re-enables auto-routing.
+- **Conduit fallback:** when no structural route exists (void gap, blocked channel, or path over 32 m), no link is created and validation flags the consumer, for example `Main Battery (m003) has no power connection - no route to a reactor.`. The player fixes it by adding structure/parts to bridge the gap or by installing a `power_conduit` / `fuel_line` catalog part. The conduit is a real catalog part with dimensions (0.5 x 0.5 x 1.0 m), mass (2.0 t / 1.5 t), and cost (90 cr / 70 cr) that becomes a conduit channel; the routed link remains a separate connection record.
+- **Validation semantics** (`ShipCalculator.validate_graph()`; resource findings are non-blocking warnings listed in the validation panel after blocking errors):
+  * **Warning:** a consumer port with no path to any compatible supplier (`<Module> (<id>) has no power connection - no route to a reactor.` / `... no fuel connection - no route to a fuel tank.`), including engines with no fuel route.
+  * **Warning:** a supplier with no connected consumers (`Supply <Module> (<id>) has no connected power consumers.`).
+  * **Warning:** a link whose path became blocked by a later edit (`Power link l001 (m002 to m004) is blocked: route structure removed.`). The record is kept so the player can see and repair it; the connectivity summary reports `blocked` links.
+  * **Warning:** engines installed with no fuel tanks at all (`No fuel tanks installed - engines have no usable fuel for delta-v.`).
+  * **Blocking error (existing):** aggregate power supply below total demand (`Power deficit: ...`) remains a blocking error; a power margin under 5% remains a warning. The connectivity summary (`Power <powered>/<consumers> | Fuel <connected engines>/<engines>`) additionally reports whether consumers are actually connected, not just whether aggregate supply exists.
+- **Fleet and deploy summaries:** `RosterStore.summarize_fleet_with_evaluations()` aggregates `total_delta_v`, `average_delta_v`, `min_delta_v`, fuel capacity/usable fuel, connected ships, and active/blocked link counts, displayed in the Fleet Roster and Deploy screens.
+
+### Fuel and Delta-v (Design-Time Resource)
+
+Fuel is a **design-time resource** in this milestone. Engines do not burn fuel during battle; fuel affects delta-v, mass, validation, and fleet summaries only.
+
+- **Fuel unit:** tonnes (`fuel.unit = "tonne"`). Fuel tank capacities are `fuel_tank_small` 24 t, `fuel_tank_medium` 60 t, and `fuel_tank_large` 140 t. A tank's stored fuel mass is its capacity; tank dry mass is its catalog `mass` (6 / 14 / 28 t) and is included in dry mass. Only tanks connected to at least one engine's `fuel_in` port (via adjacency or link) contribute **usable fuel**; unconnected tank capacity is reported but not usable.
+- **Engine fuel data:** each engine authors `isp` (seconds) and `fuel_burn_rate` (tonnes per second, design-time reference; not consumed in combat): Ion Drive Isp 4200 s / 0.004, Plasma Drive Isp 5200 s / 0.008, Warp Drive Isp 6800 s / 0.016.
+- **Delta-v formula** (`ResourceNetwork.compute_delta_v()`): `delta_v = Isp_weighted * g0 * ln((m0) / mf)` where `m0 = dry_mass + usable_fuel`, `mf = dry_mass`, `g0 = fuel.g0 = 9.80665 m/s^2`, and `dry_mass` is the ship's total mass excluding usable fuel (girder + panel + module + link mass, including tank dry mass). `Isp_weighted` is the **thrust-weighted average** of connected engines' Isp: `sum(thrust_i * isp_i) / sum(thrust_i)` (with engine thrust from the catalog). If dry mass, usable fuel, weighted Isp, or `g0` is non-positive, delta-v is 0.0. More fuel monotonically increases delta-v; zero usable fuel yields zero delta-v.
+- **Exposure:** `delta_v`, `weighted_isp`, `usable_fuel`, `fuel_capacity`, `fuel_connected`, and a `connectivity` summary are returned by `ShipCalculator.calculate_graph()`/`calculate_design()`; the shipyard LIVE PERFORMANCE panel shows `Fuel / Capacity` (with `(linked)` when connected) and `Delta-v ... | Isp ...`, and the fleet roster/deploy summaries show per-ship and fleet average/minimum delta-v and fuel. `tests/smoke_test.gd` and `tests/runtime_smoke.gd` cover the rocket equation, zero fuel, monotonic fuel, and engine-without-tank flags.
+- **Boundary:** no real-time fuel consumption, no fuel burn in combat, no refueling, and no strategic fuel logistics in this milestone.
+
 ### Static Truss Load Solver
 
 `LoadSolver.solve()` is a deterministic pure function over the graph. Node, edge, panel, module, and fatigue keys are sorted before accumulation, and the spanning tree uses a core-rooted breadth-first traversal with sorted adjacency lists.
 
-1. **Aggregate mass:** `M_total = sum(edge girder mass) + sum(panel mass) + sum(module mass)`.
+1. **Aggregate mass:** `M_total = sum(edge girder mass) + sum(panel mass) + sum(module mass) + sum(link mass)`.
 2. **Thrust and acceleration:** each engine contributes `normal * thrust` in body coordinates; `F = sum(thrust vectors)` and `a = F / M_total`.
 3. **Core-rooted load paths:** a spanning tree is rooted at the core node. Each subtree stores its total mass and mass moment, so every edge receives a downstream subtree mass and center of mass. Panel mass is carried by its host edge.
 4. **Member loads:** the inertial load on the downstream subtree is `F_inertial = -a * M_subtree`. For edge unit direction `d`:
@@ -413,9 +572,9 @@ To construct a **double hull**, build and plate an outer girder ring with outwar
 
 ### Module Mounts and Combat Integration
 
-- Modules mount to nodes and store a `normal` vector selected from `mount_normal_options`.
-- `ModuleMountSystem` converts the graph orientation into the combat hardpoint normal and origin. Engine thrust uses `normal * thrust`; weapon mounts pass the same orientation into `MountComponent` firing arcs and turret traversal.
-- `ShipCalculator.calculate_design()` delegates to `calculate_graph()`. It keeps the same derived-stat output consumed by the shipyard, `BattleScreen`, and `ShipController`: mass, thrust, TWR, speed, power, crew, shields/regeneration, armor by facing, DPS/effective DPS, mount traversal, range, accuracy, cost, and build time.
+- Modules mount on a resolved host port on a node, girder edge, panel, or another module, and store the host (`host_type`, `host_id`), mount `port`, `port_ordinal`, and a `normal` vector selected from `mount_normal_options`. Placement requires a compatible host port type (`structural`, `weapon_mount`, or `sensor_mount`) and checks meter-dimensioned footprints for overlap.
+- `ModuleMountSystem.resolve_modules()` computes each module's mounting origin, oriented meter AABB, nesting/stacking order, and combat hardpoint from the graph. Engine thrust uses `normal * thrust`; weapon mounts pass the same orientation into `MountComponent` firing arcs and turret traversal.
+- `ShipCalculator.calculate_design()` delegates to `calculate_graph()`. It keeps the same derived-stat output consumed by the shipyard, `BattleScreen`, and `ShipController`: mass, thrust, TWR, speed, power, crew, shields/regeneration, armor by facing, DPS/effective DPS, mount traversal, range, accuracy, cost, and build time, plus fuel, usable fuel, weighted Isp, delta-v, and the connectivity summary. Link mass enters total mass; link cost enters total cost. Resource connectivity is validation/design-time only and does not alter combat mechanics or consume fuel in battle.
 - `BattleScreen._ready()` loads the pending design through `GameState.get_battle_design()`, recalculates it with `ShipCalculator.calculate_design()`, and spawns graph-built ships with that exact aggregate. No second mass/thrust path exists.
 
 ### Shipyard Debug Overlay and Hover Readout
@@ -429,6 +588,12 @@ Press `F3` or the `DEBUG` button to toggle the shipyard debug overlay:
 - **Grid:** the active build grid and depth reference lines are highlighted.
 
 Hovering a girder shows a live readout with its ID, material, girder type, length, mass, axial load, bending moment, stress ratio, classification, and accumulated fatigue value.
+
+**Network and port overlays:**
+
+- `NETWORK ON/OFF [N]` toggles conduit rendering. Power links render as **yellow** segments (`palette:ship.network.power`), fuel links as **orange** (`palette:ship.network.fuel`), and blocked links in the blocked/danger color (`palette:ship.network.blocked`) along the stored path in meters. Toggling hides or restores link meshes only; link records remain in the blueprint. In the shipyard it is on by default; the battle scene also renders links through the same `ShipVisualBuilder` path.
+- `PORTS ON/OFF [P]` toggles port markers. Markers are color-coded by port type (`network_visuals.port_colors`, radius `port_marker_radius`); nodes and edges host markers at their data positions. With the overlay off, hovering a part reveals that host's markers; hovering a marker shows the footer readout `PORT <port_id> [<type>] | capacity <n> | host <type> <id> | face <+x/-x/...>`. Selection also keeps the selected host's ports visible. This is the primary feedback for why a placement was rejected.
+- LIVE PERFORMANCE shows `Power Used / Output` and a connectivity line (`Power <powered>/<consumers> | Fuel <connected engines>/<engines> | Links <n>`, plus `(<n> blocked)` when applicable). Fuel and Delta-v rows update live after each edit.
 
 ### Fatigue Modifier (Advisory)
 
@@ -640,10 +805,10 @@ The overlay uses `debug` values for tactical radii/vector scales and `structural
 ```text
 data/
   hulls.json                  Hull bases, dimensions, legacy slot counts, stock identities
-  components.json             All modules, raw stats, mount class, damage type, traversal
+  components.json             Meter-dimensioned modules: dimensions, ports, raw stats, mount class, damage type, traversal, fuel/Isp
   combat.json                 Tick model, engagement, mounts, defenses, structural combat, steering, formations, ROE, debug
-  shipbuilding.json           Grid, hull budgets, girders, materials, stress, panels, physics, fatigue, frames, visuals
-  designs_stock.json          Read-only stock designs with nested v2 blueprints
+  shipbuilding.json           Grid, part categories, hull budgets, girders/materials, ports, routing, fuel, stress, panels, visuals
+  designs_stock.json          Read-only stock designs with nested v4 blueprints and resource links
   fleets_stock.json           Read-only stock fleets for sizes 2/3/4 plus Quick Battle selection
   arenas.json                 Default arena, mode descriptions, and N-ship spawn layouts for 2v2/3v3/4v4
   palette.json                Single source of truth for UI, ship, combat, team, and environment color tokens
@@ -654,21 +819,25 @@ scripts/core/
   roster_store.gd             Autoload: design/fleet persistence, migration, validation, compare, session, battle config
   palette.gd                  PaletteData: palette JSON loader, token resolution, and required-reference validation
 scripts/shipbuilding/
-  ship_design.gd              Serializable blueprint v2 model
+  part_definition.gd          Catalog part contract: dimensions, footprint cells, typed ports, mount type, stats
+  part_catalog.gd             Catalog loader/normalizer, footprint-cell derivation, category and part queries
+  ship_design.gd              Serializable blueprint v4 model
   skeleton_graph.gd           Grid snapping, node/edge/panel/module graph operations, stable IDs
   material_library.gd         Girder x material derivation, stress classification, panel properties
   connectivity_checker.gd     Core-rooted BFS connectivity and orphan detection
+  placement_rule_engine.gd    Snap, port compatibility, footprint overlap, envelope, budgets, post-commit BFS, rejections
+  resource_network.gd         Adjacent auto-connect, deterministic A* routing, manual links, blocked paths, delta-v
   load_solver.gd              Deterministic truss load solver, torque checks, fatigue hook
   panel_system.gd             Panel mass/armor/facing aggregation and combat-facing mapping
-  module_mount_system.gd      Node-mounted hardpoint orientation and thrust vectors
-  blueprint_serializer.gd     Deterministic v2 serialization and v1-to-v2 migration
-  ship_calculator.gd          Graph-driven derived stats, validation, mount metadata, facings
+  module_mount_system.gd      Host-port resolution, meter module AABBs, combat hardpoint orientation, thrust vectors
+  blueprint_serializer.gd     Deterministic v4 serialization, link records, and v1-v3 migration
+  ship_calculator.gd          Graph stats, fuel/delta-v/connectivity, validation, mount metadata, facings
   shipyard_editor.gd          3D grid editor, orbital environment/dock host, placement ghost/snap dots, tools, undo/redo, debug overlay, hover readout
   shipyard_camera.gd          Orbit/pan/zoom, hero and orthographic presets, combined ship+dock fit
   dry_dock_builder.gd         AABB/keel-spine extraction, deterministic adaptive fixture solver, dry-dock data helpers
   dry_dock.gd                 OrbitalDryDock prefab: fixed rig geometry, adaptive fixture nodes, smoothstep pose animation
   orbital_environment.gd      WorldEnvironment, shader sky, lit planet/atmosphere, sun key and cool fill lights
-  ship_visual_builder.gd      Shared graph-to-visual builder: girders, panel slabs, modules, joints, silhouette, LOD
+  ship_visual_builder.gd      Shared graph-to-visual builder: meter-sized girders/panels/modules, joints, links, ports, silhouette, LOD
 scripts/combat/
   ship_controller.gd          Component orchestrator: orders, ROE, motion, weapons, structural impacts, visuals
   structural_geometry.gd      Panel/edge OBB metrics, ray casts, nearest-hit sorting, hover edge picking
@@ -716,13 +885,14 @@ shaders/
   orbital_atmosphere.gdshader Rim/atmosphere glow shell
 assets/theme/                 Squared SVG theme icons (arrows, checkboxes, radios, spin arrows)
 tests/
-  smoke_test.gd               Data, formula, validation, structural, visual, palette, dry-dock, and roster checks (325)
-  runtime_smoke.gd / .tscn    Graph shipyard, camera/dock, fixture/placement, theme, floating panel, roster, deploy, tactical, and GUI-path scenarios (256)
+  smoke_test.gd               Data, formula, validation, structural, visual, palette, dry-dock, and roster checks (392)
+  runtime_smoke.gd / .tscn    Graph shipyard, network, camera/dock, theme, roster, deploy, tactical, and GUI-path scenarios (285)
   focus_fire_probe.gd / .tscn Scripted sustained heavy-weapon telemetry and single-vs-double-hull probe
   gui_verification.gd / .tscn Rendered GUI playthrough harness for shipyard and 2v2 verification captures
   fleet_gui_verification.gd / .tscn Interactive fleet-management click-through captures
   polish_gui_verification.gd / .tscn Interactive polish capture harness: palette, dry dock, camera presets, command card
   drydock_gui_verification.gd / .tscn Interactive dry-dock/restyle capture harness (22 checks, 12 captures)
+  network_gui_verification.gd / .tscn Interactive network/port/scale/fleet click-through harness (11 checks, 8 captures)
 CHANGELOG.md                  Milestone changelog
 ```
 
@@ -735,12 +905,15 @@ The important architectural rule is that **the shipyard, fleet summaries, and th
 Add an object to `data/components.json` with:
 
 - `id`, `name`, `category`, `description`
+- `dimensions` in meters: `{ "width": ..., "height": ..., "depth": ... }` (grid footprint is derived as `ceil(dimensions / grid_unit)`)
+- `mount_type`: `structural`, `weapon_mount`, or `sensor_mount`
+- `ports`: typed mount/resource ports, each with `id`, `type`, `position` in meters, `normal`, and optional `capacity`
 - `mass`, `crew`, `cost`, `build_time`
-- `power_draw` or `power_generated`
+- `power_draw` or `power_generated`; engine `thrust`, `isp`, and `fuel_burn_rate`; fuel tank `fuel_capacity`
 - Category fields: `thrust`, `shield_capacity`, `shield_regen`, `damage`, `fire_rate`, `range`, `accuracy`, `projectile_speed`, `color`, `armor`, `accuracy_bonus`, `range_bonus`, `hull_repair`, `shield_regen_bonus`, or `turn_rate_bonus`
 - Weapon fields: `mount_class`, `traversal_deg_per_sec`, `tracking_tolerance_deg`, `damage_type`, `shield_penetration_bonus`, `armor_penetration_bonus`, plus optional `yaw_limit_deg`, `pitch_limit_deg`, `acquire_time`, `acquiring_timeout`, `rest_yaw_deg` overrides
 
-Valid categories are `reactor`, `engine`, `shield`, `weapon`, `armor`, and `utility`. The shipyard populates its dropdowns from the JSON file automatically.
+Valid module categories are `reactor`, `engine`, `fuel_tank`, `shield`, `weapon`, `armor`, `crew`, `bridge`, `utility`, `hardpoint`, and `conduit`. The shipyard builds its parts tray and catalog groups from `data/components.json`, `data/shipbuilding.json` (`part_categories`), and `part_catalog.gd`; no UI or script maintains a hardcoded list. Port types, compatibility pairs, routing limits, conduit mass/cost, and fuel constants live under `port_types`, `port_compatibility`, `routing`, and `fuel` in `data/shipbuilding.json`.
 
 ### Add or retune combat data
 
@@ -753,7 +926,7 @@ Valid categories are `reactor`, `engine`, `shield`, `weapon`, `armor`, and `util
 
 ### Add a hull
 
-Add base stats to `data/hulls.json`, then add a graph budget and default frame to `data/shipbuilding.json`. `slots` and `default_loadout` in `hulls.json` remain the legacy v1 migration and stock-identity source; `default_frames` drives stock graph generation and v1-to-v2 migration:
+Add base stats to `data/hulls.json`, then add a graph budget and default frame to `data/shipbuilding.json`. `slots` and `default_loadout` in `hulls.json` remain the legacy v1 migration and stock-identity source; `default_frames` drives stock graph generation and legacy v1 migration into v4 blueprints:
 
 ```json
 {
@@ -855,6 +1028,9 @@ The prototype is a foundation, not the full game. The highest-leverage next step
 - Ships use primitive procedural meshes and no audio.
 - The dry dock is a fixed, deterministic primitive rig shared by every hull class; only its kinematic cradles, clamp arms, and end braces move to fit the current ship AABB/spine. Fixture poses are pure solver outputs with no physics bodies and never alter the ship blueprint, stats, validation, or combat. Individual dock pieces remain primitive approximations rather than authored hero meshes.
 - `FloatingPanel` is currently applied only to the battle command card; the battle log and F3 telemetry panel remain fixed HUD elements.
+- Fuel is a design-time resource: combat does not burn, refuel, or resupply fuel, and no strategic fuel logistics exist. Delta-v depends on connected fuel capacity and engine Isp.
+- Resource connectivity is graph-theoretic (adjacent port pairing plus deterministic link routing). There is no per-part flow, priority, brownout, pipe-capacity, or real-time conduit simulation; aggregate power deficit remains the only blocking power-balance error.
+- Conduit links and port markers are primitive colored line/marker visuals. They communicate routing and compatibility but are not authored cable meshes or animated flow effects.
 - Balance and pacing are initial values intended for iteration, not final tuning.
 - There is one arena (`Derelict Reach`) with data-driven spawn layouts for the supported mode sizes; there is no map selection.
 
@@ -866,11 +1042,12 @@ The headless test suite runs two scripts; a separate interactive GUI harness ver
 .\run.ps1 -Mode test
 ```
 
-- `tests/smoke_test.gd` — **325** data, formula, validation, structural, visual, palette, dry-dock, tuning, and roster checks: all prior 320 checks, plus adaptive dry-dock checks for schema parse, AABB/keel-spine extraction, deterministic non-overlapping fixture placement inside rail limits with hull clearance, fixed model/rig constancy across small/medium/large hulls, and retracted fixture clearance.
-- `tests/runtime_smoke.gd` — **256** end-to-end checks: all prior 246 checks, plus squared theme/focus/state coverage, orbital environment composition, persistent dock instance and fixture re-articulation across hull switches, placement-preview validity colors and snap dots, work-area fixture retraction/re-clamp, and the existing camera, command-card, roster, deploy, battle, and post-battle scenarios.
-- `tests/drydock_gui_verification.gd` / `.tscn` — interactive GUI harness run with `Godot_v4.7.2-stable_win64.exe`: **22 checks, 0 failed, 12 captures** under `.userdata/captures/drydock_*.png`, covering the restyled main menu, design library and compare overlay, fleet roster, deploy, Kestrel and Leviathan in the same persistent dock, placement preview, unsaved modal, battle HUD, F3 overlay, and post-battle screen. The harness also audits every visited surface for per-control stylebox overrides and rounded corners.
-- The existing GUI harnesses were re-run on the restyled build: `polish_gui_verification` passed **20 checks, 0 failed, 15 captures**; `fleet_gui_verification` passed **50 checks, 0 failed, 29 captures**; and the legacy `gui_verification` playthrough completed to a finished battle report with 11 detachment events.
+- `tests/smoke_test.gd` — **392** data, formula, validation, structural, visual, palette, dry-dock, tuning, and roster checks (+21 over the 371-check milestone baseline): meter dimensions and grid footprint cells, port compatibility and rejection reasons, adjacent auto-connect, deterministic auto-route, connectivity validation, delta-v, fuel connectivity, stock-design validation, and blueprint v4 link round-trip.
+- `tests/runtime_smoke.gd` — **285** end-to-end checks (+12 over the 273-check milestone baseline): non-adjacent reactor/weapon auto-routing, weapon rejection on a bare girder, blocked-link detection after structure deletion, save/load with links, and fuel tank/engine connectivity.
+- `tests/network_gui_verification.gd` / `.tscn` — interactive GUI harness run with `Godot_v4.7.2-stable_win64.exe`: **11 checks, 0 failed, 8 captures** under `.userdata/captures/network_gui_*.png` and `.userdata/captures/network_gui_verification_report.json`. Covers stock Leviathan scale, meter-size comparisons, yellow power and orange fuel conduits, NETWORK/PORTS toggles, port hover markers, bare-girder weapon rejection, delta-v/connectivity stats, fleet roster, and deploy.
+- `tests/drydock_gui_verification.gd` / `.tscn` — earlier interactive GUI harness run with `Godot_v4.7.2-stable_win64.exe`: **22 checks, 0 failed, 12 captures** under `.userdata/captures/drydock_*.png`, covering the restyled main menu, design library and compare overlay, fleet roster, deploy, Kestrel and Leviathan in the same persistent dock, placement preview, unsaved modal, battle HUD, F3 overlay, and post-battle screen. The harness also audits every visited surface for per-control stylebox overrides and rounded corners.
+- Earlier GUI harnesses from the restyle milestone: `polish_gui_verification` passed **20 checks, 0 failed, 15 captures**; `fleet_gui_verification` passed **50 checks, 0 failed, 29 captures**; and the legacy `gui_verification` playthrough completed to a finished battle report with 11 detachment events.
 
 ## Changelog
 
-See `CHANGELOG.md`. Latest entry: 0.8.0 orbital dry-dock and squared industrial UI restyle milestone (single shared zero-radius theme, persistent fixed dry-dock rig with adaptive kinematic fixtures, orbital planet/starfield environment, placement preview and parts tray, and extended formula/runtime/GUI verification).
+See `CHANGELOG.md`. Latest entry: 0.9.0 realistic meter-dimensioned part catalog, typed port compatibility, power/fuel connectivity with deterministic auto-routing, design-time fuel and delta-v, blueprint v4 link serialization, and extended formula/runtime/GUI verification.

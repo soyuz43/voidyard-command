@@ -1,6 +1,8 @@
 class_name ShipCalculator
 extends RefCounted
 
+const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_network.gd")
+
 const CATEGORY_ORDER := ["reactor", "engine", "shield", "weapon", "armor", "utility"]
 const CATEGORY_LABELS := {
 	"reactor": "Reactor",
@@ -187,7 +189,7 @@ static func calculate(hull: Dictionary, assignments: Dictionary, components: Dic
 				"base_range": float(component.get("range", 0.0)),
 				"range": float(component.get("range", 0.0)),
 				"projectile_speed": float(component.get("projectile_speed", 140.0)),
-				"base_accuracy": float(component.get("accuracy", 0.85)),
+				"base_accuracy": float(component.get("accuracy", 0.0)),
 				"accuracy": 0.0,
 				"color": str(component.get("color", "palette:fx.muzzle"))
 			})
@@ -358,6 +360,7 @@ static func calculate_graph(hull: Dictionary, source, components: Dictionary, co
 	var damage_types: Dictionary = combat.get("damage_types", {})
 	var defense_config: Dictionary = combat.get("defense", {})
 	var load_result := LoadSolver.solve(source, components, data, combat)
+	var network := ResourceNetworkScript.analyze(source, components, data)
 	var resolved_modules: Array = load_result.get("resolved_modules", [])
 	var valid_assignments: Dictionary = {}
 	var assigned_modules: Array[Dictionary] = []
@@ -475,7 +478,7 @@ static func calculate_graph(hull: Dictionary, source, components: Dictionary, co
 				"base_range": float(component.get("range", 0.0)),
 				"range": float(component.get("range", 0.0)),
 				"projectile_speed": float(component.get("projectile_speed", 140.0)),
-				"base_accuracy": float(component.get("accuracy", 0.85)),
+				"base_accuracy": float(component.get("accuracy", 0.0)),
 				"accuracy": 0.0,
 				"color": str(component.get("color", "palette:fx.muzzle"))
 			})
@@ -564,11 +567,27 @@ static func calculate_graph(hull: Dictionary, source, components: Dictionary, co
 		var length := SkeletonGraph.array_to_vector(first.get("pos", [])).distance_to(SkeletonGraph.array_to_vector(second.get("pos", [])))
 		edge_build_time += length * float(construction.get("girder_build_seconds_per_length", 0.0))
 	var panel_build_time := float(load_result.get("panel_result", {}).get("area", 0.0)) * float(construction.get("panel_build_seconds_per_area", 0.0))
-	var total_cost: int = int(hull.get("base_cost", 0)) + component_cost + roundi(float(load_result.get("edge_cost", 0.0)) + float(load_result.get("panel_cost", 0.0)))
+	var total_cost: int = int(hull.get("base_cost", 0)) + component_cost + roundi(float(load_result.get("edge_cost", 0.0)) + float(load_result.get("panel_cost", 0.0)) + float(load_result.get("link_cost", 0.0)))
 	var total_build_time: float = float(hull.get("build_time", 0.0)) + component_build_time + edge_build_time + panel_build_time
 	var budget := MaterialLibrary.get_hull_budget(str(hull.get("id", "")), data)
 	var slots_total := int(budget.get("max_module_slots", 0))
 	var slots_filled := assigned_modules.size()
+	var usable_fuel := float(network.get("usable_fuel", 0.0))
+	var weighted_isp := float(network.get("weighted_isp", 0.0))
+	var delta_v := ResourceNetworkScript.compute_delta_v(total_mass, usable_fuel, weighted_isp, data)
+	var connectivity_summary := {
+		"power_consumer_count": int(network.get("power_consumer_count", 0)),
+		"powered_consumer_count": int(network.get("powered_consumer_count", 0)),
+		"fuel_connected": bool(network.get("fuel_connected", false)),
+		"total_fuel_capacity": float(network.get("total_fuel_capacity", 0.0)),
+		"usable_fuel": usable_fuel,
+		"engine_count": int(network.get("engine_count", 0)),
+		"connected_engine_count": int(network.get("connected_engine_count", 0)),
+		"adjacent_connection_count": (network.get("adjacent_connections", []) as Array).size(),
+		"active_link_count": (network.get("active_links", []) as Array).size(),
+		"blocked_link_count": (network.get("blocked_links", []) as Array).size(),
+		"warning_count": (network.get("warnings", []) as Array).size()
+	}
 	return {
 		"graph_mode": true,
 		"hull_id": str(hull.get("id", "")),
@@ -603,6 +622,7 @@ static func calculate_graph(hull: Dictionary, source, components: Dictionary, co
 		"edge_mass": float(load_result.get("edge_mass", 0.0)),
 		"panel_mass": float(load_result.get("panel_mass", 0.0)),
 		"module_mass": float(load_result.get("module_mass", 0.0)),
+		"link_mass": float(load_result.get("link_mass", 0.0)),
 		"thrust": thrust,
 		"thrust_vector": thrust_vector,
 		"thrust_to_mass_ratio": thrust_to_mass_ratio,
@@ -624,7 +644,17 @@ static func calculate_graph(hull: Dictionary, source, components: Dictionary, co
 		"shield_regen": effective_shield_regen,
 		"hull_repair": hull_repair,
 		"cost": total_cost,
+		"link_cost": float(load_result.get("link_cost", 0.0)),
 		"build_time": total_build_time,
+		"fuel_capacity": float(network.get("total_fuel_capacity", 0.0)),
+		"usable_fuel": usable_fuel,
+		"fuel_mass": usable_fuel,
+		"wet_mass": total_mass + usable_fuel,
+		"fuel_connected": bool(network.get("fuel_connected", false)),
+		"weighted_isp": weighted_isp,
+		"delta_v": delta_v,
+		"connectivity": connectivity_summary,
+		"resource_warnings": (network.get("warnings", []) as Array).duplicate(),
 		"load_result": load_result,
 		"edge_results": load_result.get("edge_results", []),
 		"max_stress_ratio": float(load_result.get("max_stress_ratio", 0.0)),
@@ -695,6 +725,10 @@ static func validate_graph(hull: Dictionary, stats: Dictionary, source, shipbuil
 		warnings.append("Low thrust-to-mass ratio. The ship will be very slow.")
 	if int(stats.get("panel_count", 0)) == 0:
 		warnings.append("No hull panels installed. Armor is limited to mounted armor modules.")
+	for raw_warning in stats.get("resource_warnings", []):
+		var warning := str(raw_warning)
+		if not warning.is_empty() and not warnings.has(warning):
+			warnings.append(warning)
 	var load_result: Dictionary = stats.get("load_result", {})
 	for warning in load_result.get("warnings", []):
 		if not warnings.has(str(warning)):
@@ -703,7 +737,8 @@ static func validate_graph(hull: Dictionary, stats: Dictionary, source, shipbuil
 		"errors": errors,
 		"warnings": warnings,
 		"valid": errors.is_empty(),
-		"connectivity": connectivity
+		"connectivity": connectivity,
+		"resource_connectivity": stats.get("connectivity", {})
 	}
 
 static func _graph_array(source, key: String) -> Array:
