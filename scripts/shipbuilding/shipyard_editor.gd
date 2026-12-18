@@ -115,6 +115,8 @@ var _last_mouse: Vector2 = Vector2.ZERO
 var _status_banner: Label
 var _last_debug_counts: Dictionary = {}
 var _last_visual_result: Dictionary = {}
+var _subsystem_highlight_restore: Array[Dictionary] = []
+var _subsystem_highlight_id: String = ""
 var _placement_preview_root: Node3D
 var _placement_preview_mesh: MeshInstance3D
 var _placement_preview_dots: Array[MeshInstance3D] = []
@@ -255,6 +257,12 @@ func set_design(p_design: ShipDesign) -> void:
 	_last_preview_feedback = ""
 	selection_type = ""
 	selection_id = ""
+	_clear_subsystem_highlight()
+	hover_type = ""
+	hover_id = ""
+	if not hover_text.is_empty():
+		hover_text = ""
+		hover_changed.emit(hover_text)
 	xray_enabled = design != null and bool(design.volumetric)
 	explode_amount = VOLUMETRIC_EXPLODE_DEFAULT if xray_enabled else 0.0
 	_rebuild_visuals()
@@ -388,6 +396,181 @@ func select_object(object_type: String, object_id: String) -> void:
 		_rebuild_visuals()
 	_sync_port_indicator_visibility()
 	selection_changed.emit(selection_type, selection_id)
+
+func get_subsystem_order() -> Array[String]:
+	var result: Array[String] = []
+	var subsystems: Dictionary = config.get("subsystems", {})
+	var raw_order = subsystems.get("order", [])
+	if raw_order is Array:
+		for entry in raw_order:
+			result.append(str(entry))
+	if result.is_empty():
+		var definitions = subsystems.get("definitions", {})
+		if definitions is Dictionary:
+			for key in (definitions as Dictionary).keys():
+				result.append(str(key))
+			result.sort()
+	return result
+
+func get_subsystem_label(subsystem_id: String) -> String:
+	var definitions: Dictionary = config.get("subsystems", {}).get("definitions", {})
+	var definition = definitions.get(subsystem_id, {})
+	if definition is Dictionary and not (definition as Dictionary).is_empty():
+		return str((definition as Dictionary).get("label", subsystem_id.capitalize()))
+	return subsystem_id.capitalize()
+
+func get_component_subsystem(component_id: String) -> String:
+	if component_id.is_empty():
+		return ""
+	var definitions: Dictionary = config.get("subsystems", {}).get("definitions", {})
+	var order := get_subsystem_order()
+	for subsystem_id in order:
+		var definition: Dictionary = definitions.get(subsystem_id, {})
+		var components = definition.get("components", [])
+		if components is Array and (components as Array).has(component_id):
+			return subsystem_id
+	var component: Dictionary = Catalog.get_component(component_id)
+	var category := str(component.get("category", ""))
+	if category.is_empty():
+		return ""
+	for subsystem_id in order:
+		var definition: Dictionary = definitions.get(subsystem_id, {})
+		var categories = definition.get("categories", [])
+		if categories is Array and (categories as Array).has(category):
+			return subsystem_id
+	return ""
+
+func get_module_subsystem(module_id: String) -> String:
+	if module_id.is_empty():
+		return ""
+	var module := _module_from_graph(module_id) if _graph != null else {}
+	if module.is_empty() and design != null:
+		for raw_module in design.modules:
+			if raw_module is Dictionary and str((raw_module as Dictionary).get("id", "")) == module_id:
+				module = raw_module as Dictionary
+				break
+	if module.is_empty():
+		return ""
+	return get_component_subsystem(str(module.get("type", "")))
+
+func get_modules_in_subsystem(subsystem_id: String) -> Array[String]:
+	var result: Array[String] = []
+	if subsystem_id.is_empty():
+		return result
+	var source_modules: Array = []
+	if _graph != null:
+		source_modules = _graph.modules
+	elif design != null:
+		source_modules = design.modules
+	for raw_module in source_modules:
+		if not (raw_module is Dictionary):
+			continue
+		var module: Dictionary = raw_module
+		var module_id := str(module.get("id", ""))
+		if module_id.is_empty():
+			continue
+		if get_component_subsystem(str(module.get("type", ""))) == subsystem_id:
+			result.append(module_id)
+	result.sort()
+	return result
+
+func get_hovered_subsystem() -> String:
+	if hover_type != "module" or hover_id.is_empty():
+		return ""
+	return get_module_subsystem(hover_id)
+
+func get_highlighted_subsystem() -> String:
+	return _subsystem_highlight_id
+
+func get_subsystem_highlight_kind(module_id: String) -> String:
+	if _subsystem_highlight_id.is_empty() or module_id.is_empty():
+		return ""
+	var module_nodes: Dictionary = _last_visual_result.get("module_nodes", {})
+	var holder = module_nodes.get(module_id, null)
+	if not (holder is Node3D) or not is_instance_valid(holder):
+		return ""
+	return _subsystem_highlight_kind_on_holder(holder as Node3D)
+
+func _subsystem_highlight_kind_on_holder(holder: Node3D) -> String:
+	if holder == null:
+		return ""
+	for child in holder.get_children():
+		if child is MeshInstance3D:
+			var kind := str((child as MeshInstance3D).get_meta("subsystem_highlight", ""))
+			if not kind.is_empty():
+				return kind
+		elif child is Node3D:
+			var nested := _subsystem_highlight_kind_on_holder(child as Node3D)
+			if not nested.is_empty():
+				return nested
+	return ""
+
+func _clear_subsystem_highlight() -> void:
+	for raw_entry in _subsystem_highlight_restore:
+		if not (raw_entry is Dictionary):
+			continue
+		var entry: Dictionary = raw_entry
+		var instance = entry.get("instance", null)
+		if instance is MeshInstance3D and is_instance_valid(instance):
+			var mesh_instance: MeshInstance3D = instance
+			mesh_instance.material_override = entry.get("material", null)
+			mesh_instance.remove_meta("subsystem_highlight")
+			mesh_instance.remove_meta("subsystem_highlight_id")
+	_subsystem_highlight_restore.clear()
+	_subsystem_highlight_id = ""
+
+func _apply_subsystem_highlight(subsystem_id: String) -> void:
+	_clear_subsystem_highlight()
+	if subsystem_id.is_empty() or _last_visual_result.is_empty():
+		return
+	var module_nodes: Dictionary = _last_visual_result.get("module_nodes", {})
+	if module_nodes.is_empty():
+		return
+	var matched_material := _make_subsystem_highlight_material(PaletteData.color("ship.hover"), 0.85)
+	var dim_material := _make_subsystem_highlight_material(PaletteData.color("ship.marker.muted"), 0.08)
+	var matched_lookup := {}
+	for module_id in get_modules_in_subsystem(subsystem_id):
+		matched_lookup[module_id] = true
+	var applied := false
+	for raw_module_id in module_nodes.keys():
+		var module_id := str(raw_module_id)
+		var holder = module_nodes[raw_module_id]
+		if not (holder is Node3D) or not is_instance_valid(holder):
+			continue
+		var kind := "matched" if matched_lookup.has(module_id) else "dim"
+		var material: StandardMaterial3D = matched_material if kind == "matched" else dim_material
+		if _apply_subsystem_material_recursive(holder as Node3D, material, subsystem_id, kind):
+			applied = true
+	if applied:
+		_subsystem_highlight_id = subsystem_id
+
+func _apply_subsystem_material_recursive(node: Node3D, material: StandardMaterial3D, subsystem_id: String, kind: String) -> bool:
+	var touched := false
+	for child in node.get_children():
+		if child is MeshInstance3D:
+			var mesh_instance: MeshInstance3D = child
+			_subsystem_highlight_restore.append({
+				"instance": mesh_instance,
+				"material": mesh_instance.material_override
+			})
+			mesh_instance.material_override = material
+			mesh_instance.set_meta("subsystem_highlight", kind)
+			mesh_instance.set_meta("subsystem_highlight_id", subsystem_id)
+			touched = true
+		elif child is Node3D:
+			if _apply_subsystem_material_recursive(child as Node3D, material, subsystem_id, kind):
+				touched = true
+	return touched
+
+func _make_subsystem_highlight_material(color: Color, emission_energy: float) -> StandardMaterial3D:
+	var material := StandardMaterial3D.new()
+	material.albedo_color = color
+	material.metallic = 0.35
+	material.roughness = 0.35
+	material.emission_enabled = emission_energy > 0.0
+	material.emission = color
+	material.emission_energy_multiplier = emission_energy
+	return material
 
 func show_selected_part_preview(screen_position: Vector2 = Vector2(-1.0, -1.0)) -> Dictionary:
 	if design == null or read_only or not _is_placement_tool(active_tool):
@@ -1145,17 +1328,11 @@ func _handle_left_click(screen_position: Vector2) -> void:
 		return
 	var hit := hit_test(screen_position)
 	if read_only:
-		if hit.is_empty():
-			clear_selection()
-		else:
-			select_object(str(hit.get("type", "")), str(hit.get("id", "")))
+		_handle_selection_click(hit)
 		return
 	match active_tool:
 		TOOL_SELECT:
-			if hit.is_empty():
-				clear_selection()
-			else:
-				select_object(str(hit.get("type", "")), str(hit.get("id", "")))
+			_handle_selection_click(hit)
 		TOOL_DELETE:
 			if not hit.is_empty():
 				select_object(str(hit.get("type", "")), str(hit.get("id", "")))
@@ -1189,45 +1366,103 @@ func _handle_left_click(screen_position: Vector2) -> void:
 		_:
 			pass
 
+func _handle_selection_click(hit: Dictionary) -> void:
+	if hit.is_empty():
+		clear_selection()
+		return
+	var hit_type := str(hit.get("type", ""))
+	var hit_id := str(hit.get("id", ""))
+	if hit_type == "port" and selection_type == "panel":
+		if str(hit.get("host_type", "")) == "panel" and str(hit.get("host_id", "")) == selection_id:
+			clear_selection()
+			return
+	if hit_type == "panel" and selection_type == "panel" and selection_id == hit_id:
+		clear_selection()
+		return
+	select_object(hit_type, hit_id)
+
 func hit_test(screen_position: Vector2) -> Dictionary:
 	if _graph == null or _camera == null:
 		return {}
 	if active_tool == TOOL_MODULE or active_tool == TOOL_LINK or active_tool == TOOL_SELECT:
-		var best_port := {}
-		var best_port_distance := 16.0 if active_tool == TOOL_MODULE or active_tool == TOOL_LINK else 11.0
-		var best_port_id := ""
-		for target in _port_targets:
-			var marker = target.get("marker", null)
-			if marker is MeshInstance3D and not (marker as MeshInstance3D).visible:
-				continue
-			if active_tool == TOOL_LINK and str(target.get("resource_type", "")).is_empty():
-				continue
-			var projected := _camera.unproject_position(target.get("position", Vector3.ZERO))
-			var distance := projected.distance_to(screen_position)
-			var target_id := str(target.get("id", ""))
-			if distance <= best_port_distance and (best_port.is_empty() or absf(distance - best_port_distance) <= 0.001 and target_id < best_port_id):
-				best_port_distance = distance
-				best_port = target
-				best_port_id = target_id
+		var best_port := _hit_test_ports(screen_position)
 		if not best_port.is_empty():
-			var host_type := str(best_port.get("host_type", ""))
-			var host_id := str(best_port.get("host_id", ""))
-			return {
-				"type": "port",
-				"id": str(best_port.get("id", "")),
-				"host_type": host_type,
-				"host_id": host_id,
-				"node_id": host_id if host_type == "node" else "",
-				"port_id": str(best_port.get("port_id", "")),
-				"port_type": str(best_port.get("type", "")),
-				"resource_type": str(best_port.get("resource_type", "")),
-				"capacity": float(best_port.get("capacity", 0.0)),
-				"face": str(best_port.get("face", "")),
-				"normal": best_port.get("normal", Vector3.RIGHT),
-				"position": best_port.get("position", Vector3.ZERO)
-			}
+			return best_port
 		if active_tool == TOOL_LINK:
 			return {}
+	if active_tool == TOOL_SELECT or active_tool == TOOL_DELETE:
+		var part_hit := _pick_part_at_screen(screen_position)
+		if not part_hit.is_empty():
+			return part_hit
+		return _hit_test_nodes_and_edges(screen_position)
+	return _hit_test_placement(screen_position)
+
+func _hit_test_ports(screen_position: Vector2) -> Dictionary:
+	var best_port := {}
+	var best_port_distance := 16.0 if active_tool == TOOL_MODULE or active_tool == TOOL_LINK else 11.0
+	var best_port_id := ""
+	for target in _port_targets:
+		var marker = target.get("marker", null)
+		if marker is MeshInstance3D and not (marker as MeshInstance3D).visible:
+			continue
+		if active_tool == TOOL_LINK and str(target.get("resource_type", "")).is_empty():
+			continue
+		var projected := _camera.unproject_position(target.get("position", Vector3.ZERO))
+		var distance := projected.distance_to(screen_position)
+		var target_id := str(target.get("id", ""))
+		if distance <= best_port_distance and (best_port.is_empty() or absf(distance - best_port_distance) <= 0.001 and target_id < best_port_id):
+			best_port_distance = distance
+			best_port = target
+			best_port_id = target_id
+	if best_port.is_empty():
+		return {}
+	var host_type := str(best_port.get("host_type", ""))
+	var host_id := str(best_port.get("host_id", ""))
+	return {
+		"type": "port",
+		"id": str(best_port.get("id", "")),
+		"host_type": host_type,
+		"host_id": host_id,
+		"node_id": host_id if host_type == "node" else "",
+		"port_id": str(best_port.get("port_id", "")),
+		"port_type": str(best_port.get("type", "")),
+		"resource_type": str(best_port.get("resource_type", "")),
+		"capacity": float(best_port.get("capacity", 0.0)),
+		"face": str(best_port.get("face", "")),
+		"normal": best_port.get("normal", Vector3.RIGHT),
+		"position": best_port.get("position", Vector3.ZERO)
+	}
+
+func _hit_test_nodes_and_edges(screen_position: Vector2) -> Dictionary:
+	var best_node := ""
+	var best_node_distance := 12.0
+	for node in _graph.nodes:
+		var world := SkeletonGraph.array_to_vector(node.get("pos", []))
+		var projected := _camera.unproject_position(world)
+		var distance := projected.distance_to(screen_position)
+		if distance <= best_node_distance:
+			best_node_distance = distance
+			best_node = str(node.get("id", ""))
+	if not best_node.is_empty():
+		return {"type": "node", "id": best_node}
+	var best_edge := ""
+	var best_edge_distance := 9.0
+	for edge in _graph.edges:
+		var first := _graph.get_node(str(edge.get("a", "")))
+		var second := _graph.get_node(str(edge.get("b", "")))
+		if first.is_empty() or second.is_empty():
+			continue
+		var first_screen := _camera.unproject_position(SkeletonGraph.array_to_vector(first.get("pos", [])))
+		var second_screen := _camera.unproject_position(SkeletonGraph.array_to_vector(second.get("pos", [])))
+		var distance := _point_segment_distance(screen_position, first_screen, second_screen)
+		if distance <= best_edge_distance:
+			best_edge_distance = distance
+			best_edge = str(edge.get("id", ""))
+	if not best_edge.is_empty():
+		return {"type": "edge", "id": best_edge}
+	return {}
+
+func _hit_test_placement(screen_position: Vector2) -> Dictionary:
 	var best_node := ""
 	var best_node_distance := 12.0
 	for node in _graph.nodes:
@@ -1259,14 +1494,6 @@ func hit_test(screen_position: Vector2) -> Dictionary:
 		return {"type": "edge", "id": best_edge}
 	if active_tool == TOOL_PANEL and best_edge.is_empty():
 		return {}
-	if not best_edge.is_empty() and active_tool == TOOL_SELECT:
-		var edge := _graph.get_edge(best_edge)
-		var edge_a := _graph.get_node(str(edge.get("a", "")))
-		var edge_b := _graph.get_node(str(edge.get("b", "")))
-		if not edge_a.is_empty() and not edge_b.is_empty():
-			var midpoint := (SkeletonGraph.array_to_vector(edge_a.get("pos", [])) + SkeletonGraph.array_to_vector(edge_b.get("pos", []))) * 0.5
-			if _camera.unproject_position(midpoint).distance_to(screen_position) <= 9.0:
-				return {"type": "edge", "id": best_edge}
 	var best_panel := ""
 	var best_panel_distance := 12.0
 	for raw_panel in _graph.panels:
@@ -1296,6 +1523,231 @@ func hit_test(screen_position: Vector2) -> Dictionary:
 	if not best_module.is_empty():
 		return {"type": "module", "id": best_module}
 	return {}
+
+func _pick_part_at_screen(screen_position: Vector2) -> Dictionary:
+	if _camera == null or _graph == null:
+		return {}
+	var panel_nodes: Dictionary = _last_visual_result.get("panel_nodes", {})
+	var module_nodes: Dictionary = _last_visual_result.get("module_nodes", {})
+	if panel_nodes.is_empty() and module_nodes.is_empty():
+		return _pick_part_center_fallback(screen_position)
+	var origin := _camera.project_ray_origin(screen_position)
+	var direction := _camera.project_ray_normal(screen_position)
+	if direction.length_squared() <= 0.000001:
+		return {}
+	direction = direction.normalized()
+	var panel_hits := _raycast_part_holders(panel_nodes, origin, direction)
+	var module_hits := _raycast_part_holders(module_nodes, origin, direction)
+	var shell_ids := _shell_panel_ids()
+	var has_shell := not shell_ids.is_empty()
+	if xray_enabled:
+		var module_id := _closest_ray_hit_id(module_hits)
+		if not module_id.is_empty():
+			return {"type": "module", "id": module_id}
+		var interior_panel := _closest_ray_hit_id(panel_hits, shell_ids, true)
+		if not interior_panel.is_empty():
+			return {"type": "panel", "id": interior_panel}
+		var shell_panel := _closest_ray_hit_id(panel_hits, shell_ids, false)
+		if not shell_panel.is_empty():
+			return {"type": "panel", "id": shell_panel}
+		return {}
+	var resolved_map := _resolved_module_map()
+	var rules: Dictionary = config.get("exposure_rules", {})
+	var best_kind := ""
+	var best_id := ""
+	var best_distance := INF
+	for raw_module_id in module_hits.keys():
+		var module_id := str(raw_module_id)
+		if has_shell:
+			var exposure := _exposure_for_module_entry(resolved_map.get(module_id, {}), rules)
+			if exposure == "internal" or exposure == "armor":
+				continue
+		var distance := float((module_hits[raw_module_id] as Dictionary).get("distance", INF))
+		if distance < best_distance - 0.0001 or (absf(distance - best_distance) <= 0.0001 and module_id < best_id):
+			best_distance = distance
+			best_kind = "module"
+			best_id = module_id
+	for raw_panel_id in panel_hits.keys():
+		var panel_id := str(raw_panel_id)
+		if has_shell and not shell_ids.has(panel_id):
+			continue
+		var distance := float((panel_hits[raw_panel_id] as Dictionary).get("distance", INF))
+		if distance < best_distance - 0.0001:
+			best_distance = distance
+			best_kind = "panel"
+			best_id = panel_id
+	if best_kind.is_empty() or best_id.is_empty():
+		return {}
+	return {"type": best_kind, "id": best_id}
+
+func _pick_part_center_fallback(screen_position: Vector2) -> Dictionary:
+	if xray_enabled:
+		var xray_module := _projected_module_hit(screen_position)
+		if not xray_module.is_empty():
+			return xray_module
+	var best_panel := ""
+	var best_panel_distance := 12.0
+	for raw_panel in _graph.panels:
+		var panel: Dictionary = raw_panel
+		var center := _panel_center(panel)
+		var distance := _camera.unproject_position(center).distance_to(screen_position)
+		if distance <= best_panel_distance:
+			best_panel_distance = distance
+			best_panel = str(panel.get("id", ""))
+	if not best_panel.is_empty():
+		return {"type": "panel", "id": best_panel}
+	return _projected_module_hit(screen_position)
+
+func _projected_module_hit(screen_position: Vector2) -> Dictionary:
+	var best_module := ""
+	var best_module_distance := 14.0
+	for raw_module in ModuleMountSystem.resolve_modules(_graph, Catalog.components, config):
+		var module: Dictionary = raw_module
+		if not bool(module.get("host_valid", false)) or not bool(module.get("component_valid", false)):
+			continue
+		var module_world: Vector3 = module.get("center", Vector3.ZERO)
+		var module_distance := _camera.unproject_position(module_world).distance_to(screen_position)
+		if module_distance <= best_module_distance:
+			best_module_distance = module_distance
+			best_module = str(module.get("id", ""))
+	if best_module.is_empty():
+		return {}
+	return {"type": "module", "id": best_module}
+
+func _raycast_part_holders(holders: Dictionary, origin: Vector3, direction: Vector3) -> Dictionary:
+	var hits := {}
+	for raw_id in holders.keys():
+		var holder = holders[raw_id]
+		if not (holder is Node3D) or not is_instance_valid(holder):
+			continue
+		var holder_node: Node3D = holder
+		var hit := _raycast_holder_meshes(holder_node, origin, direction)
+		if hit.is_empty():
+			continue
+		var id := str(raw_id)
+		var meta_id := str(holder_node.get_meta("panel_id", ""))
+		if not meta_id.is_empty():
+			id = meta_id
+		if not hits.has(id) or float(hit.get("distance", INF)) < float((hits[id] as Dictionary).get("distance", INF)):
+			hits[id] = hit
+	return hits
+
+func _raycast_holder_meshes(holder: Node3D, origin: Vector3, direction: Vector3) -> Dictionary:
+	var best := {}
+	_raycast_holder_mesh_recursive(holder, origin, direction, best)
+	return best
+
+func _raycast_holder_mesh_recursive(node: Node, origin: Vector3, direction: Vector3, best: Dictionary) -> void:
+	for child in node.get_children():
+		if child is MeshInstance3D:
+			var hit := _raycast_mesh_instance(child as MeshInstance3D, origin, direction)
+			if not hit.is_empty() and (best.is_empty() or float(hit.get("distance", INF)) < float(best.get("distance", INF))):
+				best.clear()
+				best.merge(hit)
+		elif child is Node3D:
+			_raycast_holder_mesh_recursive(child, origin, direction, best)
+
+func _raycast_mesh_instance(mesh_instance: MeshInstance3D, origin: Vector3, direction: Vector3) -> Dictionary:
+	if mesh_instance == null or not is_instance_valid(mesh_instance) or mesh_instance.mesh == null:
+		return {}
+	var bounds: AABB = mesh_instance.mesh.get_aabb()
+	if bounds.size.x <= 0.000001 or bounds.size.y <= 0.000001 or bounds.size.z <= 0.000001:
+		return {}
+	var inverse := mesh_instance.global_transform.affine_inverse()
+	var local_origin := inverse * origin
+	var local_direction := inverse.basis * direction
+	var t_min := 0.0
+	var t_max := INF
+	for axis in range(3):
+		var origin_value := local_origin[axis]
+		var direction_value := local_direction[axis]
+		var minimum := bounds.position[axis]
+		var maximum := bounds.end[axis]
+		if absf(direction_value) <= 0.000001:
+			if origin_value < minimum or origin_value > maximum:
+				return {}
+			continue
+		var first := (minimum - origin_value) / direction_value
+		var second := (maximum - origin_value) / direction_value
+		var near_value := minf(first, second)
+		var far_value := maxf(first, second)
+		if near_value > t_min:
+			t_min = near_value
+		t_max = minf(t_max, far_value)
+		if t_min > t_max:
+			return {}
+	if t_max < 0.0 or t_min > t_max:
+		return {}
+	return {"distance": maxf(t_min, 0.0), "position": origin + direction * maxf(t_min, 0.0)}
+
+func _closest_ray_hit_id(hits: Dictionary, filter_ids: Dictionary = {}, require_filter: bool = false) -> String:
+	var best_id := ""
+	var best_distance := INF
+	for raw_id in hits.keys():
+		var id := str(raw_id)
+		if not filter_ids.is_empty():
+			var present := filter_ids.has(id)
+			if require_filter != present:
+				continue
+		var distance := float((hits[raw_id] as Dictionary).get("distance", INF))
+		if distance < best_distance - 0.0001 or (absf(distance - best_distance) <= 0.0001 and id < best_id):
+			best_distance = distance
+			best_id = id
+	return best_id
+
+func _shell_panel_ids() -> Dictionary:
+	var result := {}
+	var panel_nodes: Dictionary = _last_visual_result.get("panel_nodes", {})
+	if not panel_nodes.is_empty():
+		for raw_id in panel_nodes.keys():
+			var holder = panel_nodes[raw_id]
+			if holder is Node3D and bool((holder as Node3D).get_meta("shell", false)):
+				result[str(raw_id)] = true
+		return result
+	if _graph != null:
+		for raw_panel in _graph.panels:
+			if raw_panel is Dictionary and bool((raw_panel as Dictionary).get("shell", false)):
+				result[str((raw_panel as Dictionary).get("id", ""))] = true
+	return result
+
+func _resolved_module_map() -> Dictionary:
+	var result := {}
+	for raw_entry in ModuleMountSystem.resolve_modules(_graph, Catalog.components, config):
+		if not (raw_entry is Dictionary):
+			continue
+		var entry: Dictionary = raw_entry
+		if not bool(entry.get("host_valid", false)) or not bool(entry.get("component_valid", false)):
+			continue
+		result[str(entry.get("id", ""))] = entry
+	return result
+
+func _exposure_for_module_entry(entry: Dictionary, rules: Dictionary) -> String:
+	if entry.is_empty():
+		return ""
+	var exposure := str(entry.get("exposure", "")).to_lower()
+	if not exposure.is_empty():
+		return exposure
+	var component_id := str(entry.get("type", ""))
+	var category := str(entry.get("category", ""))
+	if category.is_empty():
+		category = str(Catalog.get_component(component_id).get("category", ""))
+	if _text_array_contains(rules.get("armor_categories", []), category):
+		return "armor"
+	if _text_array_contains(rules.get("external_components", []), component_id):
+		return "external"
+	if _text_array_contains(rules.get("through_hull_components", []), component_id) or _text_array_contains(rules.get("through_hull_categories", []), category):
+		return "through_hull"
+	if _text_array_contains(rules.get("internal_components", []), component_id) or _text_array_contains(rules.get("internal_categories", []), category):
+		return "internal"
+	return ""
+
+func _text_array_contains(raw_values, needle: String) -> bool:
+	if needle.is_empty() or not (raw_values is Array):
+		return false
+	for raw_value in raw_values:
+		if str(raw_value) == needle:
+			return true
+	return false
 
 func _update_hover(screen_position: Vector2) -> void:
 	var hit := hit_test(screen_position)
@@ -1390,6 +1842,7 @@ func _update_status_banner() -> void:
 func _rebuild_visuals() -> void:
 	if _visual_root == null:
 		return
+	_clear_subsystem_highlight()
 	_clear_children(_grid_root)
 	_clear_children(_visual_root)
 	_clear_children(_debug_root)
@@ -1412,6 +1865,7 @@ func _rebuild_visuals() -> void:
 	_update_ship_bounds_from_visuals()
 	_rebuild_dry_dock_if_needed()
 	_update_camera_bounds()
+	_apply_subsystem_highlight(get_hovered_subsystem())
 
 func _refresh_work_plane_visuals() -> void:
 	if debug_enabled:
@@ -2234,6 +2688,7 @@ func _refresh_ship_visuals() -> bool:
 	var holder = _last_visual_result.get("holder", null)
 	if not (holder is Node3D) or not is_instance_valid(holder) or (holder as Node3D).get_parent() != _visual_root:
 		return false
+	_clear_subsystem_highlight()
 	var refreshed: Dictionary = ShipVisualBuilderScript.refresh(holder, _last_visual_result, {
 		"design": design,
 		"config": config,
@@ -2254,6 +2709,7 @@ func _refresh_ship_visuals() -> bool:
 		return false
 	refreshed["holder"] = holder
 	_last_visual_result = refreshed
+	_apply_subsystem_highlight(get_hovered_subsystem())
 	return true
 
 func get_visual_result() -> Dictionary:
