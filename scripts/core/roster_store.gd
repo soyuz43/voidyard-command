@@ -34,6 +34,7 @@ var _last_design_id: String = ""
 var _last_fleet_id: String = ""
 var _last_enemy_fleet_id: String = ""
 var _command_card_state: Dictionary = {}
+var _shipyard_view_prefs: Dictionary = {}
 
 func _ready() -> void:
 	reload_all()
@@ -95,6 +96,7 @@ func _load_session() -> void:
 	_last_fleet_id = ""
 	_last_enemy_fleet_id = ""
 	_command_card_state = {}
+	_shipyard_view_prefs = _normalize_shipyard_view_prefs({})
 	if not FileAccess.file_exists(session_path):
 		return
 	var parsed = JSON.parse_string(FileAccess.get_file_as_string(session_path))
@@ -105,6 +107,8 @@ func _load_session() -> void:
 		_last_enemy_fleet_id = str(session.get("last_enemy_fleet_id", ""))
 		if session.get("command_card", {}) is Dictionary:
 			_command_card_state = _normalize_command_card_state(session.get("command_card", {}))
+		if session.get("shipyard_view", {}) is Dictionary:
+			_shipyard_view_prefs = _normalize_shipyard_view_prefs(session.get("shipyard_view", {}))
 
 func _load_user_designs() -> void:
 	user_designs.clear()
@@ -1531,8 +1535,39 @@ func save_session() -> bool:
 		"last_design_id": _last_design_id,
 		"last_fleet_id": _last_fleet_id,
 		"last_enemy_fleet_id": _last_enemy_fleet_id,
-		"command_card": _command_card_state.duplicate(true)
+		"command_card": _command_card_state.duplicate(true),
+		"shipyard_view": _shipyard_view_prefs.duplicate(true)
 	})
+
+func get_shipyard_view_prefs() -> Dictionary:
+	return _normalize_shipyard_view_prefs(_shipyard_view_prefs)
+
+func set_shipyard_view_prefs(prefs: Dictionary, persist: bool = true) -> void:
+	_shipyard_view_prefs = _normalize_shipyard_view_prefs(prefs)
+	if persist:
+		save_session()
+
+func set_shipyard_xray(enabled: bool, persist: bool = true) -> void:
+	_shipyard_view_prefs = _normalize_shipyard_view_prefs(_shipyard_view_prefs)
+	_shipyard_view_prefs["xray"] = enabled
+	_shipyard_view_prefs["xray_user_set"] = true
+	if persist:
+		save_session()
+
+func set_shipyard_explode(amount: float, persist: bool = true) -> void:
+	_shipyard_view_prefs = _normalize_shipyard_view_prefs(_shipyard_view_prefs)
+	_shipyard_view_prefs["explode"] = clampf(amount, 0.0, 2.0)
+	_shipyard_view_prefs["explode_user_set"] = true
+	if persist:
+		save_session()
+
+func _normalize_shipyard_view_prefs(raw: Dictionary) -> Dictionary:
+	return {
+		"xray": bool(raw.get("xray", false)),
+		"explode": clampf(float(raw.get("explode", 0.0)), 0.0, 2.0),
+		"xray_user_set": bool(raw.get("xray_user_set", false)),
+		"explode_user_set": bool(raw.get("explode_user_set", false))
+	}
 
 func get_command_card_state() -> Dictionary:
 	return _command_card_state.duplicate(true)
