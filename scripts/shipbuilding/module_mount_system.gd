@@ -79,6 +79,10 @@ static func resolve_modules(source, components: Dictionary, config: Dictionary =
 			var sizes := PartCatalogScript.dimensions_from_data(component.get("dimensions", {}), Vector3.ONE * grid_unit)
 			var footprint_cells := PartCatalogScript.footprint_cells_for(sizes, grid_unit)
 			var extent := _extent_along_normal(sizes, normal)
+			var protrusion_fraction := _protrusion_fraction_for(resolved_port, component, data)
+			var protrusion := float(resolved_port.get("protrusion", -1.0))
+			if protrusion < 0.0 and protrusion_fraction >= 0.0:
+				protrusion = maxf(extent, 0.0) * clampf(protrusion_fraction, 0.0, 0.95)
 			var site_seat := site_seat_for_port(resolved_port, component, extent, data)
 			var stack_key := _stack_key(host_type, host_id, host_port, normal)
 			prepared.append({
@@ -103,7 +107,8 @@ static func resolve_modules(source, components: Dictionary, config: Dictionary =
 				"exposure": str(resolved_port.get("exposure", "")),
 				"surface": str(resolved_port.get("surface", "")),
 				"reference_site": str(resolved_port.get("reference_site", "")),
-				"protrusion": float(resolved_port.get("protrusion", -1.0)),
+				"protrusion": protrusion,
+				"protrusion_fraction": protrusion_fraction,
 				"host_valid": host_valid,
 				"port_valid": not resolved_port.is_empty()
 			})
@@ -191,6 +196,7 @@ static func resolve_modules(source, components: Dictionary, config: Dictionary =
 					"surface": str(item.get("surface", "")),
 					"reference_site": str(item.get("reference_site", "")),
 					"protrusion": float(item.get("protrusion", -1.0)),
+					"protrusion_fraction": float(item.get("protrusion_fraction", -1.0)),
 					"combat_origin": combat_origin,
 					"combat_center": combat_center,
 					"combat_normal": combat_normal,
@@ -580,15 +586,7 @@ static func site_seat_for_port(port: Dictionary, component: Dictionary, extent: 
 	var exposure := str(port.get("exposure", port.get("site_exposure", ""))).to_lower()
 	if exposure != "through_hull":
 		return 0.0
-	var rules: Dictionary = data.get("exposure_rules", {})
-	var category := str(component.get("category", ""))
-	var component_id := str(component.get("id", ""))
-	var fraction := -1.0
-	if port.has("protrusion_fraction"):
-		fraction = float(port.get("protrusion_fraction", -1.0))
-	if fraction < 0.0:
-		var fractions: Dictionary = rules.get("protrusion_fraction", {})
-		fraction = float(fractions.get(component_id, fractions.get(category, -1.0)))
+	var fraction := _protrusion_fraction_for(port, component, data)
 	var protrusion := -1.0
 	if port.has("protrusion"):
 		protrusion = float(port.get("protrusion", -1.0))
@@ -598,6 +596,19 @@ static func site_seat_for_port(port: Dictionary, component: Dictionary, extent: 
 		return 0.0
 	protrusion = minf(protrusion, maxf(extent, 0.0))
 	return protrusion - maxf(extent, 0.0)
+
+static func _protrusion_fraction_for(port: Dictionary, component: Dictionary, data: Dictionary) -> float:
+	var fraction := -1.0
+	if port.has("protrusion_fraction"):
+		fraction = float(port.get("protrusion_fraction", -1.0))
+	var exposure := str(port.get("exposure", port.get("site_exposure", ""))).to_lower()
+	if fraction < 0.0 and exposure == "through_hull":
+		var rules: Dictionary = data.get("exposure_rules", {})
+		var fractions: Dictionary = rules.get("protrusion_fraction", {})
+		var component_id := str(component.get("id", ""))
+		var category := str(component.get("category", ""))
+		fraction = float(fractions.get(component_id, fractions.get(category, -1.0)))
+	return fraction
 
 static func mount_center(origin: Vector3, normal: Vector3, extent: float, cursor: float, site_seat: float) -> Vector3:
 	var axis := normal.normalized() if normal.length_squared() > 0.000001 else Vector3.RIGHT

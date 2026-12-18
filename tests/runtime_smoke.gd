@@ -76,26 +76,26 @@ func _run() -> void:
 		"Core-only skeleton is blocked until engines and structure are added."
 	)
 
-	var n1: Dictionary = editor.add_node_at_grid(Vector3(0.24, 2.26, 0.12))
+	var n1: Dictionary = editor.add_node_at_grid(Vector3(0.24, 0.26, 0.12))
 	var n1_pos := SkeletonGraph.array_to_vector(n1.get("pos", []))
 	_check(
-		n1_pos.is_equal_approx(Vector3(0.0, 2.5, 0.0)),
+		n1_pos.is_equal_approx(Vector3(0.0, 0.5, 0.0)),
 		"Placed nodes quantize deterministically to the configured 0.5 grid."
 	)
 	_check(
 		int(shipyard._stats.get("node_count", 0)) == 2 and shipyard._stat_labels.get("structure") != null,
 		"Live stats update immediately after placing a node."
 	)
-	var n2: Dictionary = editor.add_node_at_grid(Vector3(2.5, 0.0, 0.0))
-	var n3: Dictionary = editor.add_node_at_grid(Vector3(0.0, -2.5, 0.0))
-	var n4: Dictionary = editor.add_node_at_grid(Vector3(-2.5, 0.0, 0.0))
+	var n2: Dictionary = editor.add_node_at_grid(Vector3(1.0, 0.0, 0.0))
+	var n3: Dictionary = editor.add_node_at_grid(Vector3(0.0, -0.5, 0.0))
+	var n4: Dictionary = editor.add_node_at_grid(Vector3(-1.0, 0.0, 0.0))
 	var n1_id := str(n1.get("id", ""))
 	var n2_id := str(n2.get("id", ""))
 	var n3_id := str(n3.get("id", ""))
 	var n4_id := str(n4.get("id", ""))
 
 	editor.set_depth_offset(1.0)
-	var depth_node: Dictionary = editor.add_node_at_grid(Vector3(1.0, 1.5, 1.0))
+	var depth_node: Dictionary = editor.add_node_at_grid(Vector3(1.0, 0.5, 1.0))
 	_check(
 		absf(editor.depth_offset - 1.0) < 0.001 and absf(SkeletonGraph.array_to_vector(depth_node.get("pos", [])).z - 1.0) < 0.001,
 		"Depth stepping places nodes on an off-plane Z grid layer."
@@ -166,10 +166,10 @@ func _run() -> void:
 	)
 
 	var reactor_a: Dictionary = editor.mount_module(core_id, "fusion_core", "+y")
-	editor.mount_module(core_id, "fusion_core", "+y")
+	editor.mount_module(n2_id, "fusion_core", "+x")
 	var engine_a: Dictionary = editor.mount_module(n2_id, "plasma_drive", "+x")
 	var engine_b: Dictionary = editor.mount_module(n4_id, "plasma_drive", "+y")
-	editor.mount_module(core_id, "deflector_mk1", "-y")
+	editor.mount_module(n4_id, "deflector_mk1", "-y")
 	editor.mount_module(n3_id, "pulse_laser", "+x")
 	editor.mount_module(n3_id, "pulse_laser", "+x")
 	var engine_a_id := str(engine_a.get("id", ""))
@@ -274,7 +274,7 @@ func _run() -> void:
 		"Undo restores the battle-ready graph after redo verification."
 	)
 
-	var orphan: Dictionary = editor.add_node_at_grid(Vector3(0.0, -1.5, 0.0))
+	var orphan: Dictionary = editor.add_node_at_grid(Vector3(0.5, 0.5, 0.0))
 	var orphan_id := str(orphan.get("id", ""))
 	var disconnected_errors := _validation_error_text(shipyard._validation)
 	_check(
@@ -429,10 +429,14 @@ func _run() -> void:
 		"2v2 trial uses graph-derived mass, thrust, and speed."
 	)
 	var stock_enemy_design: ShipDesign = Catalog.make_default_design("bastion_frigate")
+	var stock_enemy_record: Dictionary = RosterStore.get_design_record("stock_bastion_frigate")
+	var stock_enemy_blueprint: Dictionary = stock_enemy_record.get("blueprint", {}) if stock_enemy_record.get("blueprint", {}) is Dictionary else {}
 	_check(
-		battle._enemy_design.nodes.size() == stock_enemy_design.nodes.size()
-		and battle._enemy_design.edges.size() == stock_enemy_design.edges.size(),
-		"Stock enemy remains a default graph-built design."
+		bool(stock_enemy_blueprint.get("volumetric", false))
+		and battle._enemy_design.nodes.size() == (stock_enemy_blueprint.get("nodes", []) as Array).size()
+		and battle._enemy_design.edges.size() == (stock_enemy_blueprint.get("edges", []) as Array).size()
+		and battle._enemy_design.nodes.size() > stock_enemy_design.nodes.size(),
+		"Stock enemy uses the regenerated volumetric stock graph."
 	)
 	var graph_player_ship: ShipController = battle._player_ships[0]
 	_check(
@@ -1308,7 +1312,7 @@ func _run_placement_preview_runtime_checks(shipyard, editor: ShipyardEditor) -> 
 	var snap_dot_count := DryDockBuilderScript.config_int(preview_config, "snap_dot_count", "dry_dock.placement")
 
 	editor.set_tool(ShipyardEditor.TOOL_NODE)
-	var valid_preview: Dictionary = editor.preview_at_world_position(Vector3(3.5, 1.5, editor.depth_offset), {})
+	var valid_preview: Dictionary = editor.preview_at_world_position(Vector3(3.5, 0.5, editor.depth_offset), {})
 	var preview_material: StandardMaterial3D = editor._placement_preview_material
 	var preview_mesh: MeshInstance3D = editor._placement_preview_mesh
 	var dots_visible := editor._placement_preview_dots.size() == snap_dot_count
@@ -2542,6 +2546,23 @@ func _open_paused_battle(main, design: ShipDesign):
 	battle._toggle_pause()
 	return battle
 
+func _open_legacy_enemy_battle(main, design: ShipDesign):
+	var config: Dictionary = RosterStore.build_legacy_trial_config(design.duplicate_design())
+	if not bool(config.get("ok", false)):
+		return await _open_paused_battle(main, design)
+	var legacy_slots: Array = []
+	for raw_slot in config.get("player_slots", []):
+		if raw_slot is Dictionary:
+			legacy_slots.append((raw_slot as Dictionary).duplicate(true))
+	if not legacy_slots.is_empty():
+		config["enemy_slots"] = legacy_slots
+	main._show_battle_config(config)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var battle = main._current_screen
+	battle._toggle_pause()
+	return battle
+
 func _stage_ship(ship: ShipController, point: Vector3, yaw: float = 0.0) -> void:
 	ship.global_position = point
 	ship.rotation.y = yaw
@@ -2911,7 +2932,7 @@ func _scenario_move_to_obstacle(main, trial_design: ShipDesign) -> void:
 
 func _scenario_structural_severing_detachment(main) -> void:
 	var stock_design: ShipDesign = Catalog.make_default_design("bastion_frigate")
-	var battle = await _open_paused_battle(main, stock_design)
+	var battle = await _open_legacy_enemy_battle(main, stock_design)
 	var target: ShipController = battle._enemy_ships[0]
 	var attacker: ShipController = battle._player_ships[0]
 	_stage_ship(target, Vector3.ZERO, 0.0)

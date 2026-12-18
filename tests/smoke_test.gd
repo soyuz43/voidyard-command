@@ -28,6 +28,7 @@ const BlueprintCompilerScript = preload("res://scripts/shipbuilding/blueprint_co
 const BlueprintCommandStackScript = preload("res://scripts/shipbuilding/blueprint_command_stack.gd")
 const BlueprintDocumentScript = preload("res://scripts/shipbuilding/blueprint_document.gd")
 const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_network.gd")
+const HullTemplateGeneratorScript = preload("res://scripts/shipbuilding/hull_template_generator.gd")
 
 class DummyFormationMember:
 	extends RefCounted
@@ -340,6 +341,7 @@ func _initialize() -> void:
 	_run_visual_and_tuning_checks(hulls, components, combat, shipbuilding)
 	_run_palette_and_dry_dock_checks(shipbuilding, components, combat)
 	_run_shipbuilding_foundation_checks(hulls, components, combat, shipbuilding)
+	_run_exposure_and_stock_checks(hulls, components, shipbuilding)
 	_run_resource_network_checks(hulls, components, combat, shipbuilding)
 	_run_roster_formula_checks.call_deferred(hulls, components, combat, shipbuilding)
 
@@ -2138,6 +2140,119 @@ func _issue_codes(issues) -> Array[String]:
 				result.append(str((raw as Dictionary).get("code", "")))
 	return result
 
+func _blocking_issue_codes(issues) -> Array[String]:
+	var result: Array[String] = []
+	if issues is Array:
+		for raw in issues:
+			if raw is Dictionary and bool((raw as Dictionary).get("blocking", false)):
+				var code := str((raw as Dictionary).get("code", ""))
+				if not result.has(code):
+					result.append(code)
+	return result
+
+func _compile_blocking_codes(blueprint: Dictionary, options: Dictionary) -> Array[String]:
+	var result: Dictionary = BlueprintCompilerScript.compile(blueprint, options)
+	return _blocking_issue_codes(result.get("issues", []))
+
+func _mutate_node_site(blueprint: Dictionary, site_id: String, updates: Dictionary) -> bool:
+	for raw_node in blueprint.get("nodes", []):
+		if not (raw_node is Dictionary):
+			continue
+		for raw_site in (raw_node as Dictionary).get("sites", []):
+			if not (raw_site is Dictionary):
+				continue
+			var site: Dictionary = raw_site
+			if str(site.get("id", "")) != site_id:
+				continue
+			for key in updates.keys():
+				site[str(key)] = updates[key]
+			return true
+	return false
+
+func _mutate_panel_site(blueprint: Dictionary, site_id: String, updates: Dictionary) -> bool:
+	for raw_panel in blueprint.get("panels", []):
+		if not (raw_panel is Dictionary):
+			continue
+		for raw_site in (raw_panel as Dictionary).get("sites", []):
+			if not (raw_site is Dictionary):
+				continue
+			var site: Dictionary = raw_site
+			if str(site.get("id", "")) != site_id:
+				continue
+			for key in updates.keys():
+				site[str(key)] = updates[key]
+			return true
+	return false
+
+func _mutate_panel(blueprint: Dictionary, panel_id: String, updates: Dictionary) -> bool:
+	for raw_panel in blueprint.get("panels", []):
+		if not (raw_panel is Dictionary):
+			continue
+		var panel: Dictionary = raw_panel
+		if str(panel.get("id", "")) != panel_id:
+			continue
+		for key in updates.keys():
+			panel[str(key)] = updates[key]
+		return true
+	return false
+
+func _shift_node_site(blueprint: Dictionary, site_id: String, offset: Vector3) -> bool:
+	for raw_node in blueprint.get("nodes", []):
+		if not (raw_node is Dictionary):
+			continue
+		for raw_site in (raw_node as Dictionary).get("sites", []):
+			if not (raw_site is Dictionary):
+				continue
+			var site: Dictionary = raw_site
+			if str(site.get("id", "")) != site_id:
+				continue
+			var current := SkeletonGraphScript.array_to_vector(site.get("world_position", site.get("position", [])))
+			site["world_position"] = SkeletonGraphScript.vector_to_array(current + offset)
+			return true
+	return false
+
+func _shift_panel_site(blueprint: Dictionary, site_id: String, offset: Vector3) -> bool:
+	for raw_panel in blueprint.get("panels", []):
+		if not (raw_panel is Dictionary):
+			continue
+		for raw_site in (raw_panel as Dictionary).get("sites", []):
+			if not (raw_site is Dictionary):
+				continue
+			var site: Dictionary = raw_site
+			if str(site.get("id", "")) != site_id:
+				continue
+			var current := SkeletonGraphScript.array_to_vector(site.get("world_position", site.get("position", [])))
+			site["world_position"] = SkeletonGraphScript.vector_to_array(current + offset)
+			return true
+	return false
+
+func _slot_total(hull: Dictionary) -> int:
+	var total := 0
+	var slots = hull.get("slots", {})
+	if slots is Dictionary:
+		for value in (slots as Dictionary).values():
+			total += int(value)
+	return total
+
+func _stock_blueprint_for(hull_id: String, components: Dictionary, templates: Dictionary) -> Dictionary:
+	var template_value = templates.get(hull_id, {})
+	var template: Dictionary = template_value if template_value is Dictionary else {}
+	var raw_loadout = template.get("stock_loadout", [])
+	var loadout: Array = (raw_loadout as Array).duplicate(true) if raw_loadout is Array else []
+	HullTemplateGeneratorScript.last_error = ""
+	var blueprint: Dictionary = HullTemplateGeneratorScript.generate_blueprint(hull_id, components, {"loadout": loadout})
+	if blueprint.is_empty():
+		return blueprint
+	blueprint.erase("name")
+	blueprint.erase("design_id")
+	blueprint.erase("hull_id")
+	return blueprint
+
+func _canonical_blueprint_json(blueprint: Dictionary, data: Dictionary) -> String:
+	var canonical: Dictionary = BlueprintSerializerScript.from_dict(blueprint, data)
+	var design = ShipDesignScript.from_dict(canonical, data)
+	return JSON.stringify(BlueprintSerializerScript.to_dict(design, data), "", true, true)
+
 func _string_list_contains(raw_values, needle: String) -> bool:
 	if raw_values is Array:
 		for raw in raw_values:
@@ -2401,7 +2516,7 @@ func _run_shipbuilding_foundation_checks(hulls: Array, components: Dictionary, c
 		_node_record("orphan", 4.0, 0.0, 0.0)
 	], [], [], [], {}, "bastion_frigate")
 	var disconnected_edge_candidate = PlacementRuleEngineScript.preview_girder(
-		orphan_source, "keel_beam", "steel", "orphan", Vector3(4.0, 2.0, 0.0), "", shipbuilding, components
+		orphan_source, "keel_beam", "steel", "orphan", Vector3(4.0, 0.0, -1.0), "", shipbuilding, components
 	)
 	_check(
 		not disconnected_edge_candidate.valid
@@ -2493,7 +2608,7 @@ func _run_shipbuilding_foundation_checks(hulls: Array, components: Dictionary, c
 	var orphan_panel_source: Dictionary = _graph_source([
 		_node_record("core", 0.0, 0.0, 0.0),
 		_node_record("oa", 4.0, 0.0, 0.0),
-		_node_record("ob", 4.0, 2.0, 0.0)
+		_node_record("ob", 4.0, 0.5, 0.0)
 	], [_edge_record("e0", "oa", "ob", "steel", "i_beam")], [], [], {}, "bastion_frigate")
 	var disconnected_panel = PlacementRuleEngineScript.preview_panel(orphan_panel_source, "steel", "e0", "+z", 0.1, shipbuilding, components)
 	_check(
@@ -2531,7 +2646,7 @@ func _run_shipbuilding_foundation_checks(hulls: Array, components: Dictionary, c
 	var stacked_module_source: Dictionary = _graph_source(
 		base_nodes, base_edges, [], [{
 			"id": "m000", "node": "core", "type": "pulse_laser", "normal": [0.0, 1.0, 0.0]
-		}], {}, "bastion_frigate"
+		}], {}, "leviathan_destroyer"
 	)
 	var stacked_module = PlacementRuleEngineScript.preview_module(stacked_module_source, "pulse_laser", "core", "+y", "", shipbuilding, components)
 	var stack_clearance := float(shipbuilding.get("mounting", {}).get("stack_clearance", 0.06))
@@ -2578,7 +2693,7 @@ func _run_shipbuilding_foundation_checks(hulls: Array, components: Dictionary, c
 		"Module mount points outside the hull envelope are blocked even when the joint itself is inside."
 	)
 	var module_budget_config: Dictionary = shipbuilding.duplicate(true)
-	module_budget_config["hull_budgets"]["bastion_frigate"]["max_module_slots"] = 1
+	module_budget_config["hull_budgets"]["leviathan_destroyer"]["max_module_slots"] = 1
 	var budget_module = PlacementRuleEngineScript.preview_module(stacked_module_source, "pulse_laser", "core", "+x", "", module_budget_config, components)
 	var orphan_module_source: Dictionary = _graph_source([
 		_node_record("core", 0.0, 0.0, 0.0),
@@ -2875,6 +2990,325 @@ func _run_shipbuilding_foundation_checks(hulls: Array, components: Dictionary, c
 		limit_stack.undo_depth() == 100 and limit_stack.revision == 105,
 		"BlueprintCommandStack bounds history while continuing to advance document revision."
 	)
+
+func _run_exposure_and_stock_checks(hulls: Array, components: Dictionary, shipbuilding: Dictionary) -> void:
+	var hull_map: Dictionary = {}
+	for raw_hull in hulls:
+		var hull: Dictionary = raw_hull
+		hull_map[str(hull.get("id", ""))] = hull
+	var templates: Dictionary = HullTemplateGeneratorScript.load_templates(shipbuilding)
+	var compile_options := {
+		"config": shipbuilding,
+		"components": components,
+		"hulls": hull_map
+	}
+	var hull_ids: Array[String] = ["kestrel_corvette", "bastion_frigate", "leviathan_destroyer"]
+	var expected_slots := {
+		"kestrel_corvette": 8,
+		"bastion_frigate": 14,
+		"leviathan_destroyer": 22
+	}
+	var generated: Dictionary = {}
+	var budget_nodes: Array[int] = []
+	var budget_edges: Array[int] = []
+	var generated_masses: Array[float] = []
+	var generated_costs: Array[float] = []
+
+	for hull_id in hull_ids:
+		var blueprint: Dictionary = _stock_blueprint_for(hull_id, components, templates)
+		_check(not blueprint.is_empty(), "%s generates from its template stock loadout." % hull_id)
+		if blueprint.is_empty():
+			continue
+		generated[hull_id] = blueprint
+		var result: Dictionary = BlueprintCompilerScript.compile(blueprint, compile_options)
+		var blocking_codes := _blocking_issue_codes(result.get("issues", []))
+		var stats: Dictionary = result.get("stats", {})
+		var budget: Dictionary = shipbuilding.get("hull_budgets", {}).get(hull_id, {})
+		var expected_slot_count := int(expected_slots[hull_id])
+		var node_count := (blueprint.get("nodes", []) as Array).size()
+		var edge_count := (blueprint.get("edges", []) as Array).size()
+		var module_count := (blueprint.get("modules", []) as Array).size()
+		var max_nodes := int(budget.get("max_nodes", -1))
+		var max_edges := int(budget.get("max_edges", -1))
+		var max_slots := int(budget.get("max_module_slots", -1))
+
+		_check(
+			bool(result.get("ok", false)) and blocking_codes.is_empty(),
+			"%s volumetric stock blueprint validates without blocking errors." % hull_id
+		)
+		_check(
+			max_nodes == node_count and max_edges == edge_count,
+			"%s budgets raise max_nodes/max_edges only to fit the generated graph." % hull_id
+		)
+		_check(
+			max_slots == expected_slot_count and module_count == expected_slot_count
+			and _slot_total(hull_map.get(hull_id, {})) == expected_slot_count,
+			"%s preserves %d module slots and fills them." % [hull_id, expected_slot_count]
+		)
+		_check(
+			float(stats.get("mass", INF)) <= float(budget.get("max_mass", 0.0))
+			and float(stats.get("cost", INF)) <= float(budget.get("max_cost", 0.0)),
+			"%s generated mass and cost stay within their unchanged caps." % hull_id
+		)
+		_check(
+			float(stats.get("delta_v", 0.0)) > 0.0
+			and bool((result.get("connectivity", {}) as Dictionary).get("connected", false)),
+			"%s generated stock graph is connected with positive delta-v." % hull_id
+		)
+		budget_nodes.append(max_nodes)
+		budget_edges.append(max_edges)
+		generated_masses.append(float(stats.get("mass", 0.0)))
+		generated_costs.append(float(stats.get("cost", 0.0)))
+
+	_check(
+		budget_nodes.size() == 3
+		and budget_nodes[0] < budget_nodes[1] and budget_nodes[1] < budget_nodes[2]
+		and budget_edges[0] < budget_edges[1] and budget_edges[1] < budget_edges[2]
+		and generated_masses[0] < generated_masses[1] and generated_masses[1] < generated_masses[2]
+		and generated_costs[0] < generated_costs[1] and generated_costs[1] < generated_costs[2],
+		"Raising budgets preserves Kestrel < Bastion < Leviathan class ordering."
+	)
+
+	var kestrel_blueprint: Dictionary = generated.get("kestrel_corvette", {})
+	var leviathan_blueprint: Dictionary = generated.get("leviathan_destroyer", {})
+
+	# Legacy compatibility: untagged designs keep violations as non-blocking warnings.
+	var legacy_default: Dictionary = BlueprintSerializerScript.create_default_blueprint(
+		"kestrel_corvette", hull_map.get("kestrel_corvette", {}), components, shipbuilding
+	)
+	var legacy_default_result: Dictionary = BlueprintCompilerScript.compile(legacy_default, compile_options)
+	var legacy_default_warnings: Array = legacy_default_result.get("warnings", [])
+	_check(
+		bool(legacy_default_result.get("ok", false))
+		and (legacy_default_result.get("errors", []) as Array).is_empty()
+		and _string_list_contains(legacy_default_warnings, "requires an internal exposure site")
+		and _string_list_contains(legacy_default_warnings, "requires an aligned through-hull surface site")
+		and _string_list_contains(legacy_default_warnings, "requires an exterior surface site")
+		and _string_list_contains(legacy_default_warnings, "requires an armor under-skin site"),
+		"Legacy untagged default blueprint stays load-compatible and reports exposure warnings only."
+	)
+	var legacy_generated: Dictionary = kestrel_blueprint.duplicate(true)
+	legacy_generated.erase("volumetric")
+	legacy_generated.erase("hull_template")
+	var legacy_generated_mutated := _mutate_panel(legacy_generated, "p005", {"shell": false})
+	var legacy_generated_result: Dictionary = BlueprintCompilerScript.compile(legacy_generated, compile_options)
+	_check(
+		legacy_generated_mutated
+		and bool(legacy_generated_result.get("ok", false))
+		and (legacy_generated_result.get("errors", []) as Array).is_empty()
+		and _string_list_contains(legacy_generated_result.get("warnings", []), "shell-tagged")
+		and _string_list_contains(legacy_generated_result.get("warnings", []), "not enclosed by shell coverage"),
+		"Legacy designs without volumetric markers downgrade enclosure violations to warnings."
+	)
+
+	# Internal: complete enclosure, interior exposure surface, and no shell intersections.
+	var missing_shell: Dictionary = kestrel_blueprint.duplicate(true)
+	var missing_shell_mutated := _mutate_panel(missing_shell, "p005", {"shell": false})
+	var missing_shell_codes := _compile_blocking_codes(missing_shell, compile_options)
+	_check(
+		missing_shell_mutated
+		and missing_shell_codes.has("INCOMPLETE_ENCLOSURE")
+		and missing_shell_codes.has("INVALID_EXPOSURE_SITE"),
+		"Volumetric designs block modules when shell enclosure is incomplete."
+	)
+	var internal_missing: Dictionary = kestrel_blueprint.duplicate(true)
+	var internal_missing_mutated := _mutate_node_site(internal_missing, "internal_site_02", {"exposure": "external"})
+	_check(
+		internal_missing_mutated
+		and _compile_blocking_codes(internal_missing, compile_options).has("MISSING_EXPOSURE_SITE"),
+		"Internal modules require an internal exposure site."
+	)
+	var internal_mismatch: Dictionary = kestrel_blueprint.duplicate(true)
+	var internal_mismatch_mutated := _mutate_node_site(internal_mismatch, "internal_site_02", {"surface": "top"})
+	_check(
+		internal_mismatch_mutated
+		and _compile_blocking_codes(internal_mismatch, compile_options).has("EXPOSURE_MISMATCH"),
+		"Internal modules reject exterior-facing exposure surfaces."
+	)
+	var internal_intersection: Dictionary = kestrel_blueprint.duplicate(true)
+	var internal_intersection_mutated := _shift_node_site(internal_intersection, "internal_site_02", Vector3(0.0, 0.6, 0.0))
+	_check(
+		internal_intersection_mutated
+		and _compile_blocking_codes(internal_intersection, compile_options).has("SHELL_INTERSECTION"),
+		"Internal modules cannot intersect shell panels."
+	)
+
+	# Through-hull: aligned shell surface site, substantial enclosure, permitted protrusion.
+	var through_missing: Dictionary = kestrel_blueprint.duplicate(true)
+	var through_missing_mutated := _mutate_panel_site(through_missing, "through_hull_site_03", {"exposure": ""})
+	_check(
+		through_missing_mutated
+		and _compile_blocking_codes(through_missing, compile_options).has("MISSING_EXPOSURE_SITE"),
+		"Through-hull modules require a through-hull exposure site."
+	)
+	var through_protrusion: Dictionary = kestrel_blueprint.duplicate(true)
+	var through_protrusion_mutated := _mutate_panel_site(through_protrusion, "through_hull_site_03", {"protrusion_fraction": 0.8})
+	var through_protrusion_codes := _compile_blocking_codes(through_protrusion, compile_options)
+	_check(
+		through_protrusion_mutated
+		and through_protrusion_codes.has("THROUGH_HULL_PROTRUSION")
+		and through_protrusion_codes.has("THROUGH_HULL_NOT_ENCLOSED"),
+		"Through-hull modules remain substantially enclosed within permitted protrusion."
+	)
+	var through_alignment: Dictionary = kestrel_blueprint.duplicate(true)
+	var through_alignment_mutated := _mutate_panel_site(through_alignment, "through_hull_site_03", {"normal": [1.0, 0.0, 0.0]})
+	_check(
+		through_alignment_mutated
+		and _compile_blocking_codes(through_alignment, compile_options).has("THROUGH_HULL_ALIGNMENT"),
+		"Through-hull modules must align with their shell surface normal."
+	)
+	var through_surface: Dictionary = kestrel_blueprint.duplicate(true)
+	var through_surface_mutated := _mutate_panel_site(through_surface, "through_hull_site_03", {"surface": "bottom"})
+	_check(
+		through_surface_mutated
+		and _compile_blocking_codes(through_surface, compile_options).has("INVALID_EXPOSURE_SITE"),
+		"Through-hull sites must sit on the matching shell surface."
+	)
+
+	# External: shell exterior sites, alignment, and radiator deployment outside the shell.
+	var external_missing: Dictionary = kestrel_blueprint.duplicate(true)
+	var external_missing_mutated := _mutate_panel_site(external_missing, "external_site_06", {"exposure": "internal"})
+	_check(
+		external_missing_mutated
+		and _compile_blocking_codes(external_missing, compile_options).has("MISSING_EXPOSURE_SITE"),
+		"External modules require an exterior exposure site."
+	)
+	var external_alignment: Dictionary = kestrel_blueprint.duplicate(true)
+	var external_alignment_mutated := _mutate_panel_site(external_alignment, "external_site_06", {"normal": [1.0, 0.0, 0.0]})
+	var external_alignment_codes := _compile_blocking_codes(external_alignment, compile_options)
+	_check(
+		external_alignment_mutated
+		and external_alignment_codes.has("EXTERNAL_ALIGNMENT")
+		and external_alignment_codes.has("EXTERNAL_INSIDE_SHELL"),
+		"External modules must align with and sit outside the shell surface."
+	)
+	var external_host: Dictionary = kestrel_blueprint.duplicate(true)
+	var external_host_mutated := _mutate_panel(external_host, "p009", {"shell": false})
+	_check(
+		external_host_mutated
+		and _compile_blocking_codes(external_host, compile_options).has("INVALID_EXPOSURE_SITE"),
+		"External modules require a shell-tagged panel site."
+	)
+	var kestrel_template: Dictionary = templates.get("kestrel_corvette", {})
+	var radiator_loadout: Array = (kestrel_template.get("stock_loadout", []) as Array).duplicate(true)
+	var radiator_index := radiator_loadout.find("targeting_uplink")
+	_check(radiator_index >= 0, "Kestrel stock loadout provides a targeting uplink fixture for radiator validation.")
+	if radiator_index >= 0:
+		radiator_loadout[radiator_index] = "radiator_array"
+	var radiator_blueprint: Dictionary = HullTemplateGeneratorScript.generate_blueprint(
+		"kestrel_corvette", components, {"loadout": radiator_loadout}
+	)
+	var radiator_result: Dictionary = BlueprintCompilerScript.compile(radiator_blueprint, compile_options)
+	_check(
+		not radiator_blueprint.is_empty() and bool(radiator_result.get("ok", false)),
+		"Radiator array generates cleanly on an exterior shell site."
+	)
+	var radiator_site_id := ""
+	for raw_module in radiator_blueprint.get("modules", []):
+		if raw_module is Dictionary and str((raw_module as Dictionary).get("type", "")) == "radiator_array":
+			radiator_site_id = str((raw_module as Dictionary).get("host_port", ""))
+			break
+	var radiator_inside: Dictionary = radiator_blueprint.duplicate(true)
+	var radiator_inside_mutated := _shift_panel_site(radiator_inside, radiator_site_id, Vector3(0.0, -0.25, 0.0))
+	_check(
+		not radiator_site_id.is_empty()
+		and radiator_inside_mutated
+		and _compile_blocking_codes(radiator_inside, compile_options).has("EXTERNAL_DEPLOYMENT"),
+		"Radiators must deploy outside the shell."
+	)
+
+	# Armor: concealed structural inserts under the skin.
+	var armor_missing: Dictionary = leviathan_blueprint.duplicate(true)
+	var armor_missing_mutated := _mutate_node_site(armor_missing, "armor_site_20", {"exposure": "internal"})
+	_check(
+		armor_missing_mutated
+		and _compile_blocking_codes(armor_missing, compile_options).has("MISSING_EXPOSURE_SITE"),
+		"Armor modules require an armor exposure site."
+	)
+	var armor_surface: Dictionary = leviathan_blueprint.duplicate(true)
+	var armor_surface_mutated := _mutate_node_site(armor_surface, "armor_site_20", {"surface": "top"})
+	_check(
+		armor_surface_mutated
+		and _compile_blocking_codes(armor_surface, compile_options).has("ARMOR_NOT_CONCEALED"),
+		"Armor modules must remain concealed under the skin."
+	)
+	var armor_deep: Dictionary = leviathan_blueprint.duplicate(true)
+	var armor_deep_mutated := _shift_node_site(armor_deep, "armor_site_20", Vector3(0.0, -0.81, 0.0))
+	_check(
+		armor_deep_mutated
+		and _compile_blocking_codes(armor_deep, compile_options).has("ARMOR_NOT_CONCEALED"),
+		"Armor deep inside the hull is reported as not concealed under the skin."
+	)
+
+	# Deterministic stock regeneration and wrapper metadata preservation.
+	var stock_doc = _load_json("res://data/designs_stock.json")
+	var stock_entries: Array = []
+	var stock_schema_ok := typeof(stock_doc) == TYPE_DICTIONARY
+	if stock_schema_ok:
+		var stock_payload: Dictionary = stock_doc
+		stock_schema_ok = float(stock_payload.get("schema_version", 0.0)) == 3.0 and stock_payload.get("designs", []) is Array
+		if stock_schema_ok:
+			stock_entries = stock_payload.get("designs", [])
+	_check(stock_schema_ok, "designs_stock.json preserves its schema wrapper structure.")
+
+	var expected_stock := {
+		"stock_kestrel_corvette": {
+			"hull_class": "kestrel_corvette",
+			"name": "Kestrel Skirmisher",
+			"tags": ["stock", "picket", "fast"],
+			"notes": "Read-only stock design built from the standard Kestrel-class Corvette frame."
+		},
+		"stock_bastion_frigate": {
+			"hull_class": "bastion_frigate",
+			"name": "Bastion Line Cruiser",
+			"tags": ["stock", "line", "balanced"],
+			"notes": "Read-only stock design built from the standard Bastion-class Frigate frame."
+		},
+		"stock_leviathan_destroyer": {
+			"hull_class": "leviathan_destroyer",
+			"name": "Leviathan Dreadnought",
+			"tags": ["stock", "capital", "heavy"],
+			"notes": "Read-only stock design built from the standard Leviathan-class Destroyer frame."
+		}
+	}
+	for record_id in expected_stock.keys():
+		var expected: Dictionary = expected_stock[record_id]
+		var record: Dictionary = {}
+		for raw_entry in stock_entries:
+			if raw_entry is Dictionary and str((raw_entry as Dictionary).get("id", "")) == str(record_id):
+				record = raw_entry
+				break
+		_check(not record.is_empty(), "%s remains in designs_stock.json." % str(record_id))
+		if record.is_empty():
+			continue
+		var hull_id := str(expected.get("hull_class", ""))
+		_check(
+			str(record.get("id", "")) == str(record_id)
+			and str(record.get("hull_class", "")) == hull_id
+			and bool(record.get("is_stock", false))
+			and str(record.get("name", "")) == str(expected.get("name", ""))
+			and str(record.get("created_at", "")) == "2026-01-01T00:00:00Z"
+			and str(record.get("updated_at", "")) == "2026-01-01T00:00:00Z"
+			and str(record.get("notes", "")) == str(expected.get("notes", ""))
+			and JSON.stringify(record.get("tags", []), "") == JSON.stringify(expected.get("tags", []), "")
+			and record.has("favorite") and bool(record.get("favorite", true)) == false,
+			"%s wrapper metadata is preserved." % str(record_id)
+		)
+		var raw_blueprint = record.get("blueprint", {})
+		var committed_blueprint: Dictionary = raw_blueprint if raw_blueprint is Dictionary else {}
+		var regenerated: Dictionary = generated.get(hull_id, {})
+		_check(
+			not committed_blueprint.is_empty()
+			and not regenerated.is_empty()
+			and _canonical_blueprint_json(committed_blueprint, shipbuilding) == _canonical_blueprint_json(regenerated, shipbuilding),
+			"%s committed graph matches deterministic regeneration from its template stock loadout." % str(record_id)
+		)
+		var committed_result: Dictionary = BlueprintCompilerScript.compile(committed_blueprint, compile_options)
+		_check(
+			bool(committed_result.get("ok", false))
+			and float((committed_result.get("stats", {}) as Dictionary).get("delta_v", 0.0)) > 0.0,
+			"%s committed stock blueprint validates with positive delta-v." % str(record_id)
+		)
 
 func _run_resource_network_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
 	var grid_unit := float(shipbuilding.get("grid_unit", 0.0))
