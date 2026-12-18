@@ -65,15 +65,38 @@ func _run() -> void:
 
 	shipyard._on_new_skeleton_pressed()
 	await get_tree().process_frame
-	_run_placement_depth_input_checks(shipyard, editor)
+	await get_tree().process_frame
 	var core_id := MaterialLibrary.get_core_node_id(Catalog.shipbuilding)
+	var new_skeleton_shell_panels := 0
+	for raw_panel in shipyard._design.panels:
+		if raw_panel is Dictionary and bool((raw_panel as Dictionary).get("shell", false)):
+			new_skeleton_shell_panels += 1
+	var expected_skeleton: Dictionary = HullTemplateGeneratorScript.generate_blueprint(
+		"bastion_frigate", Catalog.components, {"loadout": []}
+	)
 	_check(
-		shipyard._design.nodes.size() == 1 and str(shipyard._design.nodes[0].get("id", "")) == core_id,
-		"New skeleton starts from the core node."
+		bool(shipyard._design.volumetric) and shipyard._design.nodes.size() > 1
+		and str(shipyard._design.hull_template) == "bastion_frigate"
+		and new_skeleton_shell_panels > 0 and shipyard._design.modules.is_empty()
+		and not expected_skeleton.is_empty()
+		and BlueprintSerializer.stringify(shipyard._design, false, Catalog.shipbuilding) == BlueprintSerializer.stringify(expected_skeleton, false, Catalog.shipbuilding),
+		"New skeleton generates the deterministic volumetric hull topology without stock modules."
 	)
 	_check(
 		not bool(shipyard._validation.get("valid", true)) and shipyard._test_button.disabled,
-		"Core-only skeleton is blocked until engines and structure are added."
+		"Module-free volumetric skeleton is blocked until engines and systems are added."
+	)
+
+	var legacy_skeleton_blueprint := BlueprintSerializer.create_empty_blueprint("bastion_frigate", Catalog.shipbuilding)
+	var legacy_skeleton_record := RosterStore.create_design("bastion_frigate", "Smoke Legacy Skeleton", legacy_skeleton_blueprint)
+	shipyard.open_design(str(legacy_skeleton_record.get("id", "")))
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_run_placement_depth_input_checks(shipyard, editor)
+	_check(
+		shipyard._design.nodes.size() == 1 and str(shipyard._design.nodes[0].get("id", "")) == core_id
+		and not bool(shipyard._design.volumetric),
+		"Legacy empty skeleton fixture starts from the core node."
 	)
 
 	var n1: Dictionary = editor.add_node_at_grid(Vector3(0.24, 0.26, 0.12))
@@ -526,6 +549,7 @@ func _run() -> void:
 
 	await _run_roster_runtime_checks(main)
 	await _run_resource_network_runtime_checks(main)
+	await _run_view_mode_runtime_checks(main)
 	_run_hull_generator_runtime_checks()
 
 	_finish()
@@ -588,7 +612,7 @@ func _run_resource_network_runtime_checks(main) -> void:
 			[
 				_runtime_network_node("core", 0.0, 0.0, 0.0),
 				_runtime_network_node("n1", 4.0, 0.0, 0.0),
-				_runtime_network_node("n2", 4.0, 2.0, 0.0)
+				_runtime_network_node("n2", 4.0, 1.0, 0.0)
 			],
 			[
 				_runtime_network_edge("e0", "core", "n1"),
@@ -773,6 +797,240 @@ func _run_resource_network_runtime_checks(main) -> void:
 		and bool(shipyard._validation.get("valid", false)),
 		"Adding a fuel tank auto-routes a fuel link, clears the engine warning, and produces positive delta-v."
 	)
+
+func _run_view_mode_runtime_checks(main) -> void:
+	main._show_shipyard()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var shipyard = main._current_screen
+	var editor: ShipyardEditor = shipyard._editor
+	RosterStore.set_shipyard_view_prefs({}, true)
+
+	shipyard._select_hull("bastion_frigate")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(
+		bool(editor.design.volumetric) and editor.xray_enabled
+		and editor.explode_amount > 0.0 and editor.explode_amount <= ShipyardEditor.EXPLODE_LIMIT
+		and shipyard._xray_checkbox.button_pressed
+		and absf(float(shipyard._explode_slider.value) - editor.explode_amount) < 0.001,
+		"Editor defaults to X-ray with a modest exploded offset for volumetric designs."
+	)
+
+	editor.set_xray_enabled(false)
+	editor.set_explode_amount(0.0)
+	var closed_result: Dictionary = editor.get_visual_result()
+	var closed_panels: Dictionary = _runtime_shell_panel_holders(closed_result)
+	var panel_metrics: Dictionary = (editor.stats.get("geometry", {}) as Dictionary).get("panel_metrics", {})
+	var full_span_ok := not closed_panels.is_empty()
+	var closed_opaque_ok := full_span_ok
+	var tags_ok := full_span_ok
+	for raw_id in closed_panels.keys():
+		var panel_id := str(raw_id)
+		var holder: Node3D = closed_panels[panel_id]
+		var metric: Dictionary = panel_metrics.get(panel_id, {})
+		var authored_span := float(metric.get("span", 0.0))
+		var body := _runtime_panel_body(holder)
+		if body == null or not (body.mesh is BoxMesh) or authored_span <= 0.0 or absf((body.mesh as BoxMesh).size.y - authored_span) > 0.001:
+			full_span_ok = false
+		var material := _runtime_panel_material(holder)
+		if material == null or material.albedo_color.a < 0.999 or material.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
+			closed_opaque_ok = false
+		var tags = holder.get_meta("panel_tags", [])
+		var normal: Vector3 = holder.get_meta("explode_normal", Vector3.ZERO)
+		if not (tags is Array) or not (tags as Array).has("shell") or not (tags as Array).has("enclosure") or not (tags as Array).has("cutaway") or not (tags as Array).has("explode") or not (tags as Array).has("surface_mount") or str(holder.get_meta("panel_id", "")) != panel_id or normal.length_squared() <= 0.000001:
+			tags_ok = false
+	_check(full_span_ok, "Shell panels render at their full authored span rather than a visual shrink.")
+	_check(closed_opaque_ok, "Closed shell panels render opaque with alpha transparency disabled.")
+	_check(tags_ok, "Shell panels are tagged for enclosure, cutaway/X-ray, exploded display, and surface mounting.")
+
+	var default_holder := Node3D.new()
+	main.add_child(default_holder)
+	var default_result: Dictionary = ShipVisualBuilderScript.build(default_holder, {
+		"design": editor.design,
+		"config": Catalog.shipbuilding,
+		"combat_config": Catalog.get_combat_config(),
+		"components": Catalog.components,
+		"detail": ShipVisualBuilderScript.DETAIL_REDUCED,
+		"show_nodes": false
+	})
+	var default_shells := _runtime_shell_panel_holders(default_result)
+	var default_closed_ok := not default_shells.is_empty()
+	for raw_id in default_shells.keys():
+		var default_material := _runtime_panel_material(default_shells[raw_id])
+		if default_material == null or default_material.albedo_color.a < 0.999:
+			default_closed_ok = false
+	default_holder.queue_free()
+	_check(default_closed_ok, "Default visual builds for thumbnails, previews, and battle stay closed and opaque.")
+
+	editor.set_xray_enabled(true)
+	var xray_result: Dictionary = editor.get_visual_result()
+	var xray_panels: Dictionary = _runtime_shell_panel_holders(xray_result)
+	var xray_low_opacity_ok := not xray_panels.is_empty()
+	for raw_id in xray_panels.keys():
+		var xray_material := _runtime_panel_material(xray_panels[raw_id])
+		if xray_material == null or xray_material.albedo_color.a >= 0.5 or xray_material.transparency != BaseMaterial3D.TRANSPARENCY_ALPHA or xray_material.cull_mode != BaseMaterial3D.CULL_DISABLED:
+			xray_low_opacity_ok = false
+	var interior_opaque_ok := true
+	var all_visual_panels: Dictionary = xray_result.get("panel_nodes", {})
+	for raw_id in all_visual_panels.keys():
+		var panel_holder = all_visual_panels[raw_id]
+		if panel_holder is Node3D and not bool((panel_holder as Node3D).get_meta("shell", false)):
+			var interior_material := _runtime_panel_material(panel_holder)
+			if interior_material == null or interior_material.albedo_color.a < 0.999:
+				interior_opaque_ok = false
+	_check(xray_low_opacity_ok and interior_opaque_ok, "X-ray mode renders shell panels at low opacity while interior geometry stays visible and opaque.")
+
+	editor.set_xray_enabled(false)
+	var closed_again: Dictionary = _runtime_shell_panel_holders(editor.get_visual_result())
+	var closed_restored_ok := closed_again.size() == closed_panels.size() and not closed_again.is_empty()
+	for raw_id in closed_again.keys():
+		var restored_material := _runtime_panel_material(closed_again[raw_id])
+		if restored_material == null or restored_material.albedo_color.a < 0.999 or restored_material.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
+			closed_restored_ok = false
+	_check(closed_restored_ok, "Switching X-ray off restores closed opaque shell rendering.")
+
+	editor.set_explode_amount(0.0)
+	closed_result = editor.get_visual_result()
+	closed_panels = _runtime_shell_panel_holders(closed_result)
+	var blueprint_before := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding)
+	var design_panels_before := var_to_str(editor.design.panels)
+	var stats_before := var_to_str(_runtime_scalar_stats(shipyard._stats))
+	var metrics_before := var_to_str(panel_metrics)
+	var pick_centers_before := _runtime_panel_pick_centers(editor)
+	var base_shell_origins := {}
+	for raw_id in closed_panels.keys():
+		base_shell_origins[str(raw_id)] = (closed_panels[raw_id] as Node3D).transform.origin
+	var stationary_panels := {}
+	var closed_panel_nodes: Dictionary = closed_result.get("panel_nodes", {})
+	for raw_id in closed_panel_nodes.keys():
+		var holder_node = closed_panel_nodes[raw_id]
+		if holder_node is Node3D and not bool((holder_node as Node3D).get_meta("shell", false)):
+			stationary_panels[str(raw_id)] = (holder_node as Node3D).transform.origin
+
+	editor.set_explode_amount(0.5)
+	var exploded_result: Dictionary = editor.get_visual_result()
+	var exploded_panels: Dictionary = _runtime_shell_panel_holders(exploded_result)
+	var displacement_ok := not exploded_panels.is_empty() and exploded_panels.size() == base_shell_origins.size()
+	for raw_id in exploded_panels.keys():
+		var panel_id := str(raw_id)
+		var holder: Node3D = exploded_panels[panel_id]
+		var normal: Vector3 = holder.get_meta("explode_normal", Vector3.ZERO)
+		var actual_delta: Vector3 = holder.transform.origin - (base_shell_origins.get(panel_id, Vector3.ZERO) as Vector3)
+		if not actual_delta.is_equal_approx(normal * 0.5) or absf(float(holder.get_meta("explode_offset", 0.0)) - 0.5) > 0.001:
+			displacement_ok = false
+	var exploded_panel_nodes: Dictionary = exploded_result.get("panel_nodes", {})
+	for raw_id in stationary_panels.keys():
+		var stationary_holder = exploded_panel_nodes.get(str(raw_id), null)
+		if stationary_holder is Node3D and not (stationary_holder as Node3D).transform.origin.is_equal_approx(stationary_panels[raw_id] as Vector3):
+			displacement_ok = false
+	_check(displacement_ok, "Explode slider moves shell rendering outward along each panel normal while interior panels stay put.")
+
+	_check(
+		BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) == blueprint_before
+		and var_to_str(editor.design.panels) == design_panels_before
+		and var_to_str(_runtime_scalar_stats(shipyard._stats)) == stats_before
+		and var_to_str((editor.stats.get("geometry", {}) as Dictionary).get("panel_metrics", {})) == metrics_before
+		and var_to_str(_runtime_panel_pick_centers(editor)) == var_to_str(pick_centers_before)
+		and not bool(shipyard._dirty),
+		"Explosion is visual-only: blueprint, panel geometry, pick centers, and statistics stay unchanged."
+	)
+	editor.set_explode_amount(0.0)
+
+	RosterStore.set_shipyard_view_prefs({}, true)
+	var legacy_view_blueprint := BlueprintSerializer.create_empty_blueprint("kestrel_corvette", Catalog.shipbuilding)
+	var legacy_view_record := RosterStore.create_design("kestrel_corvette", "Runtime View Legacy", legacy_view_blueprint)
+	shipyard.open_design(str(legacy_view_record.get("id", "")))
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_check(
+		not bool(editor.design.volumetric) and not editor.xray_enabled
+		and absf(editor.explode_amount) < 0.001
+		and not shipyard._xray_checkbox.button_pressed
+		and absf(float(shipyard._explode_slider.value)) < 0.001,
+		"Non-volumetric legacy designs default to closed opaque view with zero explosion."
+	)
+
+	shipyard._select_hull("bastion_frigate")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var volumetric_default_xray := editor.xray_enabled
+	shipyard._xray_checkbox.button_pressed = false
+	await get_tree().process_frame
+	var off_prefs := RosterStore.get_shipyard_view_prefs()
+	var toggled_off_ok := (
+		volumetric_default_xray and not editor.xray_enabled
+		and not bool(off_prefs.get("xray", true))
+		and bool(off_prefs.get("xray_user_set", false))
+	)
+	shipyard._explode_slider.value = 0.75
+	await get_tree().process_frame
+	var slider_prefs := RosterStore.get_shipyard_view_prefs()
+	var slider_ok := (
+		absf(editor.explode_amount - 0.75) < 0.001
+		and absf(float(slider_prefs.get("explode", 0.0)) - 0.75) < 0.001
+		and bool(slider_prefs.get("explode_user_set", false))
+	)
+	RosterStore.reload_all()
+	var reloaded_prefs := RosterStore.get_shipyard_view_prefs()
+	var persisted_ok := (
+		not bool(reloaded_prefs.get("xray", true))
+		and absf(float(reloaded_prefs.get("explode", 0.0)) - 0.75) < 0.001
+		and bool(reloaded_prefs.get("xray_user_set", false))
+		and bool(reloaded_prefs.get("explode_user_set", false))
+	)
+	shipyard._apply_view_preferences(true)
+	var applied_ok: bool = (
+		not editor.xray_enabled
+		and absf(editor.explode_amount - 0.75) < 0.001
+		and not shipyard._xray_checkbox.button_pressed
+		and absf(float(shipyard._explode_slider.value) - 0.75) < 0.001
+	)
+	_check(toggled_off_ok and slider_ok and persisted_ok and applied_ok, "X-ray checkbox and explode slider persist across sessions through RosterStore session storage.")
+
+	shipyard._xray_checkbox.button_pressed = true
+	await get_tree().process_frame
+	RosterStore.reload_all()
+	shipyard._apply_view_preferences(true)
+	_check(editor.xray_enabled and shipyard._xray_checkbox.button_pressed, "Persisted X-ray enabled state restores across sessions.")
+	RosterStore.set_shipyard_view_prefs({}, true)
+
+func _runtime_shell_panel_holders(result: Dictionary) -> Dictionary:
+	var holders := {}
+	var panel_nodes: Dictionary = result.get("panel_nodes", {})
+	for raw_id in panel_nodes.keys():
+		var holder = panel_nodes[raw_id]
+		if holder is Node3D and bool((holder as Node3D).get_meta("shell", false)):
+			holders[str(raw_id)] = holder
+	return holders
+
+func _runtime_panel_body(holder: Node3D) -> MeshInstance3D:
+	if holder == null:
+		return null
+	for raw_child in holder.get_children():
+		if raw_child is MeshInstance3D:
+			return raw_child
+	return null
+
+func _runtime_panel_material(holder: Node3D) -> StandardMaterial3D:
+	var body := _runtime_panel_body(holder)
+	if body == null:
+		return null
+	return body.material_override as StandardMaterial3D
+
+func _runtime_scalar_stats(stats: Dictionary) -> Dictionary:
+	var keys := ["mass", "cost", "thrust", "delta_v", "armor", "node_count", "edge_count", "panel_count", "module_count", "usable_fuel", "power_generated", "crew_used"]
+	var result := {}
+	for key in keys:
+		result[key] = stats.get(key, null)
+	return result
+
+func _runtime_panel_pick_centers(editor: ShipyardEditor) -> Dictionary:
+	var centers := {}
+	for raw_panel in editor._graph.panels:
+		var panel: Dictionary = raw_panel
+		centers[str(panel.get("id", ""))] = editor._panel_center(panel)
+	return centers
 
 func _run_hull_generator_runtime_checks() -> void:
 	var hull_ids := ["kestrel_corvette", "bastion_frigate", "leviathan_destroyer"]

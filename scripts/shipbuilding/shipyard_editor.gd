@@ -17,6 +17,7 @@ signal hover_changed(text: String)
 signal placement_feedback(message: String, valid: bool)
 signal document_revision_changed(revision: int)
 signal depth_offset_changed(value: float)
+signal view_mode_changed(xray_enabled: bool, explode_amount: float)
 
 const TOOL_SELECT := "select"
 const TOOL_NODE := "node"
@@ -43,6 +44,8 @@ const TOOL_LABELS := {
 	TOOL_DELETE: "Delete"
 }
 const DEPTH_LIMIT := 8.0
+const EXPLODE_LIMIT := 2.0
+const VOLUMETRIC_EXPLODE_DEFAULT := 0.35
 
 var design: ShipDesign = null
 var stats: Dictionary = {}
@@ -62,6 +65,8 @@ var selection_type: String = ""
 var selection_id: String = ""
 var debug_enabled: bool = false
 var silhouette_enabled: bool = false
+var xray_enabled: bool = false
+var explode_amount: float = 0.0
 var network_overlay_enabled: bool = true
 var port_overlay_enabled: bool = true
 var dry_dock_enabled: bool = true
@@ -250,10 +255,13 @@ func set_design(p_design: ShipDesign) -> void:
 	_last_preview_feedback = ""
 	selection_type = ""
 	selection_id = ""
+	xray_enabled = design != null and bool(design.volumetric)
+	explode_amount = VOLUMETRIC_EXPLODE_DEFAULT if xray_enabled else 0.0
 	_rebuild_visuals()
 	_rebuild_port_indicators()
 	_fit_camera_to_design()
 	document_revision_changed.emit(_command_stack.revision)
+	view_mode_changed.emit(xray_enabled, explode_amount)
 
 func set_read_only(value: bool) -> void:
 	read_only = value
@@ -2180,6 +2188,8 @@ func _build_ship_visuals(edge_results: Dictionary) -> void:
 		"hover_id": hover_id,
 		"show_networks": network_overlay_enabled,
 		"silhouette": silhouette_enabled,
+		"xray": xray_enabled,
+		"explode": explode_amount,
 		"metrics": _validated_geometry_metrics()
 	})
 	result["holder"] = holder
@@ -2236,6 +2246,8 @@ func _refresh_ship_visuals() -> bool:
 		"hover_id": hover_id,
 		"show_networks": network_overlay_enabled,
 		"silhouette": silhouette_enabled,
+		"xray": xray_enabled,
+		"explode": explode_amount,
 		"metrics": _validated_geometry_metrics()
 	})
 	if refreshed.is_empty() or refreshed.get("root", null) == null:
@@ -2255,6 +2267,32 @@ func set_silhouette_enabled(value: bool) -> void:
 		silhouette_enabled = value
 		if not _refresh_ship_visuals():
 			_rebuild_visuals()
+
+func is_xray_enabled() -> bool:
+	return xray_enabled
+
+func toggle_xray_view() -> void:
+	set_xray_enabled(not xray_enabled)
+
+func set_xray_enabled(value: bool) -> void:
+	if xray_enabled == value:
+		return
+	xray_enabled = value
+	if not _refresh_ship_visuals():
+		_rebuild_visuals()
+	view_mode_changed.emit(xray_enabled, explode_amount)
+
+func get_explode_amount() -> float:
+	return explode_amount
+
+func set_explode_amount(value: float) -> void:
+	var normalized := clampf(value, 0.0, EXPLODE_LIMIT)
+	if is_equal_approx(explode_amount, normalized):
+		return
+	explode_amount = normalized
+	if not _refresh_ship_visuals():
+		_rebuild_visuals()
+	view_mode_changed.emit(xray_enabled, explode_amount)
 
 func _build_debug_overlay(edge_results: Dictionary) -> void:
 	var grid_config: Dictionary = config.get("visuals", {}).get("grid", {})

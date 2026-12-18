@@ -4,6 +4,8 @@ signal battle_requested(design: ShipDesign)
 signal library_requested
 signal menu_requested
 
+const HullTemplateGeneratorScript = preload("res://scripts/shipbuilding/hull_template_generator.gd")
+
 const STAT_DEFINITIONS := [
 	["mass", "Total Mass"], ["edge_mass", "Girder Mass"], ["panel_mass", "Panel Mass"],
 	["module_mass", "Module Mass"], ["thrust", "Resultant Thrust"], ["thrust_vector", "Thrust Vector"],
@@ -84,6 +86,9 @@ var _debug_button: Button
 var _network_button: Button
 var _port_button: Button
 var _silhouette_button: Button
+var _xray_checkbox: CheckBox
+var _explode_slider: HSlider
+var _explode_value_label: Label
 var _dry_dock_button: Button
 var _camera_preset_buttons: Dictionary = {}
 var _undo_button: Button
@@ -650,6 +655,27 @@ func _build_center_panel(body: HBoxContainer) -> void:
 	_silhouette_button.tooltip_text = "Toggle the filled hull-silhouette view (H). Skeleton view is the default for editing."
 	_silhouette_button.pressed.connect(_on_silhouette_pressed)
 	toolbar.add_child(_silhouette_button)
+	_xray_checkbox = CheckBox.new()
+	_xray_checkbox.text = "X-RAY [X]"
+	_xray_checkbox.tooltip_text = "Toggle low-opacity shell X-ray view (X). Reveals interior parts; closed opaque rendering is restored when off."
+	_xray_checkbox.toggled.connect(_on_xray_toggled)
+	toolbar.add_child(_xray_checkbox)
+	var explode_box := HBoxContainer.new()
+	explode_box.add_theme_constant_override("separation", 4)
+	explode_box.add_child(_make_label("EXPLODE", 11, UiKit.COL_MUTED))
+	_explode_slider = HSlider.new()
+	_explode_slider.min_value = 0.0
+	_explode_slider.max_value = ShipyardEditor.EXPLODE_LIMIT
+	_explode_slider.step = 0.05
+	_explode_slider.value = 0.0
+	_explode_slider.custom_minimum_size.x = 96
+	_explode_slider.tooltip_text = "Move shell panels outward along their normals for inspection. Visual only: blueprint, stats, and hit geometry stay unchanged."
+	_explode_slider.value_changed.connect(_on_explode_changed)
+	explode_box.add_child(_explode_slider)
+	_explode_value_label = _make_label("0.00", 11, UiKit.COL_MUTED)
+	_explode_value_label.custom_minimum_size.x = 30
+	explode_box.add_child(_explode_value_label)
+	toolbar.add_child(explode_box)
 	for entry in [["HERO", "hero"], ["TOP", "top"], ["SIDE", "side"], ["FRONT", "front"]]:
 		var preset_id := str(entry[1])
 		var view_button := _make_small_button(str(entry[0]), _on_camera_preset_pressed.bind(preset_id))
@@ -692,6 +718,7 @@ func _build_center_panel(body: HBoxContainer) -> void:
 	_editor.hover_changed.connect(_on_hover_changed)
 	_editor.placement_feedback.connect(_on_placement_feedback)
 	_editor.depth_offset_changed.connect(_on_editor_depth_offset_changed)
+	_editor.view_mode_changed.connect(_on_editor_view_mode_changed)
 	var footer := HBoxContainer.new()
 	footer.add_theme_constant_override("separation", 10)
 	center.add_child(footer)
@@ -850,6 +877,7 @@ func _apply_design_model(model: ShipDesign, is_stock: bool, design_id: String, h
 	_syncing_ui = false
 	_editor.set_read_only(is_stock)
 	_editor.set_design(_design)
+	_apply_view_preferences(_design != null and bool(_design.volumetric))
 	_editor.mark_saved()
 	_editor.set_tool(ShipyardEditor.TOOL_SELECT)
 	_sync_overlay_buttons()
@@ -1281,6 +1309,50 @@ func _sync_silhouette_button() -> void:
 	_silhouette_button.set_pressed_no_signal(_editor.silhouette_enabled)
 	_silhouette_button.text = "SILHOUETTE ON [H]" if _editor.silhouette_enabled else "SILHOUETTE [H]"
 
+func _apply_view_preferences(volumetric_design: bool) -> void:
+	if _editor == null:
+		return
+	var prefs := RosterStore.get_shipyard_view_prefs()
+	var xray := bool(prefs.get("xray", false)) if bool(prefs.get("xray_user_set", false)) else volumetric_design
+	var explode := float(prefs.get("explode", 0.0)) if bool(prefs.get("explode_user_set", false)) else (ShipyardEditor.VOLUMETRIC_EXPLODE_DEFAULT if volumetric_design else 0.0)
+	_editor.set_xray_enabled(xray)
+	_editor.set_explode_amount(explode)
+	_sync_view_controls()
+
+func _sync_view_controls() -> void:
+	if _editor == null:
+		return
+	var was_syncing := _syncing_ui
+	_syncing_ui = true
+	if _xray_checkbox != null:
+		_xray_checkbox.set_pressed_no_signal(_editor.xray_enabled)
+	if _explode_slider != null:
+		_explode_slider.set_value_no_signal(_editor.explode_amount)
+	_syncing_ui = was_syncing
+	if _explode_value_label != null:
+		_explode_value_label.text = "%.2f" % _editor.explode_amount
+
+func _on_editor_view_mode_changed(_xray: bool, _explode: float) -> void:
+	_sync_view_controls()
+
+func _on_xray_toggled(pressed: bool) -> void:
+	if _syncing_ui or _editor == null:
+		return
+	_editor.set_xray_enabled(pressed)
+	RosterStore.set_shipyard_xray(pressed)
+	_sync_view_controls()
+	_status_label.text = "X-ray shell view: %s." % ("ON" if pressed else "OFF")
+	_status_label.add_theme_color_override("font_color", UiKit.COL_ACCENT)
+
+func _on_explode_changed(value: float) -> void:
+	if _syncing_ui or _editor == null:
+		return
+	_editor.set_explode_amount(value)
+	RosterStore.set_shipyard_explode(value)
+	_sync_view_controls()
+	_status_label.text = "Exploded shell view: %.2f (visual only)." % _editor.explode_amount
+	_status_label.add_theme_color_override("font_color", UiKit.COL_ACCENT)
+
 func _on_camera_preset_pressed(preset_name: String) -> void:
 	if _editor == null:
 		return
@@ -1321,9 +1393,14 @@ func _on_new_skeleton_pressed() -> void:
 	_run_or_prompt(func(): _create_new_skeleton(hull_id))
 
 func _create_new_skeleton(hull_id: String) -> void:
-	var empty_model := Catalog.make_empty_design(hull_id)
-	var blueprint := BlueprintSerializer.to_dict(empty_model, Catalog.shipbuilding)
-	var record := RosterStore.create_design(hull_id, "", blueprint)
+	var blueprint: Dictionary = HullTemplateGeneratorScript.generate_blueprint(hull_id, Catalog.components, {"loadout": []})
+	if blueprint.is_empty():
+		var generator_error := HullTemplateGeneratorScript.last_error
+		_status_label.text = generator_error if not generator_error.is_empty() else "Could not generate a hull skeleton for this class."
+		_status_label.add_theme_color_override("font_color", UiKit.COL_DANGER)
+		return
+	var display_name := "%s Custom" % str(Catalog.get_hull(hull_id).get("name", "Custom Hull"))
+	var record := RosterStore.create_design(hull_id, display_name, blueprint)
 	if record.is_empty():
 		_status_label.text = RosterStore.last_error
 		_status_label.add_theme_color_override("font_color", UiKit.COL_DANGER)
@@ -1331,7 +1408,7 @@ func _create_new_skeleton(hull_id: String) -> void:
 	_load_design_record(str(record.get("id", "")))
 	_unsaved_draft = true
 	_update_dirty_state()
-	_status_label.text = "New core-only skeleton started (unsaved). Save to keep changes."
+	_status_label.text = "New volumetric skeleton started (unsaved). Save to keep changes."
 	_status_label.add_theme_color_override("font_color", UiKit.COL_WARN)
 
 func _on_save_pressed() -> void:
@@ -1799,6 +1876,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 	elif key_event.keycode == KEY_H:
 		_on_silhouette_pressed()
+		get_viewport().set_input_as_handled()
+	elif key_event.keycode == KEY_X:
+		if _xray_checkbox != null:
+			_xray_checkbox.button_pressed = not _xray_checkbox.button_pressed
 		get_viewport().set_input_as_handled()
 	elif key_event.keycode == KEY_F:
 		_on_fit_camera_pressed()
