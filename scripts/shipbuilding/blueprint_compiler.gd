@@ -227,8 +227,8 @@ static func _validate_envelope(design: ShipDesign, point: Vector3, data: Diction
 		return
 	var tolerance := maxf(float(data.get("grid_unit", 0.5)) * 0.5, 0.001) + maxf(extra_margin, 0.0)
 	if absf(point.x) > float(dimensions.get("length", 0.0)) * 0.5 + tolerance \
-			or absf(point.y) > float(dimensions.get("width", 0.0)) * 0.5 + tolerance \
-			or absf(point.z) > float(dimensions.get("height", 0.0)) * 0.5 + tolerance:
+			or absf(point.y) > float(dimensions.get("height", 0.0)) * 0.5 + tolerance \
+			or absf(point.z) > float(dimensions.get("width", 0.0)) * 0.5 + tolerance:
 		issues.append({
 			"code": "OUTSIDE_HULL_ENVELOPE",
 			"message": "%s lies outside the %s construction envelope." % [label, str(hull.get("name", design.hull_id))],

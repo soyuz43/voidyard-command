@@ -493,7 +493,8 @@ static func _evaluate_module(
 		stack_cursor += ModuleMountSystemScript.extent_along_normal(entry_dimensions, normal) + stack_clearance
 	var module_extent := ModuleMountSystemScript.extent_along_normal(part.dimensions, normal)
 	var mount_basis := ModuleMountSystemScript.basis_for_forward(normal)
-	var center := host_port_position + normal * (stack_cursor + module_extent * 0.5)
+	var site_seat := ModuleMountSystemScript.site_seat_for_port(selected_port, component, module_extent, data)
+	var center := ModuleMountSystemScript.mount_center(host_port_position, normal, module_extent, stack_cursor, site_seat)
 	var half_extents := ModuleMountSystemScript.oriented_half_extents(part.dimensions, mount_basis)
 	var candidate_min := center - half_extents
 	var candidate_max := center + half_extents
@@ -554,7 +555,10 @@ static func _evaluate_module(
 		"port_ordinal": ordinal,
 		"new_module_id": SkeletonGraphScript.next_id("m", graph.modules),
 		"mount_point": host_port_position,
-		"center": center
+		"center": center,
+		"site_seat": site_seat,
+		"exposure": str(selected_port.get("exposure", "")),
+		"surface": str(selected_port.get("surface", ""))
 	}
 	candidate.preview = {
 		"kind": "module",
@@ -583,7 +587,7 @@ static func _validate_envelope(graph: SkeletonGraph, point: Vector3, data: Dicti
 	if half_length <= 0.0 or half_height <= 0.0 or half_width <= 0.0:
 		return
 	var tolerance := maxf(float(data.get("grid_unit", 0.5)) * 0.5, 0.001) + maxf(extra_margin, 0.0)
-	if absf(point.x) > half_length + tolerance or absf(point.y) > half_width + tolerance or absf(point.z) > half_height + tolerance:
+	if absf(point.x) > half_length + tolerance or absf(point.y) > half_height + tolerance or absf(point.z) > half_width + tolerance:
 		candidate.add_reason(
 			ERR_OUTSIDE_ENVELOPE,
 			"%s (%.2f, %.2f, %.2f) is outside the %s construction envelope." % [
@@ -701,6 +705,8 @@ static func _graph_from_source(source, data: Dictionary) -> SkeletonGraph:
 		graph.version = source.version
 		graph.hull_class = source.hull_class
 		graph.grid_unit = source.grid_unit
+		graph.volumetric = source.volumetric
+		graph.hull_template = source.hull_template
 		graph.nodes = _duplicate_dict_array(source.nodes)
 		graph.edges = _duplicate_dict_array(source.edges)
 		graph.panels = _duplicate_dict_array(source.panels)
@@ -719,6 +725,8 @@ static func _clone_graph(graph: SkeletonGraph, data: Dictionary) -> SkeletonGrap
 	clone.version = graph.version
 	clone.hull_class = graph.hull_class
 	clone.grid_unit = graph.grid_unit
+	clone.volumetric = graph.volumetric
+	clone.hull_template = graph.hull_template
 	clone.nodes = _duplicate_dict_array(graph.nodes)
 	clone.edges = _duplicate_dict_array(graph.edges)
 	clone.panels = _duplicate_dict_array(graph.panels)
@@ -730,6 +738,10 @@ static func _clone_graph(graph: SkeletonGraph, data: Dictionary) -> SkeletonGrap
 static func _write_graph_to_source(source, graph: SkeletonGraph, data: Dictionary) -> void:
 	if source is SkeletonGraph:
 		source.version = SkeletonGraphScript.SCHEMA_VERSION
+		source.hull_class = graph.hull_class
+		source.grid_unit = graph.grid_unit
+		source.volumetric = graph.volumetric
+		source.hull_template = graph.hull_template
 		source.nodes = _duplicate_dict_array(graph.nodes)
 		source.edges = _duplicate_dict_array(graph.edges)
 		source.panels = _duplicate_dict_array(graph.panels)
@@ -741,6 +753,14 @@ static func _write_graph_to_source(source, graph: SkeletonGraph, data: Dictionar
 		source["version"] = SkeletonGraphScript.SCHEMA_VERSION
 		source["hull_class"] = graph.hull_class
 		source["grid_unit"] = graph.grid_unit
+		if graph.volumetric:
+			source["volumetric"] = true
+		else:
+			source.erase("volumetric")
+		if graph.hull_template.is_empty():
+			source.erase("hull_template")
+		else:
+			source["hull_template"] = graph.hull_template
 		source["nodes"] = _duplicate_dict_array(graph.nodes)
 		source["edges"] = _duplicate_dict_array(graph.edges)
 		source["panels"] = _duplicate_dict_array(graph.panels)

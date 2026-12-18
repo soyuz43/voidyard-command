@@ -20,7 +20,7 @@ static func to_dict(source, config: Dictionary = {}) -> Dictionary:
 	var modules: Array = _canonical_modules(_read(source, "modules", []), precision)
 	var links: Array = _canonical_links(_read(source, "links", []), precision)
 	var fatigue := _canonical_fatigue(_read(source, "fatigue", {}), precision)
-	return {
+	var result := {
 		"version": CURRENT_VERSION,
 		"hull_class": hull_class,
 		"grid_unit": SkeletonGraph.fixed_float(grid_unit, precision),
@@ -31,6 +31,12 @@ static func to_dict(source, config: Dictionary = {}) -> Dictionary:
 		"links": links,
 		"fatigue": fatigue
 	}
+	if bool(_read(source, "volumetric", false)):
+		result["volumetric"] = true
+	var template_id := str(_read(source, "hull_template", ""))
+	if not template_id.is_empty():
+		result["hull_template"] = template_id
+	return result
 
 static func stringify(source, pretty: bool = true, config: Dictionary = {}) -> String:
 	var canonical := to_dict(source, config)
@@ -112,6 +118,10 @@ static func validate_payload(data: Dictionary, config: Dictionary = {}) -> Dicti
 			errors.append("Blueprint 'links' must be an array.")
 		if data.has("fatigue") and not (data.get("fatigue", {}) is Dictionary):
 			errors.append("Blueprint 'fatigue' must be an object.")
+		if data.has("volumetric") and not (data.get("volumetric") is bool):
+			errors.append("Blueprint 'volumetric' must be boolean.")
+		if data.has("hull_template") and not (data.get("hull_template") is String):
+			errors.append("Blueprint 'hull_template' must be a string.")
 		var node_ids: Dictionary = {}
 		for raw_node in data.get("nodes", []):
 			if not (raw_node is Dictionary):
@@ -149,6 +159,16 @@ static func validate_payload(data: Dictionary, config: Dictionary = {}) -> Dicti
 				errors.append("Panel '%s' has an invalid face '%s'." % [str(panel.get("id", "")), face])
 			if not edge_ids.has(str(panel.get("edge", ""))):
 				errors.append("Panel '%s' references a missing edge." % str(panel.get("id", "")))
+			if panel.has("shell") and not (panel.get("shell") is bool):
+				errors.append("Panel '%s' shell flag must be boolean." % str(panel.get("id", "")))
+			if panel.has("surface") and not (panel.get("surface") is String):
+				errors.append("Panel '%s' surface must be a string." % str(panel.get("id", "")))
+			if panel.has("span"):
+				var raw_span = panel.get("span")
+				if not (raw_span is float or raw_span is int) or float(raw_span) <= 0.0:
+					errors.append("Panel '%s' span must be a positive number." % str(panel.get("id", "")))
+			if panel.has("sites") and not (panel.get("sites") is Array):
+				errors.append("Panel '%s' sites must be an array." % str(panel.get("id", "")))
 		var module_ids: Dictionary = {}
 		for raw_module in data.get("modules", []):
 			if not (raw_module is Dictionary):
@@ -462,6 +482,8 @@ static func _canonical_nodes(raw_nodes, precision: int) -> Array:
 		}
 		if node.has("orientation"):
 			canonical["orientation"] = _canonical_vector_or_face(node.get("orientation"), precision)
+		if node.has("sites") and node.get("sites") is Array:
+			canonical["sites"] = _canonical_sites(node.get("sites"), precision)
 		result.append(canonical)
 	return result
 
@@ -507,7 +529,36 @@ static func _canonical_panels(raw_panels, precision: int) -> Array:
 		}
 		if panel.has("port"):
 			canonical["port"] = str(panel.get("port", ""))
+		if panel.has("span"):
+			canonical["span"] = SkeletonGraph.fixed_float(float(panel.get("span", 1.0)), precision)
+		if panel.has("shell"):
+			canonical["shell"] = bool(panel.get("shell", false))
+		if panel.has("surface") and not str(panel.get("surface", "")).is_empty():
+			canonical["surface"] = str(panel.get("surface", ""))
+		if panel.has("sites") and panel.get("sites") is Array:
+			canonical["sites"] = _canonical_sites(panel.get("sites"), precision)
 		result.append(canonical)
+	return result
+
+static func _canonical_sites(raw_sites, precision: int) -> Array:
+	var result: Array = []
+	if not (raw_sites is Array):
+		return result
+	for raw in raw_sites:
+		if not (raw is Dictionary):
+			continue
+		var site: Dictionary = (raw as Dictionary).duplicate(true)
+		for vector_key in ["normal", "position", "world_position", "offset"]:
+			if site.has(vector_key):
+				if site.get(vector_key) is Array and (site.get(vector_key) as Array).size() >= 3:
+					site[vector_key] = SkeletonGraph.vector_to_array(SkeletonGraph.array_to_vector(site.get(vector_key)), precision)
+				elif site.get(vector_key) is Vector3:
+					site[vector_key] = SkeletonGraph.vector_to_array(site.get(vector_key), precision)
+		for numeric_key in ["capacity", "protrusion", "protrusion_fraction", "span"]:
+			if site.has(numeric_key):
+				site[numeric_key] = SkeletonGraph.fixed_float(float(site.get(numeric_key, 0.0)), precision)
+		result.append(site)
+	result.sort_custom(func(first, second): return str((first as Dictionary).get("id", "")) < str((second as Dictionary).get("id", "")))
 	return result
 
 static func _canonical_modules(raw_modules, precision: int) -> Array:

@@ -24,7 +24,8 @@ static func panel_metrics(panel: Dictionary, edge: Dictionary, nodes: Dictionary
 			var second_pos := SkeletonGraph.array_to_vector(second.get("pos", []))
 			length = first_pos.distance_to(second_pos)
 			center = (first_pos + second_pos) * 0.5
-	var properties := MaterialLibrary.panel_properties(material_id, thickness, length, config)
+	var span := maxf(float(panel.get("span", config.get("panel", {}).get("span", 1.0))), 0.0)
+	var properties := MaterialLibrary.panel_properties(material_id, thickness, length, config, span)
 	var normal := panel_normal(panel)
 	return {
 		"id": str(panel.get("id", "")),
@@ -40,6 +41,7 @@ static func panel_metrics(panel: Dictionary, edge: Dictionary, nodes: Dictionary
 		"armor": float(properties.get("armor", 0.0)),
 		"cost": float(properties.get("cost", 0.0)),
 		"area": float(properties.get("area", 0.0)),
+		"span": span,
 		"color": str(properties.get("color", "palette:ship.material.steel"))
 	}
 

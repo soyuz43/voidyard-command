@@ -79,6 +79,7 @@ static func resolve_modules(source, components: Dictionary, config: Dictionary =
 			var sizes := PartCatalogScript.dimensions_from_data(component.get("dimensions", {}), Vector3.ONE * grid_unit)
 			var footprint_cells := PartCatalogScript.footprint_cells_for(sizes, grid_unit)
 			var extent := _extent_along_normal(sizes, normal)
+			var site_seat := site_seat_for_port(resolved_port, component, extent, data)
 			var stack_key := _stack_key(host_type, host_id, host_port, normal)
 			prepared.append({
 				"module": module,
@@ -98,6 +99,11 @@ static func resolve_modules(source, components: Dictionary, config: Dictionary =
 				"extent": extent,
 				"sizes": sizes,
 				"footprint_cells": footprint_cells,
+				"site_seat": site_seat,
+				"exposure": str(resolved_port.get("exposure", "")),
+				"surface": str(resolved_port.get("surface", "")),
+				"reference_site": str(resolved_port.get("reference_site", "")),
+				"protrusion": float(resolved_port.get("protrusion", -1.0)),
 				"host_valid": host_valid,
 				"port_valid": not resolved_port.is_empty()
 			})
@@ -145,17 +151,21 @@ static func resolve_modules(source, components: Dictionary, config: Dictionary =
 				var extent := float(item.get("extent", 0.0))
 				var sizes: Vector3 = item.get("sizes", Vector3.ONE)
 				var origin: Vector3 = item.get("origin", Vector3.ZERO)
-				var center := origin + normal * (cursor + extent * 0.5)
+				var center := mount_center(origin, normal, extent, cursor, float(item.get("site_seat", 0.0)))
 				cursor += extent + stack_clearance
 				var half_extents := _oriented_half_extents(sizes, basis)
 				var combat_origin := PanelSystem.graph_to_combat_vector(origin)
 				var combat_center := PanelSystem.graph_to_combat_vector(center)
 				var combat_normal := PanelSystem.graph_to_combat_vector(normal)
+				var category := str(item.get("category", ""))
+				var thrust_scalar := float(component.get("thrust", 0.0)) if category == "engine" else 0.0
+				var exposure := str(item.get("exposure", "")).to_lower()
+				var thrust_direction := -normal if thrust_scalar > 0.0 and exposure == "through_hull" else normal
 				var entry := {
 					"id": str(item.get("module_id", "")),
 					"node": node_id,
 					"type": str(item.get("component_id", "")),
-					"category": str(item.get("category", "")),
+					"category": category,
 					"component": component,
 					"port": str(module.get("port", "")),
 					"port_ordinal": int(item.get("ordinal", 0)),
@@ -176,6 +186,11 @@ static func resolve_modules(source, components: Dictionary, config: Dictionary =
 					"normal": normal,
 					"normal_face": SkeletonGraph.normal_to_face(normal),
 					"normal_array": SkeletonGraph.vector_to_array(normal),
+					"site_seat": float(item.get("site_seat", 0.0)),
+					"exposure": str(item.get("exposure", "")),
+					"surface": str(item.get("surface", "")),
+					"reference_site": str(item.get("reference_site", "")),
+					"protrusion": float(item.get("protrusion", -1.0)),
 					"combat_origin": combat_origin,
 					"combat_center": combat_center,
 					"combat_normal": combat_normal,
@@ -183,8 +198,9 @@ static func resolve_modules(source, components: Dictionary, config: Dictionary =
 					"host_valid": bool(item.get("host_valid", false)),
 					"port_valid": bool(item.get("port_valid", false)),
 					"component_valid": not component.is_empty(),
-					"thrust": float(component.get("thrust", 0.0)) if str(item.get("category", "")) == "engine" else 0.0,
-					"thrust_vector": normal * float(component.get("thrust", 0.0)) if str(item.get("category", "")) == "engine" else Vector3.ZERO
+					"thrust": thrust_scalar,
+					"thrust_direction": thrust_direction,
+					"thrust_vector": thrust_direction * thrust_scalar
 				}
 				result.append(entry)
 				centers_by_module[str(item.get("module_id", ""))] = entry
@@ -389,6 +405,7 @@ static func _host_port_definitions(edges: Dictionary, nodes: Dictionary, panels:
 			for raw_port in data.get("node_definition", {}).get("ports", []):
 				if raw_port is Dictionary:
 					result.append((raw_port as Dictionary).duplicate(true))
+			_append_site_ports(node, result, _node_default_normal(node), data)
 		"edge":
 			var edge: Dictionary = edges.get(host_id, {})
 			if edge.is_empty():
@@ -412,6 +429,7 @@ static func _host_port_definitions(edges: Dictionary, nodes: Dictionary, panels:
 					port["normal"] = SkeletonGraph.vector_to_array(panel_normal)
 					port["position"] = SkeletonGraph.vector_to_array(panel_normal * panel_offset)
 					result.append(port)
+			_append_site_ports(panel, result, panel_normal, data)
 		"module":
 			var resolved: Dictionary = centers.get(host_id, {})
 			if resolved.is_empty():
@@ -422,6 +440,35 @@ static func _host_port_definitions(edges: Dictionary, nodes: Dictionary, panels:
 					result.append((raw_port as Dictionary).duplicate(true))
 	return result
 
+static func _append_site_ports(host: Dictionary, result: Array[Dictionary], default_normal: Vector3, data: Dictionary) -> void:
+	var raw_sites = host.get("sites", [])
+	if not (raw_sites is Array):
+		return
+	for raw_site in raw_sites:
+		if not (raw_site is Dictionary):
+			continue
+		var site: Dictionary = (raw_site as Dictionary).duplicate(true)
+		var site_id := str(site.get("id", ""))
+		if site_id.is_empty():
+			continue
+		var port_type := str(site.get("port_type", site.get("type", "structural")))
+		site["id"] = site_id
+		site["type"] = port_type
+		site["capacity"] = float(site.get("capacity", 1.0))
+		var site_normal := SkeletonGraph.array_to_vector(site.get("normal", default_normal))
+		if site_normal.length_squared() <= 0.000001:
+			site_normal = default_normal
+		site["normal"] = SkeletonGraph.vector_to_array(site_normal.normalized())
+		var world_position = site.get("world_position", site.get("position", Vector3.ZERO))
+		site["world_position"] = SkeletonGraph.vector_to_array(SkeletonGraph.array_to_vector(world_position))
+		result.append(site)
+
+static func _node_default_normal(node: Dictionary) -> Vector3:
+	var orientation := str(node.get("orientation", ""))
+	if not orientation.is_empty():
+		return SkeletonGraph.face_normal(orientation)
+	return Vector3.UP
+
 static func _port_world_position(edges: Dictionary, nodes: Dictionary, panels: Dictionary, centers: Dictionary, data: Dictionary, host_type: String, host_id: String, port: Dictionary) -> Dictionary:
 	if port.is_empty():
 		return {}
@@ -430,6 +477,9 @@ static func _port_world_position(edges: Dictionary, nodes: Dictionary, panels: D
 		port_normal = Vector3.UP
 	port_normal = port_normal.normalized()
 	var position := Vector3.ZERO
+	if port.has("world_position"):
+		position = SkeletonGraph.array_to_vector(port.get("world_position", []))
+		return _resolved_port_record(port, host_type, host_id, position, port_normal)
 	match host_type:
 		"node":
 			var node: Dictionary = nodes.get(host_id, {})
@@ -467,7 +517,10 @@ static func _port_world_position(edges: Dictionary, nodes: Dictionary, panels: D
 			var host_basis: Basis = resolved.get("basis", basis_for_forward(resolved.get("normal", Vector3.RIGHT)))
 			position = resolved.get("center", Vector3.ZERO) + host_basis * SkeletonGraph.array_to_vector(port.get("position", []))
 			port_normal = host_basis * port_normal
-	return {
+	return _resolved_port_record(port, host_type, host_id, position, port_normal)
+
+static func _resolved_port_record(port: Dictionary, host_type: String, host_id: String, position: Vector3, port_normal: Vector3) -> Dictionary:
+	var resolved := {
 		"id": str(port.get("id", "")),
 		"type": str(port.get("type", "")),
 		"capacity": float(port.get("capacity", 0.0)),
@@ -479,6 +532,12 @@ static func _port_world_position(edges: Dictionary, nodes: Dictionary, panels: D
 		"normal": port_normal,
 		"normal_vector": port_normal
 	}
+	for key in ["exposure", "site_exposure", "surface", "reference_site", "protrusion", "protrusion_fraction"]:
+		if port.has(key):
+			resolved[key] = port.get(key)
+	if port.has("world_position"):
+		resolved["world_position"] = SkeletonGraph.array_to_vector(port.get("world_position", []))
+	return resolved
 
 static func module_port_world(entry: Dictionary, port: Dictionary) -> Dictionary:
 	var center: Vector3 = entry.get("center", Vector3.ZERO)
@@ -514,6 +573,35 @@ static func _extent_along_normal(dimensions: Vector3, normal: Vector3) -> float:
 
 static func extent_along_normal(dimensions: Vector3, normal: Vector3) -> float:
 	return _extent_along_normal(dimensions, normal)
+
+static func site_seat_for_port(port: Dictionary, component: Dictionary, extent: float, data: Dictionary) -> float:
+	if port.is_empty():
+		return 0.0
+	var exposure := str(port.get("exposure", port.get("site_exposure", ""))).to_lower()
+	if exposure != "through_hull":
+		return 0.0
+	var rules: Dictionary = data.get("exposure_rules", {})
+	var category := str(component.get("category", ""))
+	var component_id := str(component.get("id", ""))
+	var fraction := -1.0
+	if port.has("protrusion_fraction"):
+		fraction = float(port.get("protrusion_fraction", -1.0))
+	if fraction < 0.0:
+		var fractions: Dictionary = rules.get("protrusion_fraction", {})
+		fraction = float(fractions.get(component_id, fractions.get(category, -1.0)))
+	var protrusion := -1.0
+	if port.has("protrusion"):
+		protrusion = float(port.get("protrusion", -1.0))
+	if protrusion < 0.0 and fraction >= 0.0:
+		protrusion = maxf(extent, 0.0) * clampf(fraction, 0.0, 0.95)
+	if protrusion < 0.0:
+		return 0.0
+	protrusion = minf(protrusion, maxf(extent, 0.0))
+	return protrusion - maxf(extent, 0.0)
+
+static func mount_center(origin: Vector3, normal: Vector3, extent: float, cursor: float, site_seat: float) -> Vector3:
+	var axis := normal.normalized() if normal.length_squared() > 0.000001 else Vector3.RIGHT
+	return origin + axis * (cursor + site_seat + extent * 0.5)
 
 static func _oriented_half_extents(dimensions: Vector3, basis: Basis) -> Vector3:
 	return (basis.x.abs() * dimensions.x + basis.y.abs() * dimensions.y + basis.z.abs() * dimensions.z) * 0.5
@@ -590,6 +678,7 @@ static func thrust_sources(resolved_modules: Array[Dictionary]) -> Array[Diction
 			"node": str(entry.get("node", "")),
 			"origin": entry.get("origin", Vector3.ZERO),
 			"normal": entry.get("normal", Vector3.RIGHT),
+			"direction": entry.get("thrust_direction", entry.get("normal", Vector3.RIGHT)),
 			"scalar": thrust,
 			"vector": entry.get("thrust_vector", Vector3.ZERO)
 		})
