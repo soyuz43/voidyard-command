@@ -1,6 +1,7 @@
 extends Control
 
 signal edit_design_requested(design_id: String)
+signal test_sortie_requested(design_id: String)
 signal close_requested
 
 const SORT_OPTIONS := [
@@ -33,6 +34,7 @@ var _compare_content: VBoxContainer
 var _compare_title: Label
 var _compare_open: bool = false
 var _modal: ModalDialog
+var _starter_modal: StarterTemplateModal
 var _compare_ids: Array[String] = []
 var _active_design_id: String = ""
 var _cards: Dictionary = {}
@@ -64,6 +66,9 @@ func _build_ui() -> void:
 	_build_grid_area(page)
 	_modal = ModalDialog.new()
 	add_child(_modal)
+	_starter_modal = StarterTemplateModal.new()
+	add_child(_starter_modal)
+	_starter_modal.template_created.connect(_on_starter_template_created)
 	_build_compare_overlay()
 
 func _build_header(page: VBoxContainer) -> void:
@@ -258,6 +263,7 @@ func refresh() -> void:
 		card.delete_requested.connect(_on_delete_requested)
 		card.favorite_requested.connect(_on_favorite_requested)
 		card.compare_toggled.connect(_on_compare_toggled)
+		card.test_sortie_requested.connect(_on_test_sortie_requested)
 		_cards[record_id] = card
 	_grid.visible = not records.is_empty()
 	_empty_box.visible = records.is_empty()
@@ -355,6 +361,11 @@ func _on_edit_requested(design_id: String) -> void:
 	if RosterStore.has_design(design_id):
 		_active_design_id = design_id
 		edit_design_requested.emit(design_id)
+
+func _on_test_sortie_requested(design_id: String) -> void:
+	if RosterStore.has_design(design_id):
+		_active_design_id = design_id
+		test_sortie_requested.emit(design_id)
 
 func _on_duplicate_requested(design_id: String) -> void:
 	var record := RosterStore.duplicate_design(design_id)
@@ -557,22 +568,19 @@ func _on_edit_tags_pressed() -> void:
 	)
 
 func _on_new_design_pressed() -> void:
-	var options: Array[Dictionary] = [{"id": "cancel", "label": "Cancel"}]
-	for hull_id in Catalog.hull_order:
-		var hull: Dictionary = Catalog.get_hull(hull_id)
-		options.append({"id": "hull:%s" % str(hull_id), "label": str(hull.get("name", hull_id)).to_upper(), "primary": true})
-	_modal.open_options("New Design", "Choose a hull class. New designs start from the default frame for that hull.", options, func(option_id: String):
-		if not option_id.begins_with("hull:"):
-			return
-		var hull_id := option_id.substr(5)
-		var record := RosterStore.create_design(hull_id)
-		if record.is_empty():
-			_set_status(RosterStore.last_error, UiKit.COL_DANGER)
-			return
-		_active_design_id = str(record.get("id", ""))
-		refresh()
-		edit_design_requested.emit(_active_design_id)
-	)
+	var last_record := RosterStore.get_design_record(RosterStore.get_last_design_id())
+	_starter_modal.open(str(last_record.get("hull_class", "")), _active_design_id)
+
+func _on_starter_template_created(option: Dictionary) -> void:
+	var record: Dictionary = option.get("record", {}) if option.get("record", {}) is Dictionary else {}
+	var design_id := str(record.get("id", ""))
+	if design_id.is_empty():
+		_set_status("Could not create the new design.", UiKit.COL_DANGER)
+		return
+	_active_design_id = design_id
+	refresh()
+	_set_status("Created '%s' from starter template." % str(record.get("name", design_id)), UiKit.COL_GOOD)
+	edit_design_requested.emit(design_id)
 
 func _on_rename_active_pressed() -> void:
 	_on_rename_requested(_active_design_id)
@@ -599,7 +607,7 @@ func _set_status(text: String, color: Color) -> void:
 func _unhandled_key_input(event: InputEvent) -> void:
 	if not (event is InputEventKey) or not event.pressed or event.echo:
 		return
-	if _modal != null and _modal.is_open():
+	if (_modal != null and _modal.is_open()) or (_starter_modal != null and _starter_modal.is_open()):
 		return
 	var key_event: InputEventKey = event
 	if key_event.keycode == KEY_ESCAPE:

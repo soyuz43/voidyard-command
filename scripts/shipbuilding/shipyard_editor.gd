@@ -18,6 +18,7 @@ signal placement_feedback(message: String, valid: bool)
 signal document_revision_changed(revision: int)
 signal depth_offset_changed(value: float)
 signal view_mode_changed(xray_enabled: bool, explode_amount: float)
+signal placement_candidate_changed(candidate)
 
 const TOOL_SELECT := "select"
 const TOOL_NODE := "node"
@@ -46,6 +47,8 @@ const TOOL_LABELS := {
 const DEPTH_LIMIT := 8.0
 const EXPLODE_LIMIT := 2.0
 const VOLUMETRIC_EXPLODE_DEFAULT := 0.35
+const PART_FLASH_DURATION := 0.16
+const VISUAL_HOLDER_MAPS := ["node_nodes", "edge_nodes", "panel_nodes", "module_nodes", "link_nodes"]
 
 var design: ShipDesign = null
 var stats: Dictionary = {}
@@ -126,11 +129,19 @@ var _placement_preview_state: Dictionary = {}
 var _placement_config: Dictionary = {}
 var _placement_ghost_alpha: float = 0.48
 var _last_preview_feedback: String = ""
+var _last_candidate_preview_signature: String = ""
+var _part_flashes: Array[Dictionary] = []
+var _last_flash_ids: Array[String] = []
+var _last_connect_flash_ids: Array[String] = []
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_PASS
 	clip_contents = true
+	set_process(false)
 	_build_viewport()
+
+func _process(delta: float) -> void:
+	_update_part_flashes(delta)
 
 func _build_viewport() -> void:
 	var dry_dock_config: Dictionary = DryDockBuilderScript.load_config()
@@ -239,6 +250,7 @@ func _make_preview_material(color: Color, alpha: float) -> StandardMaterial3D:
 
 func set_design(p_design: ShipDesign) -> void:
 	_reset_placement_preview_state()
+	_clear_part_flashes()
 	_dry_dock_plan_signature = ""
 	design = p_design
 	config = Catalog.shipbuilding if not Catalog.shipbuilding.is_empty() else MaterialLibrary.load_config()
@@ -253,7 +265,7 @@ func set_design(p_design: ShipDesign) -> void:
 	_edge_start_node = ""
 	_link_start_port = {}
 	_last_placement_result = {}
-	_placement_candidate = null
+	_set_placement_candidate(null)
 	_last_preview_feedback = ""
 	selection_type = ""
 	selection_id = ""
@@ -277,7 +289,7 @@ func set_read_only(value: bool) -> void:
 		active_tool = TOOL_SELECT
 		_edge_start_node = ""
 		_clear_placement_preview()
-		_placement_candidate = null
+		_set_placement_candidate(null)
 		_rebuild_port_indicators()
 	_update_status_banner()
 
@@ -298,7 +310,7 @@ func set_tool(tool: String) -> void:
 		_edge_start_node = ""
 		if tool != TOOL_LINK:
 			_link_start_port = {}
-		_placement_candidate = null
+		_set_placement_candidate(null)
 		_last_placement_result = {}
 		_clear_placement_preview()
 		_update_status_banner()
@@ -311,7 +323,7 @@ func cancel_placement() -> bool:
 		return false
 	_edge_start_node = ""
 	_link_start_port = {}
-	_placement_candidate = null
+	_set_placement_candidate(null)
 	_last_placement_result = {}
 	active_tool = TOOL_SELECT
 	_clear_placement_preview()
@@ -349,7 +361,7 @@ func set_work_plane(plane_name: String) -> void:
 		return
 	work_plane = normalized
 	_edge_start_node = ""
-	_placement_candidate = null
+	_set_placement_candidate(null)
 	_reset_placement_preview_state()
 	_rebuild_visuals()
 	placement_feedback.emit(_contextual_instruction(), true)
@@ -673,9 +685,10 @@ func commit_placement_candidate(candidate: PlacementCandidate) -> PlacementResul
 	if not result.ok:
 		_present_placement_result(result)
 		return result
+	var created_links: Array[Dictionary] = []
 	if str(result.operation.get("type", "")) == "add_module":
-		ResourceNetworkScript.auto_route_missing(_graph, Catalog.components, config)
-	_placement_candidate = null
+		created_links = ResourceNetworkScript.auto_route_missing(_graph, Catalog.components, config)
+	_set_placement_candidate(null)
 	_edge_start_node = ""
 	selection_type = ""
 	selection_id = ""
@@ -701,6 +714,7 @@ func commit_placement_candidate(candidate: PlacementCandidate) -> PlacementResul
 	selection_changed.emit(selection_type, selection_id)
 	document_revision_changed.emit(_command_stack.revision)
 	_present_placement_result(result)
+	_emit_commit_feedback(candidate, result, created_links)
 	return result
 
 func evaluate_placement_at_screen(screen_position: Vector2, hit: Dictionary = {}) -> PlacementCandidate:
@@ -1223,6 +1237,7 @@ func _apply_snapshot(snapshot: Dictionary) -> void:
 	selection_changed.emit("", "")
 
 func _after_mutation(emit_signal: bool = true) -> void:
+	_set_placement_candidate(null)
 	_reset_placement_preview_state()
 	_graph.sort_graph()
 	_graph.apply_to_design(design)
@@ -1787,6 +1802,8 @@ func _update_hover(screen_position: Vector2) -> void:
 	if next_type != hover_type or next_id != hover_id:
 		hover_type = next_type
 		hover_id = next_id
+	if hover_target_changed and not next_type.is_empty():
+		UiSfx.play_hover()
 	_sync_port_indicator_visibility()
 	if hover_target_changed and design != null and not _refresh_ship_visuals():
 		_rebuild_visuals()
@@ -1842,6 +1859,7 @@ func _update_status_banner() -> void:
 func _rebuild_visuals() -> void:
 	if _visual_root == null:
 		return
+	_clear_part_flashes()
 	_clear_subsystem_highlight()
 	_clear_children(_grid_root)
 	_clear_children(_visual_root)
@@ -2087,7 +2105,7 @@ func _update_placement_preview_from(world_point: Vector3, hit: Dictionary) -> Di
 	if candidate == null:
 		_clear_placement_preview()
 		return get_placement_preview_state()
-	_placement_candidate = candidate
+	_set_placement_candidate(candidate)
 	var validity := "valid"
 	if not candidate.valid:
 		validity = "invalid"
@@ -2257,10 +2275,12 @@ func _apply_placement_preview_visuals(candidate: PlacementCandidate, color: Colo
 	return has_part_preview
 
 func _present_candidate(candidate: PlacementCandidate) -> void:
-	_placement_candidate = candidate
+	_set_placement_candidate(candidate)
 	if candidate == null:
 		_emit_placement_feedback("Select a valid target for placement.", false)
 		return
+	if not candidate.valid:
+		UiSfx.play_deny()
 	_emit_placement_feedback(candidate.message(), candidate.valid)
 	if not _placement_preview_state.is_empty():
 		_placement_preview_state["message"] = candidate.message()
@@ -2271,7 +2291,218 @@ func _present_placement_result(result: PlacementResult) -> void:
 	if result == null:
 		return
 	_last_placement_result = result.to_dict()
+	if not result.ok:
+		UiSfx.play_deny()
 	_emit_placement_feedback(result.message, result.ok)
+
+func _placement_candidate_signature(candidate: PlacementCandidate) -> String:
+	if candidate == null:
+		return ""
+	if candidate.action == "add_node":
+		return "add_node|%s|%s" % [candidate.part_id, str(candidate.valid)]
+	return "%s|%s|%s|%s|%s" % [
+		candidate.action,
+		candidate.part_id,
+		str(candidate.valid),
+		str(candidate.target),
+		str(candidate.parameters)
+	]
+
+func _set_placement_candidate(candidate: PlacementCandidate) -> void:
+	_placement_candidate = candidate
+	var signature := _placement_candidate_signature(candidate)
+	if signature == _last_candidate_preview_signature:
+		return
+	_last_candidate_preview_signature = signature
+	placement_candidate_changed.emit(candidate)
+
+func _placement_weight_for_candidate(candidate: PlacementCandidate) -> String:
+	if candidate == null or candidate.part == null:
+		return "medium"
+	var girder_type := str(candidate.part.girder_type)
+	if candidate.action == "add_node" or girder_type == "keel_beam":
+		return "heavy"
+	if girder_type == "cross_brace" or candidate.action == "add_panel":
+		return "light"
+	return "medium"
+
+func _emit_commit_feedback(candidate: PlacementCandidate, result: PlacementResult, created_links: Array[Dictionary]) -> void:
+	UiSfx.play_place(_placement_weight_for_candidate(candidate))
+	var placed_ids: Array[String] = []
+	for raw_id in result.changed_ids:
+		placed_ids.append(str(raw_id))
+	_flash_holders(_holders_for_ids(placed_ids), placed_ids, PaletteData.color("ui.accent.bright"), 1.35, PART_FLASH_DURATION)
+	var connection_ids: Array[String] = []
+	for raw_link in created_links:
+		if not (raw_link is Dictionary):
+			continue
+		var link_id := str((raw_link as Dictionary).get("id", ""))
+		if not link_id.is_empty() and not connection_ids.has(link_id):
+			connection_ids.append(link_id)
+	for raw_module_id in _adjacent_connection_module_ids(result):
+		var module_id := str(raw_module_id)
+		if not module_id.is_empty() and not connection_ids.has(module_id):
+			connection_ids.append(module_id)
+	if connection_ids.is_empty():
+		return
+	UiSfx.play_connect()
+	_last_connect_flash_ids = connection_ids.duplicate()
+	_flash_holders(_holders_for_ids(connection_ids), connection_ids, PaletteData.color("ui.good"), 1.15, PART_FLASH_DURATION)
+
+func _adjacent_connection_module_ids(result: PlacementResult) -> Array[String]:
+	var module_ids: Array[String] = []
+	if result == null or str(result.operation.get("type", "")) != "add_module":
+		return module_ids
+	var placed_module_id := str(result.operation.get("module_id", ""))
+	if placed_module_id.is_empty() or _graph == null:
+		return module_ids
+	var network := ResourceNetworkScript.analyze(_graph, Catalog.components, config)
+	for raw_connection in network.get("adjacent_connections", []):
+		if not (raw_connection is Dictionary):
+			continue
+		var connection: Dictionary = raw_connection
+		var from_module := str(connection.get("from_key", "")).split("|")[0]
+		var to_module := str(connection.get("to_key", "")).split("|")[0]
+		if from_module != placed_module_id and to_module != placed_module_id:
+			continue
+		for module_id in [from_module, to_module]:
+			if not module_id.is_empty() and not module_ids.has(module_id):
+				module_ids.append(module_id)
+	return module_ids
+
+func _holders_for_ids(ids: Array[String]) -> Array:
+	var holders: Array = []
+	for raw_id in ids:
+		var id := str(raw_id)
+		if id.is_empty():
+			continue
+		for map_key in VISUAL_HOLDER_MAPS:
+			var holder_map = _last_visual_result.get(str(map_key), {})
+			if not (holder_map is Dictionary):
+				continue
+			var holder = (holder_map as Dictionary).get(id, null)
+			if is_instance_valid(holder) and holder is Node3D and not holders.has(holder):
+				holders.append(holder)
+	return holders
+
+func _flash_holders(holders: Array, ids: Array[String], color: Color, energy: float = 1.3, duration: float = PART_FLASH_DURATION) -> void:
+	var valid_holders: Array[Node3D] = []
+	for raw_holder in holders:
+		if is_instance_valid(raw_holder) and raw_holder is Node3D:
+			valid_holders.append(raw_holder as Node3D)
+	if valid_holders.is_empty():
+		return
+	var material := _make_part_flash_material(color, energy)
+	var mesh_instances: Array[MeshInstance3D] = []
+	for holder in valid_holders:
+		_collect_flash_meshes(holder, mesh_instances)
+	if mesh_instances.is_empty():
+		return
+	var resolved_duration := maxf(duration, 0.01)
+	for mesh in mesh_instances:
+		var original := _prepare_mesh_for_flash(mesh)
+		mesh.material_override = material
+		_part_flashes.append({
+			"instance": mesh,
+			"material": material,
+			"original": original,
+			"remaining": resolved_duration,
+			"duration": resolved_duration,
+			"energy": energy
+		})
+	_last_flash_ids = ids.duplicate()
+	set_process(true)
+
+func _collect_flash_meshes(node: Node, out: Array[MeshInstance3D]) -> void:
+	if node is MeshInstance3D:
+		out.append(node as MeshInstance3D)
+	for child in node.get_children():
+		_collect_flash_meshes(child, out)
+
+func _make_part_flash_material(color: Color, energy: float) -> StandardMaterial3D:
+	var material := StandardMaterial3D.new()
+	material.albedo_color = color
+	material.metallic = 0.35
+	material.roughness = 0.3
+	material.emission_enabled = true
+	material.emission = color
+	material.emission_energy_multiplier = energy
+	return material
+
+func _prepare_mesh_for_flash(mesh: MeshInstance3D) -> Material:
+	var original: Material = mesh.material_override
+	var kept: Array[Dictionary] = []
+	for raw_entry in _part_flashes:
+		var entry: Dictionary = raw_entry
+		if entry.get("instance", null) == mesh:
+			var prior_original = entry.get("original", null)
+			original = prior_original if prior_original is Material else null
+			_patch_subsystem_restore(mesh, entry.get("material", null), original)
+		else:
+			kept.append(entry)
+	_part_flashes = kept
+	return original
+
+func _update_part_flashes(delta: float) -> void:
+	if _part_flashes.is_empty():
+		set_process(false)
+		return
+	var kept: Array[Dictionary] = []
+	for raw_entry in _part_flashes:
+		var entry: Dictionary = raw_entry
+		var remaining := float(entry.get("remaining", 0.0)) - delta
+		entry["remaining"] = remaining
+		var material = entry.get("material", null)
+		var duration := maxf(float(entry.get("duration", PART_FLASH_DURATION)), 0.001)
+		if material is StandardMaterial3D:
+			var strength := clampf(remaining / duration, 0.0, 1.0)
+			(material as StandardMaterial3D).emission_energy_multiplier = 0.12 + float(entry.get("energy", 1.2)) * strength
+		if remaining <= 0.0:
+			_restore_part_flash(entry)
+		else:
+			kept.append(entry)
+	_part_flashes = kept
+	if _part_flashes.is_empty():
+		set_process(false)
+
+func _restore_part_flash(entry: Dictionary) -> void:
+	var instance = entry.get("instance", null)
+	if instance == null or not is_instance_valid(instance):
+		return
+	if not (instance is MeshInstance3D):
+		return
+	var mesh: MeshInstance3D = instance
+	var material = entry.get("material", null)
+	var original = entry.get("original", null)
+	if mesh.material_override == material:
+		mesh.material_override = original if original is Material else null
+	_patch_subsystem_restore(mesh, material, original)
+
+func _patch_subsystem_restore(mesh: MeshInstance3D, material, original) -> void:
+	if material == null:
+		return
+	for raw_restore in _subsystem_highlight_restore:
+		if not (raw_restore is Dictionary):
+			continue
+		var restore: Dictionary = raw_restore
+		if restore.get("instance", null) == mesh and restore.get("material", null) == material:
+			restore["material"] = original
+
+func _clear_part_flashes() -> void:
+	for raw_entry in _part_flashes:
+		if raw_entry is Dictionary:
+			_restore_part_flash(raw_entry as Dictionary)
+	_part_flashes.clear()
+	set_process(false)
+
+func get_active_flash_count() -> int:
+	return _part_flashes.size()
+
+func get_last_flash_ids() -> Array[String]:
+	return _last_flash_ids.duplicate()
+
+func get_last_connect_flash_ids() -> Array[String]:
+	return _last_connect_flash_ids.duplicate()
 
 func _emit_placement_feedback(message: String, valid: bool) -> void:
 	_last_preview_feedback = message
@@ -2449,6 +2680,7 @@ func _handle_link_port_click(hit: Dictionary) -> void:
 		_emit_placement_feedback("Link source cleared.", true)
 		return
 	if str(_link_start_port.get("resource_type", "")) != resource_type:
+		UiSfx.play_deny()
 		_emit_placement_feedback("Cannot link %s to %s; choose another %s port." % [
 			str(_link_start_port.get("resource_type", "")), resource_type, str(_link_start_port.get("resource_type", ""))], false)
 		return
@@ -2471,6 +2703,7 @@ func create_resource_link(from_part: String, from_port: String, to_part: String,
 		var error := ResourceNetworkScript.last_error
 		if error.is_empty():
 			error = "The manual resource link could not be created."
+		UiSfx.play_deny()
 		_emit_placement_feedback(error, false)
 		return {}
 	_link_start_port = {}
@@ -2481,6 +2714,10 @@ func create_resource_link(from_part: String, from_port: String, to_part: String,
 	_after_mutation(true)
 	selection_changed.emit(selection_type, selection_id)
 	document_revision_changed.emit(_command_stack.revision)
+	UiSfx.play_connect()
+	var link_id := str(link.get("id", ""))
+	_last_connect_flash_ids = [link_id] if not link_id.is_empty() else []
+	_flash_holders(_holders_for_ids(_last_connect_flash_ids), _last_connect_flash_ids, PaletteData.color("ui.good"), 1.15, PART_FLASH_DURATION)
 	_emit_placement_feedback("Manual %s link %s created from %s to %s." % [
 		str(link.get("resource_type", "resource")), selection_id, from_part, to_part], true)
 	return link
@@ -2529,6 +2766,7 @@ func _reset_placement_preview_state() -> bool:
 	return had_state
 
 func _clear_placement_preview(update_dock: bool = true) -> void:
+	_set_placement_candidate(null)
 	var had_state := _reset_placement_preview_state()
 	if update_dock and had_state and _dry_dock_instance != null and not _dry_dock_bounds_input.is_empty():
 		_refresh_dry_dock_plan(false)

@@ -1,10 +1,17 @@
 extends Control
 
 signal battle_requested(design: ShipDesign)
+signal test_sortie_requested(design_id: String)
 signal library_requested
 signal menu_requested
 
 const HullTemplateGeneratorScript = preload("res://scripts/shipbuilding/hull_template_generator.gd")
+const StatChangePreviewScript = preload("res://scripts/shipbuilding/stat_change_preview.gd")
+
+const STAT_PREVIEW_DEFINITIONS := [
+	["mass", "Mass"], ["cost", "Cost"], ["power_balance", "Power Margin"],
+	["delta_v", "Delta-v"], ["weapon_dps", "DPS"], ["crew_used", "Crew"]
+]
 
 const STAT_DEFINITIONS := [
 	["mass", "Total Mass"], ["edge_mass", "Girder Mass"], ["panel_mass", "Panel Mass"],
@@ -102,6 +109,7 @@ var _unsaved_draft: bool = false
 var _pending_action: Callable = Callable()
 var _design_list: DesignLibraryList
 var _modal: ModalDialog
+var _starter_modal: StarterTemplateModal
 var _stock_banner: PanelContainer
 var _load_error_banner: PanelContainer
 var _load_error_label: Label
@@ -121,6 +129,14 @@ var _parts_tray_buttons: Dictionary = {}
 var _parts_tray_groups: Dictionary = {}
 var _part_info_label: Label
 var _subsystem_labels: Dictionary = {}
+var _stat_preview_panel: PanelContainer
+var _stat_preview_rows: Dictionary = {}
+var _stat_preview_note: Label
+var _active_placement_candidate: PlacementCandidate = null
+var _stat_preview_power_warning: bool = false
+var _last_validation_valid: bool = true
+var _has_validation_state: bool = false
+var _sound_button: Button
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -160,6 +176,9 @@ func _build_ui() -> void:
 	_build_right_panel(body)
 	_modal = ModalDialog.new()
 	add_child(_modal)
+	_starter_modal = StarterTemplateModal.new()
+	add_child(_starter_modal)
+	_starter_modal.template_created.connect(_on_starter_template_created)
 
 func _build_background() -> void:
 	var gradient := Gradient.new()
@@ -198,7 +217,7 @@ func _build_header(page: VBoxContainer) -> void:
 	header.add_child(_status_label)
 	header.add_child(_make_small_button("< MENU", _on_menu_pressed))
 	header.add_child(_make_small_button("LIBRARY", _on_library_pressed))
-	header.add_child(_make_small_button("NEW SKELETON", _on_new_skeleton_pressed))
+	header.add_child(_make_small_button("NEW DESIGN", _on_new_design_from_picker_pressed))
 	_save_button = _make_small_button("SAVE", _on_save_pressed)
 	header.add_child(_save_button)
 	_save_as_button = _make_small_button("SAVE AS", _on_save_as_pressed)
@@ -691,6 +710,9 @@ func _build_center_panel(body: HBoxContainer) -> void:
 	_dry_dock_button.tooltip_text = "Toggle the procedural dry-dock cradle (D)."
 	_dry_dock_button.pressed.connect(_on_dry_dock_pressed)
 	toolbar.add_child(_dry_dock_button)
+	_sound_button = _make_small_button(_sound_button_text(), _on_sound_toggled)
+	_sound_button.tooltip_text = "Mute or enable procedural build UI sounds on the UI bus."
+	toolbar.add_child(_sound_button)
 	var status_row := HBoxContainer.new()
 	status_row.add_theme_constant_override("separation", 10)
 	center.add_child(status_row)
@@ -718,6 +740,7 @@ func _build_center_panel(body: HBoxContainer) -> void:
 	_editor.selection_changed.connect(_on_selection_changed)
 	_editor.hover_changed.connect(_on_hover_changed)
 	_editor.placement_feedback.connect(_on_placement_feedback)
+	_editor.placement_candidate_changed.connect(_on_placement_candidate_changed)
 	_editor.depth_offset_changed.connect(_on_editor_depth_offset_changed)
 	_editor.view_mode_changed.connect(_on_editor_view_mode_changed)
 	var footer := HBoxContainer.new()
@@ -783,6 +806,7 @@ func _build_right_panel(body: HBoxContainer) -> void:
 	summary.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	summary.add_theme_constant_override("separation", 4)
 	scroll.add_child(summary)
+	_build_stat_preview_panel(summary)
 	summary.add_child(_make_section_label("LIVE PERFORMANCE"))
 	for definition in STAT_DEFINITIONS:
 		var row := HBoxContainer.new()
@@ -824,12 +848,46 @@ func _build_right_panel(body: HBoxContainer) -> void:
 	_time_label = _make_label("0 s", 22, UiKit.COL_TEXT)
 	time_box.add_child(_time_label)
 	_test_button = Button.new()
-	_test_button.text = "BATTLE TEST"
+	_test_button.text = "TEST SORTIE"
 	_test_button.custom_minimum_size.y = 44
 	_test_button.add_theme_font_size_override("font_size", 16)
 	_style_primary_button(_test_button)
-	_test_button.pressed.connect(_on_battle_pressed)
+	_test_button.pressed.connect(_on_test_sortie_pressed)
 	vbox.add_child(_test_button)
+
+func _build_stat_preview_panel(parent: VBoxContainer) -> void:
+	_stat_preview_panel = PanelContainer.new()
+	_stat_preview_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_stat_preview_panel.visible = false
+	UiKit.apply_variation(_stat_preview_panel, "InsetPanel")
+	parent.add_child(_stat_preview_panel)
+	var content := VBoxContainer.new()
+	content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	content.add_theme_constant_override("separation", 3)
+	_stat_preview_panel.add_child(content)
+	content.add_child(_make_section_label("PLACEMENT PREVIEW"))
+	content.add_child(_make_wrapped_label("Read-only delta for the current placement ghost. Blueprint changes only on commit.", 10, UiKit.COL_MUTED))
+	for definition in STAT_PREVIEW_DEFINITIONS:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 7)
+		row.visible = false
+		content.add_child(row)
+		var name_label := _make_label(str(definition[1]), 12, UiKit.COL_MUTED)
+		name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(name_label)
+		var value_label := _make_label("--", 12, UiKit.COL_MUTED)
+		value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		value_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(value_label)
+		_stat_preview_rows[str(definition[0])] = {
+			"row": row,
+			"name": name_label,
+			"value": value_label
+		}
+	_stat_preview_note = _make_wrapped_label("", 11, UiKit.COL_WARN)
+	_stat_preview_note.visible = false
+	content.add_child(_stat_preview_note)
+	parent.add_child(HSeparator.new())
 
 func _build_subsystem_controls(parent: VBoxContainer) -> void:
 	var subsystems: Dictionary = Catalog.shipbuilding.get("subsystems", {})
@@ -904,6 +962,9 @@ func _apply_design_model(model: ShipDesign, is_stock: bool, design_id: String, h
 	_metadata_dirty = false
 	_unsaved_draft = false
 	_dirty = false
+	_has_validation_state = false
+	_active_placement_candidate = null
+	_hide_stat_preview()
 	_syncing_ui = true
 	_name_edit.text = _design.name
 	_syncing_ui = false
@@ -1017,9 +1078,15 @@ func _refresh_calculations() -> void:
 	_cost_label.text = "%d cr" % int(_stats.get("cost", 0))
 	_time_label.text = "%.0f s" % float(_stats.get("build_time", 0.0))
 	_test_button.disabled = not bool(_validation.get("valid", false))
-	_test_button.tooltip_text = "Resolve blueprint errors before battle testing." if _test_button.disabled else "Launch a battle trial with this graph-built ship at the configured quick-battle mode size."
+	_test_button.tooltip_text = "Resolve blueprint errors before Test Sortie." if _test_button.disabled else "Launch a 1v1 Test Sortie with this design and choose a stock enemy on the next screen."
 	_undo_button.disabled = _editor.read_only or not _editor.can_undo()
 	_redo_button.disabled = _editor.read_only or not _editor.can_redo()
+	var validation_valid := bool(_validation.get("valid", false))
+	if _has_validation_state and validation_valid != _last_validation_valid:
+		UiSfx.play_validation_changed(not validation_valid)
+	_last_validation_valid = validation_valid
+	_has_validation_state = true
+	_refresh_stat_preview()
 	_update_dirty_state()
 
 func _update_stat_labels() -> void:
@@ -1110,6 +1177,88 @@ func _update_validation_messages() -> void:
 		_validation_box.add_child(_make_wrapped_label("ERROR: %s" % str(message), 13, UiKit.COL_DANGER))
 	for message in warnings:
 		_validation_box.add_child(_make_wrapped_label("WARN: %s" % str(message), 13, UiKit.COL_WARN))
+
+func _on_placement_candidate_changed(candidate) -> void:
+	_active_placement_candidate = candidate
+	_refresh_stat_preview()
+
+func _refresh_stat_preview() -> void:
+	if _stat_preview_panel == null:
+		return
+	if _design == null or _active_placement_candidate == null:
+		_hide_stat_preview()
+		return
+	var preview: Dictionary = StatChangePreviewScript.compute(_design, _active_placement_candidate, {
+		"config": Catalog.shipbuilding,
+		"components": Catalog.components,
+		"combat_config": Catalog.get_combat_config(),
+		"hulls": Catalog.hulls
+	})
+	if not bool(preview.get("ok", false)):
+		_hide_stat_preview()
+		return
+	_show_stat_preview(preview)
+
+func _show_stat_preview(preview: Dictionary) -> void:
+	_stat_preview_panel.visible = true
+	var rows_by_key: Dictionary = {}
+	for raw_entry in preview.get("rows", []):
+		if raw_entry is Dictionary:
+			var entry: Dictionary = raw_entry
+			rows_by_key[str(entry.get("key", ""))] = entry
+	var warning_crossed := bool(preview.get("power_warning_crossed", false))
+	var power_after := str(preview.get("power_state_after", "ok"))
+	_stat_preview_power_warning = warning_crossed or power_after == "overload"
+	for raw_key in _stat_preview_rows.keys():
+		var key := str(raw_key)
+		var row_info: Dictionary = _stat_preview_rows[raw_key]
+		var row: HBoxContainer = row_info.get("row", null)
+		var name_label: Label = row_info.get("name", null)
+		var value_label: Label = row_info.get("value", null)
+		if row == null or name_label == null or value_label == null:
+			continue
+		if not rows_by_key.has(key):
+			row.visible = false
+			value_label.text = "--"
+			continue
+		var entry: Dictionary = rows_by_key[key]
+		var verdict := str(entry.get("verdict", "even"))
+		var color := UiKit.COL_MUTED
+		if verdict == "better":
+			color = UiKit.COL_GOOD
+		elif verdict == "worse":
+			color = UiKit.COL_DANGER
+		var name_color := UiKit.COL_MUTED
+		if key == "power_balance" and _stat_preview_power_warning:
+			name_color = UiKit.COL_WARN
+			color = UiKit.COL_DANGER if power_after == "overload" else UiKit.COL_WARN
+		row.visible = true
+		name_label.add_theme_color_override("font_color", name_color)
+		value_label.text = str(entry.get("display_text", ""))
+		value_label.add_theme_color_override("font_color", color)
+	if _stat_preview_note != null:
+		_stat_preview_note.text = "Power margin crosses into the warning threshold." if warning_crossed else ""
+		_stat_preview_note.visible = warning_crossed
+
+func _hide_stat_preview() -> void:
+	if _stat_preview_panel != null:
+		_stat_preview_panel.visible = false
+	if _stat_preview_note != null:
+		_stat_preview_note.visible = false
+		_stat_preview_note.text = ""
+	_stat_preview_power_warning = false
+	for raw_key in _stat_preview_rows.keys():
+		var row_info: Dictionary = _stat_preview_rows[raw_key]
+		var row: HBoxContainer = row_info.get("row", null)
+		var name_label: Label = row_info.get("name", null)
+		var value_label: Label = row_info.get("value", null)
+		if row != null:
+			row.visible = false
+		if name_label != null:
+			name_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
+		if value_label != null:
+			value_label.text = "--"
+			value_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
 
 func _on_graph_changed() -> void:
 	if not _is_stock_design_active() and not _load_error_active:
@@ -1659,23 +1808,28 @@ func _on_new_design_from_picker_pressed() -> void:
 	_run_or_prompt(func(): _open_new_design_hull_dialog())
 
 func _open_new_design_hull_dialog() -> void:
-	var options: Array[Dictionary] = [{"id": "cancel", "label": "Cancel"}]
-	for hull_id in Catalog.hull_order:
-		var hull: Dictionary = Catalog.get_hull(hull_id)
-		options.append({"id": "hull:%s" % str(hull_id), "label": str(hull.get("name", hull_id)).to_upper(), "primary": true})
-	_modal.open_options("New Design", "Choose a hull class. New designs start from the default frame for that hull.", options, func(option_id: String):
-		if not option_id.begins_with("hull:"):
-			return
-		var hull_id := option_id.substr(5)
-		var record := RosterStore.create_design(hull_id)
-		if record.is_empty():
-			_status_label.text = RosterStore.last_error
-			_status_label.add_theme_color_override("font_color", UiKit.COL_DANGER)
-			return
-		_load_design_record(str(record.get("id", "")))
-		_status_label.text = "Created new design '%s'. Edit and Save." % str(record.get("name", ""))
-		_status_label.add_theme_color_override("font_color", UiKit.COL_WARN)
-	)
+	_starter_modal.open(_selected_hull_id, _current_design_id)
+
+func _on_starter_template_created(option: Dictionary) -> void:
+	var record: Dictionary = option.get("record", {}) if option.get("record", {}) is Dictionary else {}
+	var design_id := str(record.get("id", ""))
+	if design_id.is_empty():
+		return
+	_load_design_record(design_id)
+	var kind := str(option.get("kind", ""))
+	if kind == "skeleton" or kind == "empty":
+		_unsaved_draft = true
+		_update_dirty_state()
+	var label := "Class Skeleton"
+	match kind:
+		"stock":
+			label = "Stock Ship"
+		"user":
+			label = "Your Design"
+		"empty":
+			label = "Empty Hull"
+	_status_label.text = "Started from %s: '%s'. Edit and Save to keep changes." % [label, str(record.get("name", design_id))]
+	_status_label.add_theme_color_override("font_color", UiKit.COL_WARN)
 
 func _on_menu_pressed() -> void:
 	_run_or_prompt(func(): menu_requested.emit())
@@ -1689,9 +1843,37 @@ func _on_reset_pressed() -> void:
 	_run_or_prompt(func(): _select_hull(_selected_hull_id))
 
 func _on_battle_pressed() -> void:
+	_on_test_sortie_pressed()
+
+func _on_test_sortie_pressed() -> void:
 	if _design == null or not bool(_validation.get("valid", false)):
 		return
-	_run_or_prompt(func(): _launch_battle_from_current())
+	_run_or_prompt(func(): _launch_test_sortie_from_current())
+
+func _launch_test_sortie_from_current() -> void:
+	if _design == null or _load_error_active:
+		return
+	_sanitize_current_design()
+	var compiled := BlueprintCompiler.compile(_design, {
+		"config": Catalog.shipbuilding,
+		"components": Catalog.components,
+		"combat_config": Catalog.get_combat_config(),
+		"hulls": Catalog.hulls
+	})
+	if not bool(compiled.get("ok", false)):
+		var errors: Array = compiled.get("errors", ["Blueprint validation failed."])
+		_status_label.text = "Resolve blueprint errors before Test Sortie: %s" % str(errors[0] if not errors.is_empty() else "Unknown error")
+		_status_label.add_theme_color_override("font_color", UiKit.COL_DANGER)
+		return
+	if not _is_stock_design_active():
+		if _current_design_id.is_empty() or _dirty:
+			if not _save_current_design():
+				return
+	if _current_design_id.is_empty():
+		_status_label.text = "Save the design before launching a Test Sortie."
+		_status_label.add_theme_color_override("font_color", UiKit.COL_DANGER)
+		return
+	test_sortie_requested.emit(_current_design_id)
 
 func _launch_battle_from_current() -> void:
 	if _design == null or _load_error_active:
@@ -1860,8 +2042,23 @@ func _on_placement_feedback(message: String, valid: bool) -> void:
 	_placement_feedback_label.add_theme_color_override("font_color", UiKit.COL_GOOD if valid else UiKit.COL_DANGER)
 	_update_placement_summary()
 
+func _sound_button_text() -> String:
+	return "SFX ON" if UiSfx.enabled else "SFX OFF"
+
+func _on_sound_toggled() -> void:
+	UiSfx.set_enabled(not UiSfx.enabled)
+	_sync_sound_button()
+	_status_label.text = "Build UI sounds %s." % ("enabled" if UiSfx.enabled else "muted")
+	_status_label.add_theme_color_override("font_color", UiKit.COL_ACCENT)
+
+func _sync_sound_button() -> void:
+	if _sound_button != null:
+		_sound_button.text = _sound_button_text()
+
 func _unhandled_key_input(event: InputEvent) -> void:
 	if _modal != null and _modal.is_open():
+		return
+	if _starter_modal != null and _starter_modal.is_open():
 		return
 	if _name_edit != null and _name_edit.has_focus():
 		return

@@ -4,6 +4,8 @@ signal shipyard_requested
 signal restart_requested(design: ShipDesign)
 signal rematch_requested(battle_config: Dictionary)
 signal change_enemy_requested(player_fleet_id: String)
+signal test_sortie_requested
+signal edit_design_requested(design_id: String)
 signal menu_requested
 
 const TacticalDebugOverlayScript = preload("res://scripts/combat/tactical_debug_overlay.gd")
@@ -100,7 +102,9 @@ var _result_log_label: Label
 var _result_log_button: Button
 var _result_log_scroll: ScrollContainer
 var _match_label: Label
+var _mode_label: Label
 var _back_button: Button
+var _result_buttons: Dictionary = {}
 
 func configure_battle(config: Dictionary) -> void:
 	_battle_config = config.duplicate(true)
@@ -350,7 +354,12 @@ func _setup_starfield() -> void:
 	_world.add_child(planet)
 
 func _spawn_fleets() -> void:
-	var layout := RosterStore.extract_spawn_layout(_arena_data, _mode_size)
+	var layout: Dictionary = {}
+	var configured_layout = _battle_config.get("spawn_layout", {})
+	if configured_layout is Dictionary and not (configured_layout as Dictionary).is_empty():
+		layout = configured_layout
+	else:
+		layout = RosterStore.extract_spawn_layout(_arena_data, _mode_size)
 	var player_positions: Array[Vector3] = []
 	var enemy_positions: Array[Vector3] = []
 	if layout.get("blue", []) is Array:
@@ -388,6 +397,8 @@ func _spawn_ship(team: int, design: ShipDesign, stats: Dictionary, spawn_positio
 	var ship_hull: Dictionary = compiled.get("hull", Catalog.get_hull(design.hull_id)) if not compiled.is_empty() else Catalog.get_hull(design.hull_id)
 	ship.setup(team, design, stats, ship_hull, self, label, _combat_config, compiled)
 	ship.set_section_detacher(_section_detacher)
+	if team == TEAM_ENEMY and bool(_battle_config.get("enemy_passive", false)):
+		ship.set_roe_stance("hold_fire")
 	ship.add_to_group("combat_ships")
 	if team == TEAM_PLAYER:
 		ship.add_to_group("player_ships")
@@ -439,15 +450,26 @@ func _build_top_bar() -> void:
 	panel.add_child(row)
 
 	_back_button = Button.new()
-	_back_button.text = "< SHIPYARD" if bool(_battle_config.get("legacy_trial", false)) else "< MENU"
-	_back_button.custom_minimum_size.x = 114
+	if bool(_battle_config.get("legacy_trial", false)):
+		_back_button.text = "< SHIPYARD"
+	elif bool(_battle_config.get("test_sortie", false)):
+		_back_button.text = "< TEST SORTIE"
+	else:
+		_back_button.text = "< MENU"
+	_back_button.custom_minimum_size.x = 136 if bool(_battle_config.get("test_sortie", false)) else 114
 	_back_button.pressed.connect(_on_back_pressed)
 	row.add_child(_back_button)
 
 	var match_box := VBoxContainer.new()
 	match_box.add_theme_constant_override("separation", 0)
 	row.add_child(match_box)
-	match_box.add_child(_make_label("BLUEPRINT TRIAL" if bool(_battle_config.get("legacy_trial", false)) else "FLEET ENGAGEMENT", 12, UiKit.COL_ACCENT))
+	var mode_title := "FLEET ENGAGEMENT"
+	if bool(_battle_config.get("legacy_trial", false)):
+		mode_title = "BLUEPRINT TRIAL"
+	elif bool(_battle_config.get("test_sortie", false)):
+		mode_title = "TEST SORTIE"
+	_mode_label = _make_label(mode_title, 12, UiKit.COL_ACCENT)
+	match_box.add_child(_mode_label)
 	_match_label = _make_label("%s  vs  %s" % [_player_fleet_name, _enemy_fleet_name], 15, UiKit.COL_TEXT)
 	match_box.add_child(_match_label)
 
@@ -733,26 +755,45 @@ func _build_result_overlay() -> void:
 	button_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	button_row.add_theme_constant_override("separation", 10)
 	vbox.add_child(button_row)
-	var again_button := Button.new()
-	again_button.text = "REMATCH"
-	again_button.custom_minimum_size = Vector2(120, 42)
-	again_button.pressed.connect(_on_restart_pressed)
-	button_row.add_child(again_button)
-	var enemy_button := Button.new()
-	enemy_button.text = "CHANGE ENEMY"
-	enemy_button.custom_minimum_size = Vector2(150, 42)
-	enemy_button.pressed.connect(_on_change_enemy_pressed)
-	button_row.add_child(enemy_button)
+	_result_buttons.clear()
+	if bool(_battle_config.get("test_sortie", false)):
+		var try_again_button := Button.new()
+		try_again_button.text = "TRY AGAIN"
+		try_again_button.custom_minimum_size = Vector2(130, 42)
+		try_again_button.pressed.connect(_on_restart_pressed)
+		button_row.add_child(try_again_button)
+		_result_buttons["try_again"] = try_again_button
+		var edit_button := Button.new()
+		edit_button.text = "EDIT DESIGN"
+		edit_button.custom_minimum_size = Vector2(140, 42)
+		edit_button.pressed.connect(_on_edit_design_pressed)
+		button_row.add_child(edit_button)
+		_result_buttons["edit_design"] = edit_button
+	else:
+		var again_button := Button.new()
+		again_button.text = "REMATCH"
+		again_button.custom_minimum_size = Vector2(120, 42)
+		again_button.pressed.connect(_on_restart_pressed)
+		button_row.add_child(again_button)
+		_result_buttons["rematch"] = again_button
+		var enemy_button := Button.new()
+		enemy_button.text = "CHANGE ENEMY"
+		enemy_button.custom_minimum_size = Vector2(150, 42)
+		enemy_button.pressed.connect(_on_change_enemy_pressed)
+		button_row.add_child(enemy_button)
+		_result_buttons["change_enemy"] = enemy_button
 	_result_log_button = Button.new()
 	_result_log_button.text = "BATTLE LOG"
 	_result_log_button.custom_minimum_size = Vector2(130, 42)
 	_result_log_button.pressed.connect(_toggle_result_log)
 	button_row.add_child(_result_log_button)
+	_result_buttons["battle_log"] = _result_log_button
 	var menu_button := Button.new()
 	menu_button.text = "RETURN TO MENU"
 	menu_button.custom_minimum_size = Vector2(170, 42)
 	menu_button.pressed.connect(_on_menu_pressed)
 	button_row.add_child(menu_button)
+	_result_buttons["menu"] = menu_button
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey:
@@ -1097,7 +1138,10 @@ func get_telemetry_report_text() -> String:
 func _telemetry_hud_text() -> String:
 	var report: Dictionary = telemetry.report()
 	var lines := PackedStringArray()
-	lines.append("FLEET %s [%dv%d] vs %s" % [_player_fleet_name, _mode_size, _mode_size, _enemy_fleet_name])
+	if bool(_battle_config.get("test_sortie", false)):
+		lines.append("TEST SORTIE %s vs %s" % [_player_fleet_name, _enemy_fleet_name])
+	else:
+		lines.append("FLEET %s [%dv%d] vs %s" % [_player_fleet_name, _mode_size, _mode_size, _enemy_fleet_name])
 	lines.append("heavy threshold >= %.0f" % float(report.get("heavy_damage_threshold", 0.0)))
 	for raw_record in report.get("engagements", []):
 		var record: Dictionary = raw_record
@@ -1276,6 +1320,8 @@ func _on_back_pressed() -> void:
 	get_tree().paused = false
 	if bool(_battle_config.get("legacy_trial", false)) or str(_battle_config.get("return_target", "")) == "shipyard":
 		shipyard_requested.emit()
+	elif bool(_battle_config.get("test_sortie", false)) or str(_battle_config.get("return_target", "")) == "test_sortie":
+		test_sortie_requested.emit()
 	else:
 		menu_requested.emit()
 
@@ -1289,6 +1335,10 @@ func _on_restart_pressed() -> void:
 func _on_change_enemy_pressed() -> void:
 	get_tree().paused = false
 	change_enemy_requested.emit(str(_battle_config.get("player_fleet_id", "")))
+
+func _on_edit_design_pressed() -> void:
+	get_tree().paused = false
+	edit_design_requested.emit(str(_battle_config.get("player_design_id", "")))
 
 func _on_menu_pressed() -> void:
 	get_tree().paused = false
@@ -1351,18 +1401,19 @@ func _finish_battle(victory: bool, draw: bool = false) -> void:
 		_player_fleet_name, _format_loss_list(_player_losses),
 		_enemy_fleet_name, _format_loss_list(_enemy_losses)
 	]
+	var test_sortie := bool(_battle_config.get("test_sortie", false))
 	if draw:
 		_result_title.text = "DRAW"
 		_result_title.add_theme_color_override("font_color", UiKit.COL_WARN)
-		_result_summary.text = "Both fleets were destroyed.\n\n%s" % loss_lines
+		_result_summary.text = ("Both designs were destroyed.\n\n%s" if test_sortie else "Both fleets were destroyed.\n\n%s") % loss_lines
 	elif victory:
 		_result_title.text = "VICTORY"
 		_result_title.add_theme_color_override("font_color", UiKit.COL_GOOD)
-		_result_summary.text = "Your fleet '%s' defeated '%s'.\n\n%s" % [_player_fleet_name, _enemy_fleet_name, loss_lines]
+		_result_summary.text = ("Your design '%s' defeated '%s'.\n\n%s" if test_sortie else "Your fleet '%s' defeated '%s'.\n\n%s") % [_player_fleet_name, _enemy_fleet_name, loss_lines]
 	else:
 		_result_title.text = "DEFEAT"
 		_result_title.add_theme_color_override("font_color", UiKit.COL_DANGER)
-		_result_summary.text = "Enemy fleet '%s' defeated '%s'.\n\n%s" % [_enemy_fleet_name, _player_fleet_name, loss_lines]
+		_result_summary.text = ("Enemy design '%s' defeated '%s'.\n\n%s" if test_sortie else "Enemy fleet '%s' defeated '%s'.\n\n%s") % [_enemy_fleet_name, _player_fleet_name, loss_lines]
 	if _result_log_label != null:
 		_result_log_label.text = "\n".join(_battle_log) if not _battle_log.is_empty() else "NO STRUCTURAL LOSSES RECORDED"
 	if _result_log_scroll != null:
