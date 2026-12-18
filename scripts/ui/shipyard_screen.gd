@@ -120,6 +120,7 @@ var _parts_tray: VBoxContainer
 var _parts_tray_buttons: Dictionary = {}
 var _parts_tray_groups: Dictionary = {}
 var _part_info_label: Label
+var _subsystem_labels: Dictionary = {}
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -772,6 +773,8 @@ func _build_right_panel(body: HBoxContainer) -> void:
 	_tags_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	metadata_actions.add_child(_tags_button)
 	vbox.add_child(HSeparator.new())
+	_build_subsystem_controls(vbox)
+	vbox.add_child(HSeparator.new())
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -827,6 +830,35 @@ func _build_right_panel(body: HBoxContainer) -> void:
 	_style_primary_button(_test_button)
 	_test_button.pressed.connect(_on_battle_pressed)
 	vbox.add_child(_test_button)
+
+func _build_subsystem_controls(parent: VBoxContainer) -> void:
+	var subsystems: Dictionary = Catalog.shipbuilding.get("subsystems", {})
+	var definitions: Dictionary = subsystems.get("definitions", {})
+	var order: Array = []
+	var raw_order = subsystems.get("order", [])
+	if raw_order is Array:
+		for entry in raw_order:
+			order.append(str(entry))
+	if order.is_empty():
+		for key in definitions.keys():
+			order.append(str(key))
+		order.sort()
+	var section := VBoxContainer.new()
+	section.name = "SubsystemControls"
+	section.add_theme_constant_override("separation", 2)
+	parent.add_child(section)
+	section.add_child(_make_section_label("SUBSYSTEMS"))
+	for raw_id in order:
+		var subsystem_id := str(raw_id)
+		var definition: Dictionary = definitions.get(subsystem_id, {})
+		var label_text := str(definition.get("label", subsystem_id.capitalize()))
+		var label := _make_label(label_text, 12, UiKit.COL_TEXT)
+		label.name = "SubsystemLabel_%s" % subsystem_id
+		label.tooltip_text = "Ship components grouped under %s by the subsystem catalog." % label_text
+		label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		section.add_child(label)
+		_subsystem_labels[subsystem_id] = label
 
 func _select_hull(hull_id: String) -> void:
 	var hull: Dictionary = Catalog.get_hull(hull_id)

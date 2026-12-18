@@ -2417,6 +2417,63 @@ func _run_shipbuilding_foundation_checks(hulls: Array, components: Dictionary, c
 		and outside_node_candidate.blocking_codes().has(PlacementRuleEngineScript.ERR_OUTSIDE_ENVELOPE),
 		"Joint preview outside the hull envelope is rejected with a structured reason."
 	)
+	# Envelope axis mapping: X uses hull length, Y uses height, Z uses width.
+	var envelope_source: Dictionary = _graph_source(
+		[_node_record(core_id, 0.0, 0.0, 0.0)], [], [], [], {}, "kestrel_corvette"
+	)
+	var envelope_cases := [
+		[Vector3(3.0, 0.0, 0.0), true],
+		[Vector3(3.5, 0.0, 0.0), false],
+		[Vector3(0.0, 0.5, 0.0), true],
+		[Vector3(0.0, 1.0, 0.0), false],
+		[Vector3(0.0, 0.0, 1.5), true],
+		[Vector3(0.0, 0.0, 2.0), false]
+	]
+	var envelope_axes_ok := true
+	for raw_case in envelope_cases:
+		var envelope_case: Array = raw_case
+		var envelope_point: Vector3 = envelope_case[0]
+		var expect_valid := bool(envelope_case[1])
+		var candidate = PlacementRuleEngineScript.evaluate(envelope_source, node_part, {
+			"action": "add_node",
+			"position": envelope_point
+		}, shipbuilding, components)
+		var outside := candidate.blocking_codes().has(PlacementRuleEngineScript.ERR_OUTSIDE_ENVELOPE)
+		if expect_valid and (not candidate.valid or outside):
+			envelope_axes_ok = false
+		if not expect_valid and (candidate.valid or not outside):
+			envelope_axes_ok = false
+	_check(
+		envelope_axes_ok,
+		"Envelope preview limits bind X to hull length, Y to height (Kestrel 0.9), and Z to width (Kestrel 3.0)."
+	)
+	var envelope_compile_axes_ok := true
+	for raw_case in envelope_cases:
+		var envelope_case: Array = raw_case
+		var envelope_point: Vector3 = envelope_case[0]
+		var expect_outside := not bool(envelope_case[1])
+		var envelope_blueprint: Dictionary = _graph_source(
+			[_node_record(core_id, 0.0, 0.0, 0.0), _node_record("n1", envelope_point.x, envelope_point.y, envelope_point.z)],
+			[], [], [], {}, "kestrel_corvette"
+		)
+		var envelope_result: Dictionary = BlueprintCompilerScript.compile(envelope_blueprint, {
+			"config": shipbuilding,
+			"components": components,
+			"hulls": hull_map
+		})
+		var found_outside := false
+		for raw_issue in envelope_result.get("issues", []):
+			if not (raw_issue is Dictionary):
+				continue
+			var issue: Dictionary = raw_issue
+			if str(issue.get("code", "")) == "OUTSIDE_HULL_ENVELOPE" and str(issue.get("message", "")).contains("Node n1"):
+				found_outside = true
+		if found_outside != expect_outside:
+			envelope_compile_axes_ok = false
+	_check(
+		envelope_compile_axes_ok,
+		"Blueprint compilation enforces length-sized X, height-sized Y, and width-sized Z envelope limits."
+	)
 	var invalid_part_candidate = PlacementRuleEngineScript.evaluate(base_source, null, {"action": "add_node"}, shipbuilding, components)
 	var unknown_action_candidate = PlacementRuleEngineScript.evaluate(base_source, node_part, {"action": "explode"}, shipbuilding, components)
 	_check(
@@ -3068,6 +3125,128 @@ func _run_exposure_and_stock_checks(hulls: Array, components: Dictionary, shipbu
 		and generated_costs[0] < generated_costs[1] and generated_costs[1] < generated_costs[2],
 		"Raising budgets preserves Kestrel < Bastion < Leviathan class ordering."
 	)
+	var expected_role_words := ["picket", "line", "heavy"]
+	var role_order_ok := hull_ids.size() == 3
+	for index in range(hull_ids.size()):
+		var role_hull: Dictionary = hull_map.get(hull_ids[index], {})
+		var role_text := str(role_hull.get("role", "")).to_lower()
+		role_order_ok = role_order_ok and not role_text.is_empty() and role_text.contains(str(expected_role_words[index]))
+	_check(role_order_ok, "Stock hull classes keep picket, line, and heavy role ordering from Kestrel to Leviathan.")
+
+	# Volumetric stock hull contract: beam, closed cross-sections, shell coverage,
+	# internal rails, seam continuity, module separation, and outward normals.
+	for hull_id in hull_ids:
+		var shape_blueprint: Dictionary = generated.get(hull_id, {})
+		var shape_template: Dictionary = templates.get(hull_id, {})
+		var shape_hull: Dictionary = hull_map.get(hull_id, {})
+		var station_positions: Array = shape_template.get("station_positions", [])
+		var station_count := station_positions.size()
+		var expected_shell_panels := 4 * (station_count - 1) + 2
+		var max_beam := 0.0
+		for raw_node in shape_blueprint.get("nodes", []):
+			if raw_node is Dictionary:
+				var node_pos: Array = (raw_node as Dictionary).get("pos", [])
+				if node_pos.size() >= 3:
+					max_beam = maxf(max_beam, absf(float(node_pos[2])) * 2.0)
+		var declared_width := float((shape_hull.get("dimensions", {}) as Dictionary).get("width", 0.0))
+		var template_beam := float(shape_template.get("shell_half_width", 0.0)) * 2.0
+		_check(
+			max_beam > 0.0 and template_beam > 0.0
+			and absf(max_beam - template_beam) <= 0.02
+			and max_beam <= declared_width + 0.001,
+			"%s stock hull has a nonzero beam matching its template within the declared hull width." % hull_id
+		)
+		var shape_validation: Dictionary = HullTemplateGeneratorScript.validate_blueprint_geometry(
+			shape_blueprint, shape_template, components, shipbuilding
+		)
+		var shape_shell: Dictionary = shape_validation.get("shell", {})
+		var shape_modules: Dictionary = shape_validation.get("modules", {})
+		var shape_compiled: Dictionary = BlueprintCompilerScript.compile(shape_blueprint, compile_options)
+		var shape_metrics: Dictionary = (shape_compiled.get("geometry", {}) as Dictionary).get("panel_metrics", {})
+		var hull_center_x := (float(station_positions[0]) + float(station_positions[station_count - 1])) * 0.5
+		var combat_hull_center: Vector3 = PanelSystemScript.graph_to_combat_vector(Vector3(hull_center_x, 0.0, 0.0))
+		var normals_outward := not shape_metrics.is_empty()
+		for raw_panel in shape_blueprint.get("panels", []):
+			if not (raw_panel is Dictionary) or not bool((raw_panel as Dictionary).get("shell", false)):
+				continue
+			var panel_metric: Dictionary = shape_metrics.get(str((raw_panel as Dictionary).get("id", "")), {})
+			var panel_normal: Vector3 = panel_metric.get("normal", Vector3.ZERO)
+			var panel_center: Vector3 = panel_metric.get("center", Vector3.ZERO)
+			if panel_metric.is_empty() or panel_normal.length_squared() <= 0.000001 or panel_normal.dot(panel_center - combat_hull_center) <= 0.0:
+				normals_outward = false
+		_check(
+			station_count >= 3
+			and int(shape_shell.get("closed_sections", 0)) == station_count
+			and int(shape_shell.get("shell_panels", 0)) == expected_shell_panels
+			and int(shape_shell.get("covered_intervals", 0)) == expected_shell_panels
+			and int(shape_shell.get("internal_rails", 0)) >= maxi(station_count - 1, 2)
+			and int(shape_shell.get("rack_rails", 0)) >= 2
+			and (shape_shell.get("errors", []) as Array).is_empty()
+			and bool(shape_modules.get("valid", false))
+			and (shape_modules.get("errors", []) as Array).is_empty()
+			and normals_outward,
+			"%s stock hull has %d closed cross-sections, full shell coverage, internal rails, no seams, no module overlap, and outward normals." % [hull_id, station_count]
+		)
+
+	# Stock placement exposure contract across all three hull classes.
+	var exposure_by_category := {
+		"engine": "through_hull",
+		"weapon": "through_hull",
+		"shield": "through_hull",
+		"armor": "armor",
+		"reactor": "internal",
+		"fuel_tank": "internal",
+		"crew": "internal",
+		"bridge": "internal",
+		"hardpoint": "internal",
+		"conduit": "internal"
+	}
+	var exposure_by_component := {
+		"targeting_uplink": "external",
+		"sensor_array": "external",
+		"radiator_array": "external",
+		"damage_control": "internal",
+		"capacitor_bank": "internal",
+		"vector_thrusters": "through_hull"
+	}
+	var stock_armor_seen := false
+	for hull_id in hull_ids:
+		var resolved_stock: Array[Dictionary] = ModuleMountSystemScript.resolve_modules(
+			generated.get(hull_id, {}), components, shipbuilding
+		)
+		var exposure_ok := not resolved_stock.is_empty()
+		var seen_exposure_kinds := {}
+		for raw_entry in resolved_stock:
+			var entry: Dictionary = raw_entry
+			var component_id := str(entry.get("type", ""))
+			var category := str(entry.get("category", ""))
+			var expected_exposure := ""
+			if exposure_by_component.has(component_id):
+				expected_exposure = str(exposure_by_component[component_id])
+			elif exposure_by_category.has(category):
+				expected_exposure = str(exposure_by_category[category])
+			if expected_exposure.is_empty() \
+					or str(entry.get("exposure", "")) != expected_exposure \
+					or not bool(entry.get("host_valid", false)) \
+					or not bool(entry.get("port_valid", false)):
+				exposure_ok = false
+			seen_exposure_kinds[component_id] = true
+			seen_exposure_kinds["category:" + category] = true
+			if category == "armor" and str(entry.get("exposure", "")) == "armor":
+				stock_armor_seen = true
+		for required_kind in ["category:engine", "category:weapon", "category:shield", "category:reactor", "category:fuel_tank"]:
+			if not seen_exposure_kinds.has(str(required_kind)):
+				exposure_ok = false
+		if not seen_exposure_kinds.has("targeting_uplink") and not seen_exposure_kinds.has("sensor_array"):
+			exposure_ok = false
+		_check(
+			exposure_ok,
+			"%s stock modules place engines, weapons, and shields on through-hull sites, sensors on exterior sites, and internal/armor systems on interior/under-skin sites." % hull_id
+		)
+	_check(
+		stock_armor_seen,
+		"Stock armor modules across the fleet resolve to concealed under-skin exposure sites."
+	)
 
 	var kestrel_blueprint: Dictionary = generated.get("kestrel_corvette", {})
 	var leviathan_blueprint: Dictionary = generated.get("leviathan_destroyer", {})
@@ -3215,6 +3394,23 @@ func _run_exposure_and_stock_checks(hulls: Array, components: Dictionary, shipbu
 		and radiator_inside_mutated
 		and _compile_blocking_codes(radiator_inside, compile_options).has("EXTERNAL_DEPLOYMENT"),
 		"Radiators must deploy outside the shell."
+	)
+	var radiator_resolved: Array[Dictionary] = ModuleMountSystemScript.resolve_modules(
+		radiator_blueprint, components, shipbuilding
+	)
+	var radiator_entry: Dictionary = {}
+	for raw_entry in radiator_resolved:
+		if raw_entry is Dictionary and str((raw_entry as Dictionary).get("type", "")) == "radiator_array":
+			radiator_entry = raw_entry
+			break
+	_check(
+		not radiator_entry.is_empty()
+		and str(radiator_entry.get("exposure", "")) == "external"
+		and str(radiator_entry.get("host_type", "")) == "panel"
+		and bool(radiator_entry.get("host_valid", false))
+		and bool(radiator_entry.get("port_valid", false))
+		and (radiator_entry.get("center", Vector3.ZERO) as Vector3).y > float(kestrel_template.get("shell_half_height", 0.0)),
+		"Radiator placement resolves to an exterior shell site deployed above the hull skin."
 	)
 
 	# Armor: concealed structural inserts under the skin.

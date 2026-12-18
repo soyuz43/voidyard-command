@@ -550,6 +550,7 @@ func _run() -> void:
 	await _run_roster_runtime_checks(main)
 	await _run_resource_network_runtime_checks(main)
 	await _run_view_mode_runtime_checks(main)
+	await _run_picking_and_subsystem_runtime_checks(main)
 	_run_hull_generator_runtime_checks()
 
 	_finish()
@@ -994,6 +995,440 @@ func _run_view_mode_runtime_checks(main) -> void:
 	shipyard._apply_view_preferences(true)
 	_check(editor.xray_enabled and shipyard._xray_checkbox.button_pressed, "Persisted X-ray enabled state restores across sessions.")
 	RosterStore.set_shipyard_view_prefs({}, true)
+
+func _run_picking_and_subsystem_runtime_checks(main) -> void:
+	main._show_shipyard()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var shipyard = main._current_screen
+	var editor: ShipyardEditor = shipyard._editor
+	shipyard._select_hull("bastion_frigate")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	editor.set_tool(ShipyardEditor.TOOL_SELECT)
+	editor.set_port_overlay_enabled(false)
+	editor.clear_selection()
+	editor.set_xray_enabled(false)
+	editor.set_explode_amount(0.0)
+	await get_tree().process_frame
+	var empty_screen := _runtime_find_empty_screen(editor)
+	_check(empty_screen.x >= 0.0, "Editor viewport exposes empty space for selection clearing checks.")
+	if empty_screen.x >= 0.0:
+		editor._update_hover(empty_screen)
+
+	var resolved_modules: Array[Dictionary] = ModuleMountSystemScript.resolve_modules(
+		editor._graph, Catalog.components, Catalog.shipbuilding
+	)
+	var resolved_by_id := {}
+	for raw_entry in resolved_modules:
+		if raw_entry is Dictionary:
+			resolved_by_id[str((raw_entry as Dictionary).get("id", ""))] = raw_entry
+	var module_nodes: Dictionary = editor.get_visual_result().get("module_nodes", {})
+	var module_ids: Array[String] = []
+	for raw_id in module_nodes.keys():
+		module_ids.append(str(raw_id))
+	module_ids.sort()
+
+	# Closed mode must not pick an enclosed interior module; X-ray picks it directly.
+	var interior_id := ""
+	var interior_screen := Vector2(-1.0, -1.0)
+	var interior_closed_hit := {}
+	var interior_xray_hit := {}
+	for module_id in module_ids:
+		var entry: Dictionary = resolved_by_id.get(module_id, {})
+		if str(entry.get("exposure", "")) != "internal":
+			continue
+		var screen := _runtime_module_screen(editor, module_id)
+		if not _runtime_screen_in_viewport(editor, screen):
+			continue
+		editor.set_xray_enabled(false)
+		var closed_hit: Dictionary = editor.hit_test(screen)
+		editor.set_xray_enabled(true)
+		var xray_hit: Dictionary = editor.hit_test(screen)
+		editor.set_xray_enabled(false)
+		if str(xray_hit.get("type", "")) == "module" and str(xray_hit.get("id", "")) == module_id \
+				and not closed_hit.is_empty() \
+				and not (str(closed_hit.get("type", "")) == "module" and str(closed_hit.get("id", "")) == module_id):
+			interior_id = module_id
+			interior_screen = screen
+			interior_closed_hit = closed_hit
+			interior_xray_hit = xray_hit
+			break
+	var closed_blocked_by_shell := false
+	if not interior_closed_hit.is_empty():
+		var closed_type := str(interior_closed_hit.get("type", ""))
+		if closed_type == "panel":
+			var closed_panel_nodes: Dictionary = editor.get_visual_result().get("panel_nodes", {})
+			var closed_holder = closed_panel_nodes.get(str(interior_closed_hit.get("id", "")), null)
+			closed_blocked_by_shell = closed_holder is Node3D and bool((closed_holder as Node3D).get_meta("shell", false))
+		elif closed_type == "module":
+			var closed_entry: Dictionary = resolved_by_id.get(str(interior_closed_hit.get("id", "")), {})
+			var closed_exposure := str(closed_entry.get("exposure", ""))
+			closed_blocked_by_shell = closed_exposure == "through_hull" or closed_exposure == "external"
+	_check(
+		not interior_id.is_empty() and closed_blocked_by_shell
+		and str(interior_xray_hit.get("type", "")) == "module"
+		and str(interior_xray_hit.get("id", "")) == interior_id,
+		"Closed mode shields enclosed components behind the shell while X-ray mode picks the same interior module directly."
+	)
+	if interior_screen.x >= 0.0:
+		editor._update_hover(interior_screen)
+		_check(
+			editor.get_hovered_subsystem().is_empty() or editor.hover_type == "module",
+			"Interior module hover state stays consistent with the active view mode."
+		)
+		editor._update_hover(empty_screen)
+
+	# Exposed surface modules remain directly pickable in closed mode at their protruding geometry.
+	editor.set_xray_enabled(false)
+	editor.set_explode_amount(0.0)
+	editor._update_hover(empty_screen)
+	var exposed_module_id := ""
+	for module_id in module_ids:
+		var entry: Dictionary = resolved_by_id.get(module_id, {})
+		var exposure := str(entry.get("exposure", ""))
+		if exposure != "through_hull" and exposure != "external":
+			continue
+		var origin: Vector3 = entry.get("origin", Vector3.ZERO)
+		var normal: Vector3 = entry.get("normal", Vector3.UP)
+		var dimensions: Vector3 = entry.get("dimensions", Vector3.ONE)
+		var protrusion := float(entry.get("protrusion", -1.0))
+		var factors: Array = [0.2, 0.3, 0.4, 0.5, 0.6, 0.75] if protrusion > 0.0 else [0.1, 0.2, 0.3, 0.4]
+		for raw_factor in factors:
+			var factor := float(raw_factor)
+			var distance := protrusion * factor if protrusion > 0.0 else dimensions.length() * factor * 0.5
+			var probe_world := origin + normal * distance
+			var probe_screen := editor._camera.unproject_position(probe_world)
+			if not _runtime_screen_in_viewport(editor, probe_screen):
+				continue
+			var hit: Dictionary = editor.hit_test(probe_screen)
+			if str(hit.get("type", "")) == "module" and str(hit.get("id", "")) == module_id:
+				exposed_module_id = module_id
+				break
+		if not exposed_module_id.is_empty():
+			break
+	_check(
+		not exposed_module_id.is_empty(),
+		"Closed mode directly picks exposed surface-mounted modules at their protruding geometry."
+	)
+
+	# Panel selection toggles off on a second click and clears on empty space.
+	editor.clear_selection()
+	editor._update_hover(empty_screen)
+	var shell_panel_id := ""
+	var shell_panel_screen := Vector2(-1.0, -1.0)
+	var shell_panel_nodes: Dictionary = editor.get_visual_result().get("panel_nodes", {})
+	var panel_ids: Array[String] = []
+	for raw_pid in shell_panel_nodes.keys():
+		panel_ids.append(str(raw_pid))
+	panel_ids.sort()
+	for panel_id in panel_ids:
+		var panel_holder = shell_panel_nodes[panel_id]
+		if not (panel_holder is Node3D) or not bool((panel_holder as Node3D).get_meta("shell", false)):
+			continue
+		var screen := editor._camera.unproject_position(_runtime_holder_world_center(panel_holder as Node3D))
+		if not _runtime_screen_in_viewport(editor, screen):
+			continue
+		var hit: Dictionary = editor.hit_test(screen)
+		if str(hit.get("type", "")) == "panel" and str(hit.get("id", "")) == panel_id:
+			shell_panel_id = panel_id
+			shell_panel_screen = screen
+			break
+	var panel_toggle_ok := not shell_panel_id.is_empty()
+	if panel_toggle_ok:
+		editor._handle_left_click(shell_panel_screen)
+		var selected_once: bool = editor.selection_type == "panel" and editor.selection_id == shell_panel_id
+		editor._handle_left_click(shell_panel_screen)
+		var cleared_on_repeat := editor.selection_type.is_empty() and editor.selection_id.is_empty()
+		editor._handle_left_click(shell_panel_screen)
+		var selected_again: bool = editor.selection_type == "panel" and editor.selection_id == shell_panel_id
+		editor._handle_left_click(empty_screen)
+		var cleared_on_empty := editor.selection_type.is_empty() and editor.selection_id.is_empty()
+		panel_toggle_ok = selected_once and cleared_on_repeat and selected_again and cleared_on_empty
+	_check(panel_toggle_ok, "Selecting a shell panel then clicking it again (or clicking empty space) clears selection.")
+
+	# Exploded shell visuals still map back to their underlying panel IDs.
+	editor.clear_selection()
+	editor._update_hover(empty_screen)
+	editor.set_xray_enabled(false)
+	editor.set_explode_amount(0.0)
+	var base_panel_screens := {}
+	var base_panel_nodes: Dictionary = editor.get_visual_result().get("panel_nodes", {})
+	for raw_pid in base_panel_nodes.keys():
+		var holder = base_panel_nodes[raw_pid]
+		if holder is Node3D and bool((holder as Node3D).get_meta("shell", false)):
+			base_panel_screens[str(raw_pid)] = editor._camera.unproject_position(_runtime_holder_world_center(holder as Node3D))
+	editor.set_explode_amount(0.75)
+	var exploded_panel_nodes: Dictionary = editor.get_visual_result().get("panel_nodes", {})
+	var displaced_mapped := 0
+	var displaced_moved := 0
+	for raw_pid in exploded_panel_nodes.keys():
+		var panel_id := str(raw_pid)
+		var holder = exploded_panel_nodes[raw_pid]
+		if not (holder is Node3D) or not bool((holder as Node3D).get_meta("shell", false)):
+			continue
+		var displaced_screen := editor._camera.unproject_position(_runtime_holder_world_center(holder as Node3D))
+		if not _runtime_screen_in_viewport(editor, displaced_screen):
+			continue
+		if base_panel_screens.has(panel_id) and displaced_screen.distance_to(base_panel_screens[panel_id] as Vector2) > 1.0:
+			displaced_moved += 1
+		var hit: Dictionary = editor.hit_test(displaced_screen)
+		if str(hit.get("type", "")) == "panel" and str(hit.get("id", "")) == panel_id:
+			displaced_mapped += 1
+	_check(
+		displaced_moved >= 4 and displaced_mapped >= 4,
+		"Displaced exploded shell visuals remain pickable and map back to the original panel IDs."
+	)
+	editor.set_explode_amount(0.0)
+
+	# Subsystem definitions and data-driven membership.
+	var subsystem_data: Dictionary = Catalog.shipbuilding.get("subsystems", {})
+	var subsystem_order_data: Array = subsystem_data.get("order", [])
+	var subsystem_definitions: Dictionary = subsystem_data.get("definitions", {})
+	var subsystem_order: Array[String] = editor.get_subsystem_order()
+	var subsystem_order_ok := subsystem_order_data.size() == 5 and subsystem_order.size() == 5
+	for index in range(mini(subsystem_order_data.size(), subsystem_order.size())):
+		subsystem_order_ok = subsystem_order_ok and str(subsystem_order_data[index]) == subsystem_order[index]
+	var subsystem_labels_ok := subsystem_order_ok
+	for subsystem_id in subsystem_order:
+		var definition: Dictionary = subsystem_definitions.get(subsystem_id, {})
+		var expected_label := str(definition.get("label", ""))
+		if expected_label.is_empty() or editor.get_subsystem_label(subsystem_id) != expected_label:
+			subsystem_labels_ok = false
+	var membership_ok := (
+		editor.get_component_subsystem("plasma_drive") == "propulsion"
+		and editor.get_component_subsystem("vector_thrusters") == "propulsion"
+		and editor.get_component_subsystem("rail_cannon") == "weapons"
+		and editor.get_component_subsystem("deflector_mk2") == "defense"
+		and editor.get_component_subsystem("damage_control") == "defense"
+		and editor.get_component_subsystem("sensor_array") == "command_sensors"
+		and editor.get_component_subsystem("targeting_uplink") == "command_sensors"
+		and editor.get_component_subsystem("fusion_core") == "habitation_utilities"
+		and editor.get_component_subsystem("fuel_tank_medium") == "habitation_utilities"
+		and editor.get_component_subsystem("capacitor_bank") == "habitation_utilities"
+	)
+	_check(subsystem_labels_ok and membership_ok, "Subsystem order, labels, and membership resolve from data-driven definitions.")
+
+	# Hovering a module highlights its subsystem and dims unrelated modules.
+	editor.set_xray_enabled(true)
+	editor.set_explode_amount(0.0)
+	editor.clear_selection()
+	editor._update_hover(empty_screen)
+	await get_tree().process_frame
+	var hovered_module_id := ""
+	var hovered_screen := Vector2(-1.0, -1.0)
+	var hovered_subsystem := ""
+	for module_id in module_ids:
+		var screen := _runtime_module_screen(editor, module_id)
+		if not _runtime_screen_in_viewport(editor, screen):
+			continue
+		var hit: Dictionary = editor.hit_test(screen)
+		if str(hit.get("type", "")) != "module":
+			continue
+		var candidate_id := str(hit.get("id", ""))
+		var candidate_subsystem := editor.get_module_subsystem(candidate_id)
+		if candidate_subsystem.is_empty() or editor.get_modules_in_subsystem(candidate_subsystem).size() < 2:
+			continue
+		hovered_module_id = candidate_id
+		hovered_subsystem = candidate_subsystem
+		hovered_screen = screen
+		break
+	var subsystem_members: Array[String] = editor.get_modules_in_subsystem(hovered_subsystem)
+	var before_nodes: Dictionary = editor.get_visual_result().get("module_nodes", {})
+	var matched_probe_id := ""
+	var dim_probe_id := ""
+	for module_id in module_ids:
+		if module_id == hovered_module_id:
+			continue
+		if subsystem_members.has(module_id) and matched_probe_id.is_empty():
+			matched_probe_id = module_id
+		if not subsystem_members.has(module_id) and dim_probe_id.is_empty():
+			dim_probe_id = module_id
+	var original_matched_color := _runtime_first_mesh_color(before_nodes.get(matched_probe_id, null))
+	var original_dim_color := _runtime_first_mesh_color(before_nodes.get(dim_probe_id, null))
+	var hover_blueprint_before := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding)
+	var hover_panels_before := var_to_str(editor.design.panels)
+	var hover_modules_before := var_to_str(editor.design.modules)
+	var hover_nodes_before := var_to_str(editor.design.nodes)
+	var hover_links_before := var_to_str(editor.design.links)
+	var hover_stats_before := var_to_str(_runtime_scalar_stats(shipyard._stats))
+	var hover_dirty_before: bool = bool(shipyard._dirty)
+	var hover_revision_before := editor._command_stack.revision
+	var hover_undo_before := editor._command_stack.undo_depth()
+	var hover_redo_before := editor._command_stack.redo_depth()
+	var hover_highlight_ok := not hovered_module_id.is_empty()
+	var hover_kinds_ok := hover_highlight_ok
+	var hover_colors_ok := hover_highlight_ok
+	if hover_highlight_ok:
+		editor._update_hover(hovered_screen)
+		hover_highlight_ok = (
+			editor.hover_type == "module"
+			and editor.hover_id == hovered_module_id
+			and editor.get_hovered_subsystem() == hovered_subsystem
+			and editor.get_highlighted_subsystem() == hovered_subsystem
+		)
+		var highlight_color := PaletteData.color("ship.hover")
+		var dim_color := PaletteData.color("ship.marker.muted")
+		var after_nodes: Dictionary = editor.get_visual_result().get("module_nodes", {})
+		for raw_mid in after_nodes.keys():
+			var module_id := str(raw_mid)
+			var expected_kind := "matched" if subsystem_members.has(module_id) else "dim"
+			if editor.get_subsystem_highlight_kind(module_id) != expected_kind:
+				hover_kinds_ok = false
+			var mesh_color := _runtime_first_mesh_color(after_nodes[raw_mid])
+			var expected_color := highlight_color if expected_kind == "matched" else dim_color
+			if not mesh_color.is_equal_approx(expected_color):
+				hover_colors_ok = false
+	_check(
+		hover_highlight_ok and hover_kinds_ok and hover_colors_ok,
+		"Hovering a module highlights every module in that subsystem with the hover color and dims unrelated modules."
+	)
+	var hover_state_preserved := (
+		BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) == hover_blueprint_before
+		and var_to_str(editor.design.panels) == hover_panels_before
+		and var_to_str(editor.design.modules) == hover_modules_before
+		and var_to_str(editor.design.nodes) == hover_nodes_before
+		and var_to_str(editor.design.links) == hover_links_before
+		and var_to_str(_runtime_scalar_stats(shipyard._stats)) == hover_stats_before
+		and bool(shipyard._dirty) == hover_dirty_before
+		and editor._command_stack.revision == hover_revision_before
+		and editor._command_stack.undo_depth() == hover_undo_before
+		and editor._command_stack.redo_depth() == hover_redo_before
+	)
+	_check(hover_state_preserved, "Subsystem hover highlighting is visual-only and never mutates the design, stats, dirty flag, or undo stack.")
+	var hover_clear_ok := hover_highlight_ok
+	if hover_highlight_ok:
+		editor._update_hover(empty_screen)
+		var cleared_nodes: Dictionary = editor.get_visual_result().get("module_nodes", {})
+		hover_clear_ok = editor.get_hovered_subsystem().is_empty() and editor.get_highlighted_subsystem().is_empty()
+		for raw_mid in cleared_nodes.keys():
+			if not editor.get_subsystem_highlight_kind(str(raw_mid)).is_empty():
+				hover_clear_ok = false
+		if not _runtime_first_mesh_color(cleared_nodes.get(matched_probe_id, null)).is_equal_approx(original_matched_color):
+			hover_clear_ok = false
+		if not _runtime_first_mesh_color(cleared_nodes.get(dim_probe_id, null)).is_equal_approx(original_dim_color):
+			hover_clear_ok = false
+	_check(hover_clear_ok, "Ending subsystem hover restores original module materials and removes highlight metadata.")
+
+	# Persistent subsystem label controls, tested against an editable fixture.
+	var editable_record: Dictionary = RosterStore.create_design_from_model(editor.design, "Runtime Subsystem Controls Fixture")
+	var editable_id := str(editable_record.get("id", ""))
+	var control_labels_count_ok: bool = shipyard._subsystem_labels.size() == 5
+	var control_labels_visible_ok := control_labels_count_ok
+	var control_labels_text_ok := control_labels_count_ok
+	var control_labels_passive_ok := control_labels_count_ok
+	for raw_id in subsystem_order_data:
+		var subsystem_id := str(raw_id)
+		var label = shipyard._subsystem_labels.get(subsystem_id, null)
+		if not (label is Label):
+			control_labels_count_ok = false
+			continue
+		var label_control: Label = label
+		var definition: Dictionary = subsystem_definitions.get(subsystem_id, {})
+		var expected_text := str(definition.get("label", ""))
+		if not label_control.is_visible_in_tree():
+			control_labels_visible_ok = false
+		if expected_text.is_empty() or label_control.text != expected_text:
+			control_labels_text_ok = false
+		if label_control.mouse_filter != Control.MOUSE_FILTER_IGNORE:
+			control_labels_passive_ok = false
+		for contextual in [shipyard._girder_controls, shipyard._panel_controls, shipyard._module_controls, shipyard._selection_controls, shipyard._work_plane_controls]:
+			if contextual is Node and (contextual as Node).is_ancestor_of(label_control):
+				control_labels_passive_ok = false
+		for raw_signal in label_control.get_signal_list():
+			if raw_signal is Dictionary and str((raw_signal as Dictionary).get("name", "")) == "pressed":
+				control_labels_passive_ok = false
+	_check(
+		control_labels_count_ok and control_labels_visible_ok and control_labels_text_ok and control_labels_passive_ok,
+		"Shipyard exposes five persistent, data-driven subsystem labels outside contextual tool controls."
+	)
+	var controls_persistence_ok := not editable_id.is_empty()
+	if controls_persistence_ok:
+		shipyard.open_design(editable_id)
+		await get_tree().process_frame
+		await get_tree().process_frame
+		var controls_blueprint_before := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding)
+		var controls_revision_before := editor._command_stack.revision
+		var controls_undo_before := editor._command_stack.undo_depth()
+		var controls_dirty_before: bool = bool(shipyard._dirty)
+		for raw_tool in [ShipyardEditor.TOOL_NODE, ShipyardEditor.TOOL_EDGE, ShipyardEditor.TOOL_PANEL, ShipyardEditor.TOOL_MODULE, ShipyardEditor.TOOL_LINK, ShipyardEditor.TOOL_DELETE, ShipyardEditor.TOOL_SELECT]:
+			shipyard._on_tool_pressed(str(raw_tool))
+			await get_tree().process_frame
+			for raw_id in subsystem_order_data:
+				var label = shipyard._subsystem_labels.get(str(raw_id), null)
+				if not (label is Label) or not (label as Label).is_visible_in_tree():
+					controls_persistence_ok = false
+			if BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) != controls_blueprint_before \
+					or editor._command_stack.revision != controls_revision_before \
+					or editor._command_stack.undo_depth() != controls_undo_before \
+					or bool(shipyard._dirty) != controls_dirty_before:
+				controls_persistence_ok = false
+		shipyard._on_tool_pressed(ShipyardEditor.TOOL_SELECT)
+		await get_tree().process_frame
+		if editor._command_stack.undo_depth() != controls_undo_before or editor._command_stack.revision != controls_revision_before:
+			controls_persistence_ok = false
+	_check(controls_persistence_ok, "Subsystem labels remain visible across tool and context changes without mutating the design or undo stack.")
+
+func _runtime_holder_world_center(holder) -> Vector3:
+	if not (holder is Node3D) or not is_instance_valid(holder):
+		return Vector3.ZERO
+	var minimum := Vector3(INF, INF, INF)
+	var maximum := Vector3(-INF, -INF, -INF)
+	var found := false
+	var stack: Array[Node] = [holder as Node3D]
+	while not stack.is_empty():
+		var node: Node = stack.pop_back()
+		if node is MeshInstance3D:
+			var mesh_instance: MeshInstance3D = node
+			if mesh_instance.mesh != null:
+				var box: AABB = mesh_instance.global_transform * mesh_instance.mesh.get_aabb()
+				minimum = minimum.min(box.position)
+				maximum = maximum.max(box.end)
+				found = true
+		for child in node.get_children():
+			stack.append(child)
+	if not found:
+		return (holder as Node3D).global_transform.origin
+	return (minimum + maximum) * 0.5
+
+func _runtime_screen_in_viewport(editor: ShipyardEditor, point: Vector2) -> bool:
+	return Rect2(Vector2.ZERO, editor._viewport.size).has_point(point)
+
+func _runtime_module_screen(editor: ShipyardEditor, module_id: String) -> Vector2:
+	var module_nodes: Dictionary = editor.get_visual_result().get("module_nodes", {})
+	var holder = module_nodes.get(module_id, null)
+	if not (holder is Node3D):
+		return Vector2(-1.0, -1.0)
+	return editor._camera.unproject_position(_runtime_holder_world_center(holder))
+
+func _runtime_find_empty_screen(editor: ShipyardEditor) -> Vector2:
+	var size: Vector2 = editor._viewport.size
+	var margin := 4.0
+	var step := 16.0
+	var y := margin
+	while y < size.y - margin:
+		var x := margin
+		while x < size.x - margin:
+			var point := Vector2(x, y)
+			if editor.hit_test(point).is_empty():
+				return point
+			x += step
+		y += step
+	return Vector2(-1.0, -1.0)
+
+func _runtime_first_mesh_color(holder) -> Color:
+	if not (holder is Node3D) or not is_instance_valid(holder):
+		return Color(0.0, 0.0, 0.0, 0.0)
+	for raw_child in (holder as Node3D).get_children():
+		if raw_child is MeshInstance3D:
+			var material = (raw_child as MeshInstance3D).material_override
+			if material is StandardMaterial3D:
+				return (material as StandardMaterial3D).albedo_color
+		elif raw_child is Node3D:
+			var nested := _runtime_first_mesh_color(raw_child)
+			if nested.a > 0.0:
+				return nested
+	return Color(0.0, 0.0, 0.0, 0.0)
 
 func _runtime_shell_panel_holders(result: Dictionary) -> Dictionary:
 	var holders := {}
