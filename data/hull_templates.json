@@ -1,0 +1,87 @@
+{
+  "schema_version": 2,
+  "templates": {
+    "kestrel_corvette": {
+      "label": "Kestrel wedge picket",
+      "shell_half_width": 1.35,
+      "shell_half_height": 0.38,
+      "station_positions": [-2.45, -1.25, 0.0, 1.25, 2.15, 2.65],
+      "cross_sections": [
+        {"width_scale": 0.76, "height_scale": 0.82},
+        {"width_scale": 1.0, "height_scale": 1.0},
+        {"width_scale": 1.0, "height_scale": 1.0},
+        {"width_scale": 1.0, "height_scale": 1.0},
+        {"width_scale": 0.76, "height_scale": 0.78},
+        {"width_scale": 0.34, "height_scale": 0.70}
+      ],
+      "frames": [0, 2, 4],
+      "bulkheads": [2],
+      "decks": [{"x": 0.0, "height_fraction": -0.25, "width_fraction": 0.35}],
+      "outer_skin_bands": {"material": "aluminum", "thickness": 0.05},
+      "engine_sites": ["stern_engine_0", "stern_engine_1"],
+      "stock_loadout": [
+        "ion_drive", "ion_drive", "fusion_core", "pulse_laser", "pulse_laser",
+        "deflector_mk1", "targeting_uplink", "fuel_tank_small"
+      ]
+    },
+    "bastion_frigate": {
+      "label": "Bastion layered citadel frigate",
+      "shell_half_width": 2.08,
+      "shell_half_height": 0.73,
+      "station_positions": [-4.3, -2.9, -1.2, 0.0, 2.0, 3.9, 5.0],
+      "cross_sections": [
+        {"width_scale": 0.82, "height_scale": 0.82},
+        {"width_scale": 0.95, "height_scale": 0.94},
+        {"width_scale": 1.0, "height_scale": 1.0},
+        {"width_scale": 1.0, "height_scale": 1.0},
+        {"width_scale": 1.0, "height_scale": 1.0},
+        {"width_scale": 0.94, "height_scale": 0.96},
+        {"width_scale": 0.66, "height_scale": 0.82}
+      ],
+      "frames": [0, 2, 3, 5],
+      "bulkheads": [2, 3, 5],
+      "decks": [{"x": -1.2, "height_fraction": -0.18, "width_fraction": 0.5}, {"x": 2.0, "height_fraction": 0.18, "width_fraction": 0.5}],
+      "outer_skin_bands": {"material": "steel", "thickness": 0.05},
+      "engine_sites": ["stern_engine_0", "stern_engine_1"],
+      "stock_loadout": [
+        "plasma_drive", "plasma_drive", "fusion_core", "fusion_core",
+        "pulse_laser", "pulse_laser", "plasma_battery", "plasma_battery",
+        "deflector_mk1", "deflector_mk2", "targeting_uplink", "damage_control",
+        "fuel_tank_medium", "composite_plating"
+      ]
+    },
+    "leviathan_destroyer": {
+      "label": "Leviathan stepped capital",
+      "shell_half_width": 3.45,
+      "shell_half_height": 1.18,
+      "station_positions": [-6.4, -4.8, -2.4, 0.0, 2.4, 4.8, 7.2, 7.9],
+      "cross_sections": [
+        {"width_scale": 0.78, "height_scale": 0.78},
+        {"width_scale": 0.9, "height_scale": 0.92},
+        {"width_scale": 1.0, "height_scale": 1.0},
+        {"width_scale": 1.0, "height_scale": 1.0},
+        {"width_scale": 1.0, "height_scale": 1.0},
+        {"width_scale": 0.94, "height_scale": 0.94},
+        {"width_scale": 0.74, "height_scale": 0.76},
+        {"width_scale": 0.32, "height_scale": 0.62}
+      ],
+      "frames": [0, 2, 3, 5, 6],
+      "bulkheads": [2, 3, 5, 6],
+      "decks": [
+        {"x": -2.4, "height_fraction": -0.22, "width_fraction": 0.55},
+        {"x": 2.4, "height_fraction": 0.22, "width_fraction": 0.55}
+      ],
+      "outer_skin_bands": {"material": "steel", "thickness": 0.05},
+      "engine_sites": ["stern_engine_0", "stern_engine_1", "stern_engine_2"],
+      "stock_loadout": [
+        "plasma_drive", "plasma_drive", "plasma_drive",
+        "fusion_core", "fusion_core", "antimatter_core",
+        "rail_cannon", "rail_cannon",
+        "plasma_battery", "plasma_battery", "plasma_battery", "pulse_laser",
+        "deflector_mk2", "deflector_mk2", "deflector_mk1",
+        "targeting_uplink", "sensor_array", "damage_control",
+        "ceramic_plating", "composite_plating", "composite_plating", "fuel_tank_large"
+      ]
+    }
+  }
+}

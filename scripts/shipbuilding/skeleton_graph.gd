@@ -20,6 +20,8 @@ var panels: Array[Dictionary] = []
 var modules: Array[Dictionary] = []
 var links: Array[Dictionary] = []
 var fatigue: Dictionary = {}
+var volumetric: bool = false
+var hull_template: String = ""
 var config: Dictionary = {}
 
 func _init(p_config: Dictionary = {}) -> void:
@@ -36,9 +38,10 @@ func load_design(design) -> void:
 	edges = _duplicate_dict_array(design.edges)
 	panels = _duplicate_dict_array(design.panels)
 	modules = _duplicate_dict_array(design.modules)
-	var design_links = design.get("links")
-	links = _duplicate_dict_array(design_links if design_links is Array else [])
+	links = _duplicate_dict_array(design.links if design.links is Array else [])
 	fatigue = design.fatigue.duplicate(true)
+	volumetric = bool(design.volumetric)
+	hull_template = str(design.hull_template)
 
 func apply_to_design(design) -> void:
 	if design == null:
@@ -51,6 +54,8 @@ func apply_to_design(design) -> void:
 	design.modules = _duplicate_dict_array(modules)
 	design.links = _duplicate_dict_array(links)
 	design.fatigue = fatigue.duplicate(true)
+	design.volumetric = volumetric
+	design.hull_template = hull_template
 	design.hull_id = hull_class
 	design.hull_class = hull_class
 
@@ -72,6 +77,23 @@ func add_node(position: Vector3, node_id: String = "") -> Dictionary:
 	sort_graph()
 	return node
 
+func add_node_exact(position: Vector3, node_id: String = "") -> Dictionary:
+	var precision := int(config.get("serialization_precision", 4))
+	var rounded := fixed_float(position.x, precision)
+	var snapped := Vector3(
+		rounded,
+		fixed_float(position.y, precision),
+		fixed_float(position.z, precision)
+	)
+	if node_id.is_empty():
+		node_id = next_id("n", nodes)
+	if has_node(node_id):
+		return {}
+	var node := _make_node(node_id, snapped)
+	nodes.append(node)
+	sort_graph()
+	return node
+
 func add_edge(node_a: String, node_b: String, material_id: String, girder_type: String, edge_id: String = "") -> Dictionary:
 	if node_a == node_b or not has_node(node_a) or not has_node(node_b):
 		return {}
@@ -81,7 +103,7 @@ func add_edge(node_a: String, node_b: String, material_id: String, girder_type: 
 		return {}
 	var length := edge_length_for_nodes(node_a, node_b)
 	var limits: Dictionary = config.get("limits", {})
-	if length < float(limits.get("min_edge_length", 0.0)) or length > float(limits.get("max_edge_length", INF)):
+	if length < float(limits.get("min_edge_length", 0.0)) - 0.0001 or length > float(limits.get("max_edge_length", INF)) + 0.0001:
 		return {}
 	if MaterialLibrary.effective_girder(girder_type, material_id, config).is_empty():
 		return {}

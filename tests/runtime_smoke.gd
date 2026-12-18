@@ -7,6 +7,10 @@ const ShipVisualBuilderScript = preload("res://scripts/shipbuilding/ship_visual_
 const DryDockBuilderScript = preload("res://scripts/shipbuilding/dry_dock_builder.gd")
 const FloatingPanelScript = preload("res://scripts/ui/floating_panel.gd")
 const RosterStoreScript = preload("res://scripts/core/roster_store.gd")
+const HullTemplateGeneratorScript = preload("res://scripts/shipbuilding/hull_template_generator.gd")
+const BlueprintCompilerScript = preload("res://scripts/shipbuilding/blueprint_compiler.gd")
+const ModuleMountSystemScript = preload("res://scripts/shipbuilding/module_mount_system.gd")
+const PanelSystemScript = preload("res://scripts/shipbuilding/panel_system.gd")
 
 var _checks: int = 0
 var _failures: Array[String] = []
@@ -61,6 +65,7 @@ func _run() -> void:
 
 	shipyard._on_new_skeleton_pressed()
 	await get_tree().process_frame
+	_run_placement_depth_input_checks(shipyard, editor)
 	var core_id := MaterialLibrary.get_core_node_id(Catalog.shipbuilding)
 	_check(
 		shipyard._design.nodes.size() == 1 and str(shipyard._design.nodes[0].get("id", "")) == core_id,
@@ -517,6 +522,7 @@ func _run() -> void:
 
 	await _run_roster_runtime_checks(main)
 	await _run_resource_network_runtime_checks(main)
+	_run_hull_generator_runtime_checks()
 
 	_finish()
 
@@ -764,6 +770,207 @@ func _run_resource_network_runtime_checks(main) -> void:
 		"Adding a fuel tank auto-routes a fuel link, clears the engine warning, and produces positive delta-v."
 	)
 
+func _run_hull_generator_runtime_checks() -> void:
+	var hull_ids := ["kestrel_corvette", "bastion_frigate", "leviathan_destroyer"]
+	var templates: Dictionary = HullTemplateGeneratorScript.load_templates(Catalog.shipbuilding)
+	var parsed_file = JSON.parse_string(FileAccess.get_file_as_string(HullTemplateGeneratorScript.TEMPLATES_PATH))
+	_check(
+		typeof(parsed_file) == TYPE_DICTIONARY
+		and int((parsed_file as Dictionary).get("schema_version", 0)) == HullTemplateGeneratorScript.SCHEMA_VERSION
+		and templates.size() == hull_ids.size(),
+		"Hull templates load at the supported schema version with all three stock hulls."
+	)
+	var expected_fields: Array = HullTemplateGeneratorScript.TEMPLATE_FIELDS
+	var removed_fields := [
+		"form", "top_lanes", "side_rows", "bow_taper", "stern_taper",
+		"stringers", "mount_sites"
+	]
+	var invalid_template: Dictionary = {}
+	for hull_id in hull_ids:
+		var template: Dictionary = templates.get(hull_id, {})
+		var unknown_fields: Array[String] = []
+		for raw_key in template.keys():
+			if not expected_fields.has(str(raw_key)):
+				unknown_fields.append(str(raw_key))
+		var missing_fields: Array[String] = []
+		for field in expected_fields:
+			if not template.has(field):
+				missing_fields.append(str(field))
+		var outer_skin: Dictionary = template.get("outer_skin_bands", {})
+		var outer_skin_complete := outer_skin.size() == 2 and outer_skin.has("material") and outer_skin.has("thickness")
+		var removed_absent := true
+		for removed_field in removed_fields:
+			if template.has(removed_field):
+				removed_absent = false
+		var nested_schema_ok := true
+		for raw_section in template.get("cross_sections", []):
+			if raw_section is Dictionary and (raw_section as Dictionary).size() != HullTemplateGeneratorScript.CROSS_SECTION_FIELDS.size():
+				nested_schema_ok = false
+		for raw_deck in template.get("decks", []):
+			if not (raw_deck is Dictionary):
+				nested_schema_ok = false
+				continue
+			for raw_key in (raw_deck as Dictionary).keys():
+				if not HullTemplateGeneratorScript.DECK_FIELDS.has(str(raw_key)):
+					nested_schema_ok = false
+		_check(
+			not template.is_empty() and unknown_fields.is_empty() and missing_fields.is_empty()
+			and outer_skin_complete and removed_absent and nested_schema_ok
+			and HullTemplateGeneratorScript.validate_template_schema(template, Catalog.shipbuilding).is_empty(),
+			"%s template schema contains only consumed fields." % hull_id
+		)
+		if invalid_template.is_empty():
+			invalid_template = template.duplicate(true)
+			invalid_template["form"] = "removed_field"
+
+		HullTemplateGeneratorScript.last_error = ""
+		var first: Dictionary = HullTemplateGeneratorScript.generate_blueprint(hull_id, {}, {})
+		var first_error := HullTemplateGeneratorScript.last_error
+		HullTemplateGeneratorScript.last_error = ""
+		var second: Dictionary = HullTemplateGeneratorScript.generate_blueprint(hull_id, {}, {})
+		var second_error := HullTemplateGeneratorScript.last_error
+		_check(
+			not first.is_empty() and first_error.is_empty() and second_error.is_empty(),
+			"%s generates cleanly without diagnostic errors." % hull_id
+		)
+		if first.is_empty():
+			continue
+		_check(
+			not second.is_empty() and JSON.stringify(first, "") == JSON.stringify(second, ""),
+			"%s regenerates deterministically from the same template." % hull_id
+		)
+		_check(
+			str(first.get("name", "")) == str(template.get("label", "")),
+			"%s template label supplies the default generated design name." % hull_id
+		)
+		var station_count: int = (template.get("station_positions", []) as Array).size()
+		var expected_shell_panels := 4 * (station_count - 1) + 2
+		var actual_shell_panels := 0
+		for raw_panel in first.get("panels", []):
+			if raw_panel is Dictionary and bool((raw_panel as Dictionary).get("shell", false)):
+				actual_shell_panels += 1
+		var geometry_validation: Dictionary = HullTemplateGeneratorScript.validate_blueprint_geometry(first, template, Catalog.components, Catalog.shipbuilding)
+		var shell_validation: Dictionary = geometry_validation.get("shell", {})
+		var module_validation: Dictionary = geometry_validation.get("modules", {})
+		_check(
+			bool(geometry_validation.get("valid", false))
+			and actual_shell_panels == expected_shell_panels
+			and int(shell_validation.get("covered_intervals", 0)) == expected_shell_panels
+			and int(shell_validation.get("closed_sections", 0)) >= 3
+			and int(shell_validation.get("internal_rails", 0)) >= maxi(station_count - 1, 2)
+			and int(shell_validation.get("rack_rails", 0)) >= 2,
+			"%s shell is closed, outward-facing, multi-station, and internally railed." % hull_id
+		)
+		_check(
+			bool(module_validation.get("valid", false)) and module_validation.get("errors", []).is_empty(),
+			"%s regenerated modules do not overlap." % hull_id
+		)
+		var compiled: Dictionary = BlueprintCompilerScript.compile(first, {
+			"config": Catalog.shipbuilding,
+			"components": Catalog.components
+		})
+		var stats: Dictionary = compiled.get("stats", {})
+		var load_result: Dictionary = compiled.get("load_result", {})
+		var panel_metrics: Dictionary = (compiled.get("geometry", {}) as Dictionary).get("panel_metrics", {})
+		var station_positions: Array = template.get("station_positions", [])
+		var hull_center_x := (float(station_positions[0]) + float(station_positions[station_positions.size() - 1])) * 0.5
+		var combat_hull_center := PanelSystemScript.graph_to_combat_vector(Vector3(hull_center_x, 0.0, 0.0))
+		var compiled_normals_outward := not panel_metrics.is_empty()
+		for raw_panel in first.get("panels", []):
+			if not (raw_panel is Dictionary) or not bool((raw_panel as Dictionary).get("shell", false)):
+				continue
+			var metric: Dictionary = panel_metrics.get(str((raw_panel as Dictionary).get("id", "")), {})
+			var normal: Vector3 = metric.get("normal", Vector3.ZERO)
+			var center: Vector3 = metric.get("center", Vector3.ZERO)
+			if metric.is_empty() or normal.length_squared() <= 0.000001 or normal.dot(center - combat_hull_center) <= 0.0:
+				compiled_normals_outward = false
+		_check(
+			compiled_normals_outward,
+			"%s compiled shell panel normals all face outward." % hull_id
+		)
+		var thrust_sources: Array = load_result.get("thrust_sources", [])
+		var expected_engines := 0
+		for raw_component_id in template.get("stock_loadout", []):
+			if str((Catalog.components.get(str(raw_component_id), {}) as Dictionary).get("category", "")) == "engine":
+				expected_engines += 1
+		var all_sources_forward := thrust_sources.size() == expected_engines and expected_engines > 0
+		for raw_source in thrust_sources:
+			var vector: Vector3 = (raw_source as Dictionary).get("vector", Vector3.ZERO)
+			var direction: Vector3 = (raw_source as Dictionary).get("direction", Vector3.ZERO)
+			if vector.x <= 0.0 or absf(vector.y) > 0.001 or absf(vector.z) > 0.001 or direction.distance_to(Vector3.RIGHT) > 0.001:
+				all_sources_forward = false
+		var total_thrust: Vector3 = load_result.get("total_thrust_vector", Vector3.ZERO)
+		var off_axis_warning := _runtime_find_warning(load_result.get("warnings", []), "Engine mount(s) off-axis")
+		_check(
+			all_sources_forward and total_thrust.x > 0.0 and absf(total_thrust.y) < 0.001 and absf(total_thrust.z) < 0.001
+			and load_result.get("off_axis_engines", []).is_empty() and off_axis_warning.is_empty(),
+			"%s stock engines report forward +x thrust without off-axis mount warnings." % hull_id
+		)
+		_check(
+			float(stats.get("delta_v", 0.0)) > 0.0,
+			"%s generated stock loadout has positive delta-v." % hull_id
+		)
+		var resolved_modules: Array[Dictionary] = ModuleMountSystemScript.resolve_modules(first, Catalog.components, Catalog.shipbuilding)
+		var resolved_engines: Array[Dictionary] = []
+		for entry in resolved_modules:
+			if str(entry.get("category", "")) == "engine":
+				resolved_engines.append(entry)
+		var orientation_ok := resolved_engines.size() == expected_engines and expected_engines > 0
+		for entry in resolved_engines:
+			var outward_normal: Vector3 = entry.get("normal", Vector3.ZERO)
+			var thrust_direction: Vector3 = entry.get("thrust_direction", Vector3.ZERO)
+			var thrust_vector: Vector3 = entry.get("thrust_vector", Vector3.ZERO)
+			if outward_normal.distance_to(Vector3.LEFT) > 0.001 or thrust_direction.distance_to(Vector3.RIGHT) > 0.001 or thrust_vector.x <= 0.0:
+				orientation_ok = false
+		_check(
+			orientation_ok,
+			"%s generated stern engines keep outward -x surface normals but thrust +x." % hull_id
+		)
+		if hull_id == "kestrel_corvette":
+			var max_beam := 0.0
+			for raw_node in first.get("nodes", []):
+				var position := SkeletonGraph.array_to_vector((raw_node as Dictionary).get("pos", []))
+				max_beam = maxf(max_beam, absf(position.z) * 2.0)
+			_check(
+				absf(max_beam - 2.7) < 0.01 and max_beam <= 3.0 + 0.0001,
+				"Kestrel beam is 2.7 units and stays within its declared 3.0-unit width."
+			)
+	_check(
+		not invalid_template.is_empty() and not HullTemplateGeneratorScript.validate_template_schema(invalid_template, Catalog.shipbuilding).is_empty(),
+		"Template schema validation rejects removed or unknown fields."
+	)
+	var legacy_source := {
+		"version": BlueprintSerializer.CURRENT_VERSION,
+		"hull_class": "kestrel_corvette",
+		"nodes": [
+			_runtime_network_node("core", 0.0, 0.0),
+			_runtime_network_node("n001", 2.0, 0.0),
+			_runtime_network_node("n002", 2.0, 1.0)
+		],
+		"edges": [],
+		"panels": [],
+		"modules": [
+			{"id": "m000", "node": "n001", "host_type": "node", "host_id": "n001", "type": "ion_drive", "normal": [1.0, 0.0, 0.0]},
+			{"id": "m001", "node": "n002", "host_type": "node", "host_id": "n002", "type": "ion_drive", "normal": [-1.0, 0.0, 0.0]}
+		],
+		"links": []
+	}
+	var legacy_resolved: Array[Dictionary] = ModuleMountSystemScript.resolve_modules(legacy_source, Catalog.components, Catalog.shipbuilding)
+	var legacy_forward: Dictionary = _entry_by_id(legacy_resolved, "m000")
+	var legacy_reverse: Dictionary = _entry_by_id(legacy_resolved, "m001")
+	var ion_thrust := float((Catalog.components.get("ion_drive", {}) as Dictionary).get("thrust", 0.0))
+	_check(
+		str(legacy_forward.get("exposure", "")).is_empty()
+		and (legacy_forward.get("normal", Vector3.ZERO) as Vector3).distance_to(Vector3.RIGHT) < 0.001
+		and (legacy_forward.get("thrust_vector", Vector3.ZERO) as Vector3).distance_to(Vector3.RIGHT * ion_thrust) < 0.01,
+		"Legacy node-mounted engines keep direct normal-based +x thrust."
+	)
+	_check(
+		str(legacy_reverse.get("exposure", "")).is_empty()
+		and (legacy_reverse.get("thrust_vector", Vector3.ZERO) as Vector3).distance_to(Vector3.LEFT * ion_thrust) < 0.01,
+		"Legacy node-mounted engines are not inverted without through-hull exposure."
+	)
+
 func _run_theme_token_checks() -> void:
 	var theme: Theme = UiKit.make_theme()
 	var button_normal := theme.get_stylebox("normal", "Button") as StyleBoxFlat
@@ -891,6 +1098,76 @@ func _run_shipyard_presentation_checks(shipyard, editor: ShipyardEditor) -> void
 		dock_off_ok and editor.is_dry_dock_enabled() and editor._dry_dock_host.visible
 		and shipyard._dry_dock_button.text.contains("ON"),
 		"Dry Dock hotkey D toggles the cradle off and back on while keeping the dock world-attached."
+	)
+
+func _run_placement_depth_input_checks(shipyard, editor: ShipyardEditor) -> void:
+	editor.set_work_plane(ShipyardEditor.WORK_PLANE_FRONT)
+	editor.set_depth_offset(0.0)
+	editor.set_tool(ShipyardEditor.TOOL_PANEL)
+	var screen_position: Vector2 = editor._viewport_container.size * 0.5
+	var right_press := InputEventMouseButton.new()
+	right_press.button_index = MOUSE_BUTTON_RIGHT
+	right_press.pressed = true
+	right_press.position = screen_position
+	editor._on_viewport_input(right_press)
+	var camera_distance_before_depth: float = editor._camera.distance
+	var wheel_up := InputEventMouseButton.new()
+	wheel_up.button_index = MOUSE_BUTTON_WHEEL_UP
+	wheel_up.pressed = true
+	wheel_up.position = screen_position
+	wheel_up.button_mask = MOUSE_BUTTON_MASK_RIGHT
+	editor._on_viewport_input(wheel_up)
+	var depth_after_up: float = editor.depth_offset
+	var preview_after_up: Dictionary = editor.get_placement_preview_state()
+	var preview_position_up: Vector3 = preview_after_up.get("position", Vector3.ZERO)
+	var wheel_down := InputEventMouseButton.new()
+	wheel_down.button_index = MOUSE_BUTTON_WHEEL_DOWN
+	wheel_down.pressed = true
+	wheel_down.position = screen_position
+	wheel_down.button_mask = MOUSE_BUTTON_MASK_RIGHT
+	editor._on_viewport_input(wheel_down)
+	var right_release := InputEventMouseButton.new()
+	right_release.button_index = MOUSE_BUTTON_RIGHT
+	right_release.pressed = false
+	right_release.position = screen_position
+	editor._on_viewport_input(right_release)
+	var depth_gesture_ok := (
+		absf(depth_after_up - editor.grid_unit) < 0.001
+		and absf(preview_position_up.z - depth_after_up) < 0.001
+		and absf(editor.depth_offset) < 0.001
+		and is_equal_approx(editor._camera.distance, camera_distance_before_depth)
+		and is_equal_approx(float(shipyard._depth_spin.value), editor.depth_offset)
+		and str(preview_after_up.get("tool", "")) == ShipyardEditor.TOOL_PANEL
+	)
+	var plain_camera_distance: float = editor._camera.distance
+	var plain_wheel := InputEventMouseButton.new()
+	plain_wheel.button_index = MOUSE_BUTTON_WHEEL_UP
+	plain_wheel.pressed = true
+	plain_wheel.position = screen_position
+	editor._on_viewport_input(plain_wheel)
+	var plain_zoom_ok := (
+		editor._camera.distance < plain_camera_distance
+		and absf(editor.depth_offset) < 0.001
+	)
+	var yaw_before_orbit_drag: float = editor._camera.yaw
+	var orbit_press := InputEventMouseButton.new()
+	orbit_press.button_index = MOUSE_BUTTON_RIGHT
+	orbit_press.pressed = true
+	orbit_press.position = screen_position
+	editor._on_viewport_input(orbit_press)
+	var orbit_motion := InputEventMouseMotion.new()
+	orbit_motion.position = screen_position + Vector2(18.0, 0.0)
+	orbit_motion.relative = Vector2(18.0, 0.0)
+	editor._on_viewport_input(orbit_motion)
+	editor._on_viewport_input(right_release)
+	var orbit_drag_ok := not is_equal_approx(editor._camera.yaw, yaw_before_orbit_drag)
+	editor.cancel_placement()
+	editor.set_depth_offset(0.0)
+	editor.set_camera_preset("hero")
+	editor.fit_camera_to_design()
+	_check(
+		depth_gesture_ok and plain_zoom_ok and orbit_drag_ok,
+		"RMB + wheel steps placement depth along Z and refreshes the panel preview, while plain wheel zoom and RMB-drag orbit remain intact."
 	)
 
 func _run_dry_dock_runtime_checks(shipyard, editor: ShipyardEditor) -> void:

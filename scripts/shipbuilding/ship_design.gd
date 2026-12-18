@@ -13,6 +13,8 @@ var panels: Array[Dictionary] = []
 var modules: Array[Dictionary] = []
 var links: Array[Dictionary] = []
 var fatigue: Dictionary = {}
+var volumetric: bool = false
+var hull_template: String = ""
 var assignments: Dictionary = {}
 var load_error: String = ""
 
@@ -30,6 +32,8 @@ func duplicate_design() -> ShipDesign:
 	copy.modules = _duplicate_dict_array(modules)
 	copy.links = _duplicate_dict_array(links)
 	copy.fatigue = fatigue.duplicate(true)
+	copy.volumetric = volumetric
+	copy.hull_template = hull_template
 	copy.assignments = assignments.duplicate(true)
 	copy.load_error = load_error
 	return copy
@@ -74,6 +78,8 @@ static func from_dict(data: Dictionary, config: Dictionary = {}) -> ShipDesign:
 	design.panels = _to_dict_array(parsed.get("panels", []))
 	design.modules = _to_dict_array(parsed.get("modules", []))
 	design.links = _to_dict_array(parsed.get("links", []))
+	design.volumetric = bool(parsed.get("volumetric", false))
+	design.hull_template = str(parsed.get("hull_template", ""))
 	var parsed_fatigue = parsed.get("fatigue", {})
 	if parsed_fatigue is Dictionary:
 		design.fatigue = (parsed_fatigue as Dictionary).duplicate(true)

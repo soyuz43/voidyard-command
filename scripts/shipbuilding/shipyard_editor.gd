@@ -16,6 +16,7 @@ signal selection_changed(selection_type: String, selection_id: String)
 signal hover_changed(text: String)
 signal placement_feedback(message: String, valid: bool)
 signal document_revision_changed(revision: int)
+signal depth_offset_changed(value: float)
 
 const TOOL_SELECT := "select"
 const TOOL_NODE := "node"
@@ -41,6 +42,7 @@ const TOOL_LABELS := {
 	TOOL_LINK: "Link Ports",
 	TOOL_DELETE: "Delete"
 }
+const DEPTH_LIMIT := 8.0
 
 var design: ShipDesign = null
 var stats: Dictionary = {}
@@ -84,6 +86,7 @@ var _viewport: SubViewport
 var _world_root: Node3D
 var _camera: ShipyardCamera
 var _orbital_environment
+var _grid_root: Node3D
 var _visual_root: Node3D
 var _debug_root: Node3D
 var _dry_dock_host: Node3D
@@ -102,6 +105,7 @@ var _has_dry_dock_bounds: bool = false
 var _dragging_orbit: bool = false
 var _dragging_pan: bool = false
 var _left_pan_active: bool = false
+var _right_mouse_down: bool = false
 var _last_mouse: Vector2 = Vector2.ZERO
 var _status_banner: Label
 var _last_debug_counts: Dictionary = {}
@@ -145,6 +149,9 @@ func _build_viewport() -> void:
 	_world_root.add_child(_camera)
 	_camera.configure(DryDockBuilderScript.config_dictionary(dry_dock_config, "camera", "dry_dock"))
 	_camera.current = true
+	_grid_root = Node3D.new()
+	_grid_root.name = "WorkPlaneGrid"
+	_world_root.add_child(_grid_root)
 	_visual_root = Node3D.new()
 	_world_root.add_child(_visual_root)
 	_debug_root = Node3D.new()
@@ -302,9 +309,23 @@ func is_placement_active() -> bool:
 
 func set_depth_offset(value: float) -> void:
 	var precision := int(config.get("serialization_precision", 4))
-	depth_offset = SkeletonGraph.fixed_float(roundf(value / maxf(grid_unit, 0.0001)) * grid_unit, precision)
+	var clamped := clampf(value, -DEPTH_LIMIT, DEPTH_LIMIT)
+	var normalized := SkeletonGraph.fixed_float(roundf(clamped / maxf(grid_unit, 0.0001)) * grid_unit, precision)
+	if is_equal_approx(normalized, depth_offset):
+		return
+	depth_offset = normalized
 	_reset_placement_preview_state()
-	_rebuild_visuals()
+	_refresh_work_plane_visuals()
+	depth_offset_changed.emit(depth_offset)
+	if _is_placement_tool(active_tool):
+		show_selected_part_preview()
+
+func adjust_placement_depth(steps: int) -> bool:
+	if read_only or not _is_placement_tool(active_tool) or steps == 0:
+		return false
+	var previous := depth_offset
+	set_depth_offset(depth_offset + float(steps) * grid_unit)
+	return not is_equal_approx(previous, depth_offset)
 
 func set_work_plane(plane_name: String) -> void:
 	var normalized := plane_name.to_lower()
@@ -1000,6 +1021,8 @@ func _apply_snapshot(snapshot: Dictionary) -> void:
 	design.modules = restored.modules.duplicate(true)
 	design.links = restored.links.duplicate(true)
 	design.fatigue = restored.fatigue.duplicate(true)
+	design.volumetric = restored.volumetric
+	design.hull_template = restored.hull_template
 	_graph.load_design(design)
 	_pending_before_snapshot = {}
 	_link_start_port = {}
@@ -1059,6 +1082,8 @@ func _on_viewport_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mouse_button: InputEventMouseButton = event
 		var pan_modifier := mouse_button.shift_pressed or mouse_button.alt_pressed
+		if mouse_button.button_index == MOUSE_BUTTON_RIGHT:
+			_right_mouse_down = mouse_button.pressed
 		if mouse_button.button_index == MOUSE_BUTTON_RIGHT or mouse_button.button_index == MOUSE_BUTTON_MIDDLE:
 			if not mouse_button.pressed:
 				_dragging_orbit = false
@@ -1083,12 +1108,14 @@ func _on_viewport_input(event: InputEvent) -> void:
 			_dragging_pan = false
 			_viewport_container.accept_event()
 			return
-		if mouse_button.pressed and mouse_button.button_index == MOUSE_BUTTON_WHEEL_UP:
-			zoom_camera(1.0)
-			_viewport_container.accept_event()
-			return
-		if mouse_button.pressed and mouse_button.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			zoom_camera(-1.0)
+		if mouse_button.pressed and (mouse_button.button_index == MOUSE_BUTTON_WHEEL_UP or mouse_button.button_index == MOUSE_BUTTON_WHEEL_DOWN):
+			_last_mouse = mouse_button.position
+			var wheel_step := 1 if mouse_button.button_index == MOUSE_BUTTON_WHEEL_UP else -1
+			var right_held := _right_mouse_down or (mouse_button.button_mask & MOUSE_BUTTON_MASK_RIGHT) != 0
+			if right_held and is_placement_active():
+				adjust_placement_depth(wheel_step)
+			else:
+				zoom_camera(float(wheel_step))
 			_viewport_container.accept_event()
 			return
 		if mouse_button.pressed and mouse_button.button_index == MOUSE_BUTTON_LEFT:
@@ -1355,6 +1382,7 @@ func _update_status_banner() -> void:
 func _rebuild_visuals() -> void:
 	if _visual_root == null:
 		return
+	_clear_children(_grid_root)
 	_clear_children(_visual_root)
 	_clear_children(_debug_root)
 	_last_debug_counts = {
@@ -1376,6 +1404,16 @@ func _rebuild_visuals() -> void:
 	_update_ship_bounds_from_visuals()
 	_rebuild_dry_dock_if_needed()
 	_update_camera_bounds()
+
+func _refresh_work_plane_visuals() -> void:
+	if debug_enabled:
+		_rebuild_visuals()
+		return
+	if _grid_root == null:
+		return
+	_clear_children(_grid_root)
+	_build_grid()
+	_update_status_banner()
 
 func _update_ship_bounds_from_visuals() -> void:
 	var bounds_min := Vector3(INF, INF, INF)
@@ -2061,16 +2099,16 @@ func _build_grid() -> void:
 	minor_color.a = float(grid_config.get("minor_alpha", 0.22))
 	var major_color := PaletteData.resolve(str(grid_config.get("major_color", "palette:ship.grid.major")), PaletteData.color("ship.grid.major"))
 	major_color.a = float(grid_config.get("major_alpha", 0.52))
-	_visual_root.add_child(_build_grid_mesh(minor_color, extent, grid_unit, false))
-	_visual_root.add_child(_build_grid_mesh(major_color, extent, grid_unit * float(major_every), false))
+	_grid_root.add_child(_build_grid_mesh(minor_color, extent, grid_unit, false))
+	_grid_root.add_child(_build_grid_mesh(major_color, extent, grid_unit * float(major_every), false))
 	var reference_color := minor_color
 	reference_color.a = minor_color.a * 0.38
 	if work_plane != WORK_PLANE_FLOOR:
-		_visual_root.add_child(_build_grid_mesh_for_plane(reference_color, extent, grid_unit * float(major_every), WORK_PLANE_FLOOR, 0.0, false))
+		_grid_root.add_child(_build_grid_mesh_for_plane(reference_color, extent, grid_unit * float(major_every), WORK_PLANE_FLOOR, 0.0, false))
 	if work_plane != WORK_PLANE_FRONT:
-		_visual_root.add_child(_build_grid_mesh_for_plane(reference_color, extent, grid_unit * float(major_every), WORK_PLANE_FRONT, 0.0, false))
+		_grid_root.add_child(_build_grid_mesh_for_plane(reference_color, extent, grid_unit * float(major_every), WORK_PLANE_FRONT, 0.0, false))
 	if work_plane != WORK_PLANE_SIDE:
-		_visual_root.add_child(_build_grid_mesh_for_plane(reference_color, extent, grid_unit * float(major_every), WORK_PLANE_SIDE, 0.0, false))
+		_grid_root.add_child(_build_grid_mesh_for_plane(reference_color, extent, grid_unit * float(major_every), WORK_PLANE_SIDE, 0.0, false))
 	_build_axis_cue(grid_config, extent)
 	_last_debug_counts["grid_lines"] = int(ceil(2.0 * extent / maxf(grid_unit, 0.001))) * 2 + 2
 
@@ -2082,17 +2120,17 @@ func _build_axis_cue(grid_config: Dictionary, extent: float) -> void:
 	var origin := _grid_point(0.0, 0.0)
 	match work_plane:
 		WORK_PLANE_FLOOR:
-			_visual_root.add_child(_add_axis_bar(Vector3(extent * 2.0, width, width), origin, material))
-			_visual_root.add_child(_add_axis_bar(Vector3(width, width, extent * 2.0), origin, material))
-			_visual_root.add_child(_add_axis_bar(Vector3(width, 1.2, width), origin + Vector3(0.0, 0.6, 0.0), material))
+			_grid_root.add_child(_add_axis_bar(Vector3(extent * 2.0, width, width), origin, material))
+			_grid_root.add_child(_add_axis_bar(Vector3(width, width, extent * 2.0), origin, material))
+			_grid_root.add_child(_add_axis_bar(Vector3(width, 1.2, width), origin + Vector3(0.0, 0.6, 0.0), material))
 		WORK_PLANE_SIDE:
-			_visual_root.add_child(_add_axis_bar(Vector3(width, extent * 2.0, width), origin, material))
-			_visual_root.add_child(_add_axis_bar(Vector3(width, width, extent * 2.0), origin, material))
-			_visual_root.add_child(_add_axis_bar(Vector3(1.2, width, width), origin + Vector3(0.6, 0.0, 0.0), material))
+			_grid_root.add_child(_add_axis_bar(Vector3(width, extent * 2.0, width), origin, material))
+			_grid_root.add_child(_add_axis_bar(Vector3(width, width, extent * 2.0), origin, material))
+			_grid_root.add_child(_add_axis_bar(Vector3(1.2, width, width), origin + Vector3(0.6, 0.0, 0.0), material))
 		_:
-			_visual_root.add_child(_add_axis_bar(Vector3(extent * 2.0, width, width), origin, material))
-			_visual_root.add_child(_add_axis_bar(Vector3(width, extent * 2.0, width), origin, material))
-			_visual_root.add_child(_add_axis_bar(Vector3(width, width, 1.2), origin + Vector3(0.0, 0.0, 0.6), material))
+			_grid_root.add_child(_add_axis_bar(Vector3(extent * 2.0, width, width), origin, material))
+			_grid_root.add_child(_add_axis_bar(Vector3(width, extent * 2.0, width), origin, material))
+			_grid_root.add_child(_add_axis_bar(Vector3(width, width, 1.2), origin + Vector3(0.0, 0.0, 0.6), material))
 	var tip := MeshInstance3D.new()
 	var cone := CylinderMesh.new()
 	cone.top_radius = 0.0
@@ -2111,7 +2149,7 @@ func _build_axis_cue(grid_config: Dictionary, extent: float) -> void:
 			tip.position = origin + Vector3(0.0, 0.0, 1.35)
 			tip.rotation_degrees = Vector3(90.0, 0.0, 0.0)
 	tip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_visual_root.add_child(tip)
+	_grid_root.add_child(tip)
 
 func _add_axis_bar(size: Vector3, center: Vector3, material: Material) -> MeshInstance3D:
 	var mesh := BoxMesh.new()

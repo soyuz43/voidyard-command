@@ -63,6 +63,7 @@ Or open `project.godot` in the Godot editor and press F5.
 
 - Select a hull on the left to open its read-only stock design preview. Press `Duplicate to edit` to create an editable copy with a fresh ID, or press `New Skeleton` to start from a new core-only design record.
 - Choose a tool, material, girder type, panel face/thickness, module type, mount normal, and build-plane depth before clicking in the 3D viewport.
+- While a placement tool is active, hold the right mouse button and use the wheel to step the active build plane along its depth axis without changing camera zoom; the ghost, grid, status banner, and sidebar depth control update immediately. A plain wheel still zooms the camera.
 - Use the **parts tray** to pick a girder type, material, or module: click a tray part to select it and activate the matching tool, then click in the shipyard to place it. Module parts switch to `Mount Module`. Click-to-select-then-click-to-place is the supported flow; drag-and-drop from the tray is not implemented.
 - While a placement tool is active, a translucent ghost at the snapped position and four snap dots preview the result. Green is valid, amber is a warning, and red is invalid. Dock fixtures near the work point retract clear during placement and re-clamp once placement ends or is cancelled.
 - Use the design picker and library panel to switch designs, or use `Save`, `Save As`, `Duplicate`, `Rename`, `Delete`, `Favorite`, `Edit notes`, and `Edit tags` to manage the library.
@@ -81,6 +82,7 @@ Or open `project.godot` in the Godot editor and press F5.
 | Right-mouse drag or middle-mouse drag | Orbit camera |
 | Shift + drag (or Alt + left drag) | Pan camera |
 | Mouse wheel | Zoom |
+| Right mouse held + mouse wheel (placement active) | Step placement depth along the active work-plane axis |
 | `HERO` / `TOP` / `SIDE` / `FRONT` buttons | Perspective hero or orthographic top/side/front presets |
 | `F` or `FIT [F]` | Home/fit the camera on the current ship and fixed dry-dock rig together |
 | `D` or `DRY DOCK ON/OFF [D]` | Toggle the fixed orbital dry-dock presentation |
@@ -89,7 +91,7 @@ Or open `project.godot` in the Godot editor and press F5.
 | Ctrl + Z / Ctrl + Shift + Z / Ctrl + Y | Undo / redo (also toolbar buttons) |
 | H | Toggle the hull-silhouette view (also the `SILHOUETTE [H]` toolbar button) |
 | F3 | Toggle the shipyard debug overlay |
-| Build Plane Depth (Z) | Step the active XY build plane along Z using the grid unit |
+| Build Plane Depth | Step the active build plane along its depth axis (Z on Front, Y on Floor, X on Side) using the grid unit |
 
 ### Battle
 
@@ -169,7 +171,7 @@ The ship is represented by a freeform girder graph rather than a list of slots. 
 - `grid_unit` defaults to `0.5` from `data/shipbuilding.json`. Every node position is snapped on all three axes before it is stored or serialized.
 - Every catalog part carries explicit `dimensions` in meters (`width`, `height`, `depth` set in `data/shipbuilding.json` for girders/panels and `data/components.json` for modules). Its occupied footprint in grid cells is `ceil(dimensions / grid_unit)` per axis, computed by `PartCatalog.footprint_cells_for()`; at a 0.5 m grid a 2 x 2 x 2 m reactor covers 4 x 4 x 4 cells.
 - Port `position` and `normal` offsets are authored in meters relative to the part origin or host surface. Module footprints are placed by real meter extents around the resolved host port, not by abstract slot counts.
-- The primary build plane is the XY plane, with the ship running along +X. The `Build Plane Depth (Z)` control steps the active plane in Z; diagonal girders between grid nodes are allowed, but sub-grid and off-axis node placement are not.
+- The primary build plane is the XY plane, with the ship running along +X. The `Build Plane Depth` control or right-mouse + wheel during placement steps the active plane along its normal (Z on Front, Y on Floor, X on Side); diagonal girders between grid nodes are allowed, but sub-grid and off-axis node placement are not.
 - The editor supports node placement, node-to-node girder drawing, edge plating, module mounting, selection, deletion, camera orbit/pan/zoom, and a 100-step undo/redo command stack.
 - `New Skeleton` creates a core-only graph. `Save` writes the v4 blueprint (including resource links). `Reset` restores the hull's stock graph skeleton.
 
@@ -886,7 +888,7 @@ shaders/
 assets/theme/                 Squared SVG theme icons (arrows, checkboxes, radios, spin arrows)
 tests/
   smoke_test.gd               Data, formula, validation, structural, visual, palette, dry-dock, and roster checks (392)
-  runtime_smoke.gd / .tscn    Graph shipyard, network, camera/dock, theme, roster, deploy, tactical, and GUI-path scenarios (285)
+  runtime_smoke.gd / .tscn    Graph shipyard, network, camera/dock, theme, roster, deploy, tactical, and GUI-path scenarios (286)
   focus_fire_probe.gd / .tscn Scripted sustained heavy-weapon telemetry and single-vs-double-hull probe
   gui_verification.gd / .tscn Rendered GUI playthrough harness for shipyard and 2v2 verification captures
   fleet_gui_verification.gd / .tscn Interactive fleet-management click-through captures
@@ -1043,7 +1045,7 @@ The headless test suite runs two scripts; a separate interactive GUI harness ver
 ```
 
 - `tests/smoke_test.gd` — **392** data, formula, validation, structural, visual, palette, dry-dock, tuning, and roster checks (+21 over the 371-check milestone baseline): meter dimensions and grid footprint cells, port compatibility and rejection reasons, adjacent auto-connect, deterministic auto-route, connectivity validation, delta-v, fuel connectivity, stock-design validation, and blueprint v4 link round-trip.
-- `tests/runtime_smoke.gd` — **285** end-to-end checks (+12 over the 273-check milestone baseline): non-adjacent reactor/weapon auto-routing, weapon rejection on a bare girder, blocked-link detection after structure deletion, save/load with links, and fuel tank/engine connectivity.
+- `tests/runtime_smoke.gd` — **286** end-to-end checks (+13 over the 273-check milestone baseline): non-adjacent reactor/weapon auto-routing, weapon rejection on a bare girder, blocked-link detection after structure deletion, save/load with links, fuel tank/engine connectivity, and RMB+wheel placement-depth input.
 - `tests/network_gui_verification.gd` / `.tscn` — interactive GUI harness run with `Godot_v4.7.2-stable_win64.exe`: **11 checks, 0 failed, 8 captures** under `.userdata/captures/network_gui_*.png` and `.userdata/captures/network_gui_verification_report.json`. Covers stock Leviathan scale, meter-size comparisons, yellow power and orange fuel conduits, NETWORK/PORTS toggles, port hover markers, bare-girder weapon rejection, delta-v/connectivity stats, fleet roster, and deploy.
 - `tests/drydock_gui_verification.gd` / `.tscn` — earlier interactive GUI harness run with `Godot_v4.7.2-stable_win64.exe`: **22 checks, 0 failed, 12 captures** under `.userdata/captures/drydock_*.png`, covering the restyled main menu, design library and compare overlay, fleet roster, deploy, Kestrel and Leviathan in the same persistent dock, placement preview, unsaved modal, battle HUD, F3 overlay, and post-battle screen. The harness also audits every visited surface for per-control stylebox overrides and rounded corners.
 - Earlier GUI harnesses from the restyle milestone: `polish_gui_verification` passed **20 checks, 0 failed, 15 captures**; `fleet_gui_verification` passed **50 checks, 0 failed, 29 captures**; and the legacy `gui_verification` playthrough completed to a finished battle report with 11 detachment events.

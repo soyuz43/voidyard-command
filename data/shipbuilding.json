@@ -31,6 +31,51 @@
     "port_match_tolerance": 0.15,
     "module_envelope_margin": 0.55
   },
+  "exposure_rules": {
+    "internal_categories": ["reactor", "fuel_tank", "bridge", "crew", "hardpoint", "conduit"],
+    "internal_components": ["damage_control", "capacitor_bank"],
+    "through_hull_categories": ["engine", "weapon", "shield"],
+    "through_hull_components": ["vector_thrusters"],
+    "external_components": ["sensor_array", "targeting_uplink", "radiator_array"],
+    "armor_categories": ["armor"],
+    "protrusion_fraction": {
+      "engine": 0.36,
+      "weapon": 0.36,
+      "shield": 0.28,
+      "vector_thrusters": 0.36
+    },
+    "shell_surfaces": ["top", "bottom", "port", "starboard", "bow", "stern"],
+    "shell_edge_tolerance": 0.06
+  },
+  "subsystems": {
+    "order": ["propulsion", "weapons", "defense", "command_sensors", "habitation_utilities"],
+    "definitions": {
+      "propulsion": {
+        "label": "Propulsion",
+        "categories": ["engine"],
+        "components": ["vector_thrusters"]
+      },
+      "weapons": {
+        "label": "Weapons",
+        "categories": ["weapon"]
+      },
+      "defense": {
+        "label": "Defense",
+        "categories": ["shield", "armor", "hardpoint"],
+        "components": ["damage_control"]
+      },
+      "command_sensors": {
+        "label": "Command & Sensors",
+        "categories": ["bridge", "sensor"],
+        "components": ["sensor_array", "targeting_uplink"]
+      },
+      "habitation_utilities": {
+        "label": "Habitation & Utilities",
+        "categories": ["reactor", "fuel_tank", "crew", "utility", "conduit"],
+        "components": ["capacitor_bank"]
+      }
+    }
+  },
   "routing": {
     "auto_route_max_length": 32.0,
     "adjacency_tolerance": 0.85,

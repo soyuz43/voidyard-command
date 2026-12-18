@@ -71,11 +71,13 @@ static func effective_girder(girder_type: String, material_id: String, config: D
 		"visual_thickness": float(girder.get("visual_thickness", 0.1))
 	}
 
-static func panel_properties(material_id: String, thickness: float, length: float, config: Dictionary = {}) -> Dictionary:
+static func panel_properties(material_id: String, thickness: float, length: float, config: Dictionary = {}, span_override: float = -1.0) -> Dictionary:
 	var data := load_config(config)
 	var material := get_material(material_id, config)
 	var panel_config: Dictionary = data.get("panel", {})
 	var span := maxf(float(panel_config.get("span", 1.0)), 0.0)
+	if span_override > 0.0:
+		span = span_override
 	var clamped_thickness := maxf(thickness, 0.0)
 	var area := maxf(length, 0.0) * span
 	var mass := area * clamped_thickness * float(material.get("panel_density", 0.0))

@@ -5,7 +5,7 @@
       "name": "Fission Core",
       "category": "reactor",
       "description": "Reliable baseline reactor for light hulls.",
-      "dimensions": { "width": 1.0, "height": 1.2, "depth": 1.0 },
+      "dimensions": { "width": 0.7, "height": 0.5, "depth": 0.7 },
       "mount_type": "structural",
       "stackable": true,
       "ports": [
@@ -23,7 +23,7 @@
       "name": "Fusion Core",
       "category": "reactor",
       "description": "Efficient mid-tier power plant.",
-      "dimensions": { "width": 1.4, "height": 1.8, "depth": 1.4 },
+      "dimensions": { "width": 0.9, "height": 0.6, "depth": 0.9 },
       "mount_type": "structural",
       "stackable": true,
       "ports": [
@@ -41,7 +41,7 @@
       "name": "Antimatter Core",
       "category": "reactor",
       "description": "Massive output with a matching mass and crew cost.",
-      "dimensions": { "width": 2.0, "height": 2.4, "depth": 2.0 },
+      "dimensions": { "width": 1.2, "height": 0.8, "depth": 1.2 },
       "mount_type": "structural",
       "stackable": true,
       "ports": [
@@ -59,7 +59,7 @@
       "name": "Ion Drive",
       "category": "engine",
       "description": "Light and efficient propulsion.",
-      "dimensions": { "width": 1.0, "height": 1.2, "depth": 1.4 },
+      "dimensions": { "width": 0.6, "height": 0.45, "depth": 0.9 },
       "mount_type": "structural",
       "stackable": true,
       "ports": [
@@ -80,7 +80,7 @@
       "name": "Plasma Drive",
       "category": "engine",
       "description": "Strong all-round thruster for line warships.",
-      "dimensions": { "width": 1.4, "height": 1.8, "depth": 2.0 },
+      "dimensions": { "width": 0.8, "height": 0.55, "depth": 1.2 },
       "mount_type": "structural",
       "stackable": true,
       "ports": [
@@ -101,7 +101,7 @@
       "name": "Warp Drive",
       "category": "engine",
       "description": "High thrust and high power draw in a heavy package.",
-      "dimensions": { "width": 2.0, "height": 2.4, "depth": 2.8 },
+      "dimensions": { "width": 1.2, "height": 0.75, "depth": 1.6 },
       "mount_type": "structural",
       "stackable": true,
       "ports": [
@@ -122,7 +122,7 @@
       "name": "Small Fuel Tank",
       "category": "fuel_tank",
       "description": "Compact deuterium tank for short-range craft.",
-      "dimensions": { "width": 1.2, "height": 1.0, "depth": 1.6 },
+      "dimensions": { "width": 0.7, "height": 0.35, "depth": 0.8 },
       "mount_type": "structural",
       "stackable": false,
       "ports": [
@@ -140,7 +140,7 @@
       "name": "Medium Fuel Tank",
       "category": "fuel_tank",
       "description": "Line-fleet fuel bunker with a balanced dry mass.",
-      "dimensions": { "width": 1.6, "height": 1.4, "depth": 2.2 },
+      "dimensions": { "width": 0.9, "height": 0.45, "depth": 1.1 },
       "mount_type": "structural",
       "stackable": false,
       "ports": [
@@ -158,7 +158,7 @@
       "name": "Large Fuel Tank",
       "category": "fuel_tank",
       "description": "Capital-ship bunkerage for long delta-v burns.",
-      "dimensions": { "width": 2.2, "height": 2.0, "depth": 3.0 },
+      "dimensions": { "width": 1.3, "height": 0.65, "depth": 1.5 },
       "mount_type": "structural",
       "stackable": false,
       "ports": [
@@ -176,7 +176,7 @@
       "name": "Deflector Mk I",
       "category": "shield",
       "description": "Entry-level shield projector.",
-      "dimensions": { "width": 0.8, "height": 0.8, "depth": 0.8 },
+      "dimensions": { "width": 0.45, "height": 0.35, "depth": 0.45 },
       "mount_type": "structural",
       "stackable": false,
       "ports": [
@@ -195,7 +195,7 @@
       "name": "Deflector Mk II",
       "category": "shield",
       "description": "Balanced shield with stronger regeneration.",
-      "dimensions": { "width": 1.2, "height": 1.2, "depth": 1.2 },
+      "dimensions": { "width": 0.65, "height": 0.5, "depth": 0.65 },
       "mount_type": "structural",
       "stackable": false,
       "ports": [
@@ -214,7 +214,7 @@
       "name": "Aegis Array",
       "category": "shield",
       "description": "Capital-grade shield array with heavy power demand.",
-      "dimensions": { "width": 1.8, "height": 1.8, "depth": 1.8 },
+      "dimensions": { "width": 0.9, "height": 0.7, "depth": 0.9 },
       "mount_type": "structural",
       "stackable": false,
       "ports": [
@@ -233,7 +233,7 @@
       "name": "Pulse Laser",
       "category": "weapon",
       "description": "Rapid-fire close-range laser battery.",
-      "dimensions": { "width": 0.8, "height": 0.8, "depth": 1.6 },
+      "dimensions": { "width": 0.35, "height": 0.3, "depth": 0.9 },
       "mount_type": "weapon_mount",
       "stackable": false,
       "ports": [
@@ -262,7 +262,7 @@
       "name": "Plasma Battery",
       "category": "weapon",
       "description": "Mid-range weapon with solid burst damage.",
-      "dimensions": { "width": 1.2, "height": 1.2, "depth": 2.0 },
+      "dimensions": { "width": 0.55, "height": 0.42, "depth": 1.2 },
       "mount_type": "weapon_mount",
       "stackable": false,
       "ports": [
@@ -291,7 +291,7 @@
       "name": "Rail Cannon",
       "category": "weapon",
       "description": "Long-range heavy slug thrower with a slow cycle.",
-      "dimensions": { "width": 1.6, "height": 1.6, "depth": 3.2 },
+      "dimensions": { "width": 0.75, "height": 0.55, "depth": 1.8 },
       "mount_type": "weapon_mount",
       "stackable": false,
       "ports": [
@@ -320,7 +320,7 @@
       "name": "Missile Pod",
       "category": "weapon",
       "description": "Longest reach, but slow projectiles and poor accuracy.",
-      "dimensions": { "width": 1.2, "height": 1.4, "depth": 2.4 },
+      "dimensions": { "width": 0.55, "height": 0.45, "depth": 1.4 },
       "mount_type": "weapon_mount",
       "stackable": false,
       "ports": [
@@ -349,7 +349,7 @@
       "name": "Point-Defense Battery",
       "category": "weapon",
       "description": "Small rapid-fire battery built to intercept close threats.",
-      "dimensions": { "width": 0.6, "height": 0.6, "depth": 0.8 },
+      "dimensions": { "width": 0.25, "height": 0.2, "depth": 0.5 },
       "mount_type": "weapon_mount",
       "stackable": false,
       "ports": [
@@ -378,7 +378,7 @@
       "name": "Ceramic Plating",
       "category": "armor",
       "description": "Light armor layer with minimal mass penalty.",
-      "dimensions": { "width": 1.0, "height": 1.0, "depth": 0.3 },
+      "dimensions": { "width": 0.8, "height": 0.12, "depth": 0.5 },
       "mount_type": "structural",
       "stackable": false,
       "ports": [
@@ -395,7 +395,7 @@
       "name": "Composite Plating",
       "category": "armor",
       "description": "Balanced protection for formed battle lines.",
-      "dimensions": { "width": 1.2, "height": 1.2, "depth": 0.4 },
+      "dimensions": { "width": 1.0, "height": 0.16, "depth": 0.6 },
       "mount_type": "structural",
       "stackable": false,
       "ports": [
@@ -412,7 +412,7 @@
       "name": "Reactive Plating",
       "category": "armor",
       "description": "Heavy armor that punishes weak engines.",
-      "dimensions": { "width": 1.4, "height": 1.4, "depth": 0.6 },
+      "dimensions": { "width": 1.2, "height": 0.2, "depth": 0.7 },
       "mount_type": "structural",
       "stackable": false,
       "ports": [
@@ -429,7 +429,7 @@
       "name": "Targeting Uplink",
       "category": "utility",
       "description": "Adds +8 percentage points to every weapon's hit chance.",
-      "dimensions": { "width": 0.6, "height": 0.8, "depth": 0.6 },
+      "dimensions": { "width": 0.35, "height": 0.35, "depth": 0.5 },
       "mount_type": "structural",
       "stackable": false,
       "ports": [
@@ -447,7 +447,7 @@
       "name": "Sensor Array",
       "category": "utility",
       "description": "Extends weapon range by 12 percent.",
-      "dimensions": { "width": 0.8, "height": 1.2, "depth": 0.8 },
+      "dimensions": { "width": 0.5, "height": 0.5, "depth": 0.5 },
       "mount_type": "sensor_mount",
       "stackable": false,
       "ports": [
@@ -465,7 +465,7 @@
       "name": "Damage Control",
       "category": "utility",
       "description": "Repairs 4 hull per second and improves shield regeneration by 15 percent.",
-      "dimensions": { "width": 0.8, "height": 0.8, "depth": 0.8 },
+      "dimensions": { "width": 0.4, "height": 0.35, "depth": 0.5 },
       "mount_type": "structural",
       "stackable": false,
       "ports": [
@@ -484,7 +484,7 @@
       "name": "Vector Thrusters",
       "category": "utility",
       "description": "Improves turn rate by 18 percent.",
-      "dimensions": { "width": 0.6, "height": 0.6, "depth": 0.8 },
+      "dimensions": { "width": 0.35, "height": 0.3, "depth": 0.5 },
       "mount_type": "structural",
       "stackable": false,
       "ports": [
@@ -502,7 +502,7 @@
       "name": "Crew Quarters",
       "category": "crew",
       "description": "Pressurized berthing and life support for twelve crew.",
-      "dimensions": { "width": 1.6, "height": 1.2, "depth": 2.2 },
+      "dimensions": { "width": 0.9, "height": 0.55, "depth": 1.2 },
       "mount_type": "structural",
       "stackable": true,
       "ports": [
@@ -520,7 +520,7 @@
       "name": "Command Bridge",
       "category": "bridge",
       "description": "Armored command deck with berths for six watchstanders.",
-      "dimensions": { "width": 1.4, "height": 1.4, "depth": 1.8 },
+      "dimensions": { "width": 0.8, "height": 0.55, "depth": 1.0 },
       "mount_type": "structural",
       "stackable": false,
       "ports": [
@@ -538,7 +538,7 @@
       "name": "Capacitor Bank",
       "category": "utility",
       "description": "Buffers forty units of ship power for peak weapon loads.",
-      "dimensions": { "width": 0.8, "height": 1.0, "depth": 0.8 },
+      "dimensions": { "width": 0.45, "height": 0.35, "depth": 0.5 },
       "mount_type": "structural",
       "stackable": true,
       "ports": [
@@ -556,7 +556,7 @@
       "name": "Radiator Array",
       "category": "utility",
       "description": "Deployable heat-rejection panels for high-output reactors.",
-      "dimensions": { "width": 1.2, "height": 1.8, "depth": 0.4 },
+      "dimensions": { "width": 0.7, "height": 1.4, "depth": 0.25 },
       "mount_type": "structural",
       "stackable": false,
       "ports": [
@@ -574,7 +574,7 @@
       "name": "Weapon Hardpoint",
       "category": "hardpoint",
       "description": "Armored mounting ring that gives a bare girder a weapon or sensor socket.",
-      "dimensions": { "width": 0.8, "height": 0.8, "depth": 0.8 },
+      "dimensions": { "width": 0.45, "height": 0.35, "depth": 0.45 },
       "mount_type": "structural",
       "stackable": false,
       "ports": [
@@ -591,7 +591,7 @@
       "name": "Power Conduit",
       "category": "conduit",
       "description": "Rigid high-current conduit used to bridge power-routing gaps.",
-      "dimensions": { "width": 0.5, "height": 0.5, "depth": 1.0 },
+      "dimensions": { "width": 0.3, "height": 0.25, "depth": 0.6 },
       "mount_type": "structural",
       "stackable": true,
       "conduit_capable": true,
@@ -610,7 +610,7 @@
       "name": "Fuel Line",
       "category": "conduit",
       "description": "Armored propellant line used to bridge fuel-routing gaps.",
-      "dimensions": { "width": 0.5, "height": 0.5, "depth": 1.0 },
+      "dimensions": { "width": 0.3, "height": 0.25, "depth": 0.6 },
       "mount_type": "structural",
       "stackable": true,
       "conduit_capable": true,

@@ -266,8 +266,8 @@ func _build_left_panel(body: HBoxContainer) -> void:
 	_depth_label = _make_field_label("Build Plane Depth (Z)")
 	_work_plane_controls.add_child(_depth_label)
 	_depth_spin = SpinBox.new()
-	_depth_spin.min_value = -8.0
-	_depth_spin.max_value = 8.0
+	_depth_spin.min_value = -ShipyardEditor.DEPTH_LIMIT
+	_depth_spin.max_value = ShipyardEditor.DEPTH_LIMIT
 	_depth_spin.step = 0.5
 	_work_plane_controls.add_child(_depth_spin)
 	_girder_controls = VBoxContainer.new()
@@ -326,7 +326,7 @@ func _build_left_panel(body: HBoxContainer) -> void:
 	_selection_delete_button = _make_small_button("DELETE", _on_selection_delete_pressed)
 	_selection_delete_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	selection_actions.add_child(_selection_delete_button)
-	var hint := _make_wrapped_label("Orbit: RMB / MMB drag\nPan: Shift+drag or Alt+LMB\nZoom: Wheel\nFit: F  |  Dry Dock: D\nUndo: Ctrl+Z / Redo: Ctrl+Y", 11, UiKit.COL_MUTED)
+	var hint := _make_wrapped_label("Orbit: RMB / MMB drag\nPan: Shift+drag or Alt+LMB\nZoom: Wheel\nPlacement depth: RMB + Wheel\nFit: F  |  Dry Dock: D\nUndo: Ctrl+Z / Redo: Ctrl+Y", 11, UiKit.COL_MUTED)
 	controls.add_child(hint)
 	_populate_builder_options()
 
@@ -691,6 +691,7 @@ func _build_center_panel(body: HBoxContainer) -> void:
 	_editor.selection_changed.connect(_on_selection_changed)
 	_editor.hover_changed.connect(_on_hover_changed)
 	_editor.placement_feedback.connect(_on_placement_feedback)
+	_editor.depth_offset_changed.connect(_on_editor_depth_offset_changed)
 	var footer := HBoxContainer.new()
 	footer.add_theme_constant_override("separation", 10)
 	center.add_child(footer)
@@ -1183,6 +1184,15 @@ func _on_depth_changed(value: float) -> void:
 	if _editor != null:
 		_editor.set_depth_offset(value)
 		_update_placement_summary()
+
+func _on_editor_depth_offset_changed(value: float) -> void:
+	if _depth_spin == null:
+		return
+	_syncing_ui = true
+	if not is_equal_approx(_depth_spin.value, value):
+		_depth_spin.value = value
+	_syncing_ui = false
+	_update_placement_summary()
 
 func _on_work_plane_selected(index: int) -> void:
 	if _editor == null or _syncing_ui:

@@ -935,6 +935,8 @@ static func _graph_from_source(source, data: Dictionary) -> SkeletonGraph:
 		graph.version = source.version
 		graph.hull_class = source.hull_class
 		graph.grid_unit = source.grid_unit
+		graph.volumetric = source.volumetric
+		graph.hull_template = source.hull_template
 		graph.nodes = _duplicate_dict_array(source.nodes)
 		graph.edges = _duplicate_dict_array(source.edges)
 		graph.panels = _duplicate_dict_array(source.panels)
@@ -951,13 +953,29 @@ static func _graph_from_source(source, data: Dictionary) -> SkeletonGraph:
 static func _write_graph_to_source(source, graph: SkeletonGraph, data: Dictionary) -> void:
 	if source is SkeletonGraph:
 		source.version = SkeletonGraphScript.SCHEMA_VERSION
+		source.hull_class = graph.hull_class
+		source.grid_unit = graph.grid_unit
+		source.volumetric = graph.volumetric
+		source.hull_template = graph.hull_template
 		source.links = graph.links.duplicate(true)
 		return
 	if source is Dictionary:
 		source["version"] = SkeletonGraphScript.SCHEMA_VERSION
+		source["hull_class"] = graph.hull_class
+		source["grid_unit"] = graph.grid_unit
+		if graph.volumetric:
+			source["volumetric"] = true
+		else:
+			source.erase("volumetric")
+		if graph.hull_template.is_empty():
+			source.erase("hull_template")
+		else:
+			source["hull_template"] = graph.hull_template
 		source["links"] = graph.links.duplicate(true)
 		return
 	if source is ShipDesign:
+		source.volumetric = graph.volumetric
+		source.hull_template = graph.hull_template
 		source.links = graph.links.duplicate(true)
 
 static func _duplicate_dict_array(source: Array) -> Array[Dictionary]:

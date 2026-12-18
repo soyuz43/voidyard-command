@@ -13,6 +13,7 @@
 - Shipyard network readability: `NETWORK [N]` toggle for yellow power and orange fuel conduits (blocked links in the blocked color), `PORTS [P]` overlay and hover/selection port markers with type/capacity/host/face readout, and a `Link Ports` tool for manual routed links. Parts render at authored meter dimensions through the shared builder.
 - Blueprint v4 serialization with canonical sorted `links`, validation of link endpoints/paths/resource types, and v1-v3 migration into v4 (v1 slot migration and earlier graph payloads receive an empty link list when none exist). Design records remain schema v3 with a nested v4 blueprint.
 - Interactive GUI verification harness (`tests/network_gui_verification.gd` / `.tscn`): 11 checks, 0 failed, 8 captures under `.userdata/captures/network_gui_*.png` plus `.userdata/captures/network_gui_verification_report.json`, covering stock scale, meter-size comparison, power/fuel conduits, toggles, port hover, bare-girder rejection, resource stats, fleet roster, and deploy.
+- Shipyard placement depth shortcut: while any placement tool is active, holding right mouse and scrolling steps the active work plane along its depth axis (Z on Front, Y on Floor, X on Side), refreshes the grid and preview immediately, and syncs the sidebar depth control without changing camera zoom. Plain wheel zoom and right-drag orbit remain unchanged.
 
 ### Changed
 

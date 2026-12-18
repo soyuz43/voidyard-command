@@ -245,12 +245,13 @@ static func _build_panel_metrics(design, data: Dictionary, combat: Dictionary, n
 			continue
 		width_dir = width_dir.normalized()
 		var thickness := maxf(float(panel.get("thickness", 0.0)), 0.0)
+		var panel_span := maxf(float(panel.get("span", span)), EPSILON)
 		var material_id := str(panel.get("material", ""))
 		var material := MaterialLibraryScript.get_material(material_id, data)
 		var armor_class := thickness * float(material.get("panel_armor_density", 0.0)) * armor_class_scale
-		var properties := MaterialLibraryScript.panel_properties(material_id, thickness, edge_length, data)
+		var properties := MaterialLibraryScript.panel_properties(material_id, thickness, edge_length, data, panel_span)
 		var center := (a + b) * 0.5 + normal_ortho * (offset + thickness * 0.5)
-		var size := Vector3(edge_length, span, maxf(thickness, EPSILON))
+		var size := Vector3(edge_length, panel_span, maxf(thickness, EPSILON))
 		var arc_weights := PanelSystemScript.arc_weights_for_normal(normal_graph, combat, data)
 		var primary_arc := ""
 		var best_weight := -INF
@@ -264,6 +265,9 @@ static func _build_panel_metrics(design, data: Dictionary, combat: Dictionary, n
 			"face": str(panel.get("face", "")),
 			"material": material_id,
 			"thickness": thickness,
+			"span": panel_span,
+			"shell": bool(panel.get("shell", false)),
+			"surface": str(panel.get("surface", "")),
 			"armor_class": armor_class,
 			"armor_rating": float(properties.get("armor", 0.0)),
 			"mass": float(properties.get("mass", 0.0)),
