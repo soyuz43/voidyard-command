@@ -14,6 +14,7 @@ static func from_document_dict(data: Dictionary, config: Dictionary = {}) -> Blu
 	document.edges = base.edges.duplicate(true)
 	document.panels = base.panels.duplicate(true)
 	document.modules = base.modules.duplicate(true)
+	document.links = base.links.duplicate(true)
 	document.fatigue = base.fatigue.duplicate(true)
 	document.assignments = base.assignments.duplicate(true)
 	document.load_error = base.load_error

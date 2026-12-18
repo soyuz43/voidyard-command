@@ -1,6 +1,7 @@
 class_name SkeletonGraph
 extends RefCounted
 
+const SCHEMA_VERSION := 4
 const FACE_VECTORS := {
 	"+x": Vector3(1.0, 0.0, 0.0),
 	"-x": Vector3(-1.0, 0.0, 0.0),
@@ -10,13 +11,14 @@ const FACE_VECTORS := {
 	"-z": Vector3(0.0, 0.0, -1.0)
 }
 
-var version: int = 3
+var version: int = SCHEMA_VERSION
 var hull_class: String = ""
 var grid_unit: float = 0.5
 var nodes: Array[Dictionary] = []
 var edges: Array[Dictionary] = []
 var panels: Array[Dictionary] = []
 var modules: Array[Dictionary] = []
+var links: Array[Dictionary] = []
 var fatigue: Dictionary = {}
 var config: Dictionary = {}
 
@@ -27,24 +29,27 @@ func _init(p_config: Dictionary = {}) -> void:
 func load_design(design) -> void:
 	if design == null:
 		return
-	version = maxi(int(design.version), 3)
+	version = maxi(int(design.version), SCHEMA_VERSION)
 	hull_class = str(design.hull_id)
 	grid_unit = maxf(float(design.grid_unit), 0.0001)
 	nodes = _duplicate_dict_array(design.nodes)
 	edges = _duplicate_dict_array(design.edges)
 	panels = _duplicate_dict_array(design.panels)
 	modules = _duplicate_dict_array(design.modules)
+	var design_links = design.get("links")
+	links = _duplicate_dict_array(design_links if design_links is Array else [])
 	fatigue = design.fatigue.duplicate(true)
 
 func apply_to_design(design) -> void:
 	if design == null:
 		return
-	design.version = 3
+	design.version = SCHEMA_VERSION
 	design.grid_unit = grid_unit
 	design.nodes = _duplicate_dict_array(nodes)
 	design.edges = _duplicate_dict_array(edges)
 	design.panels = _duplicate_dict_array(panels)
 	design.modules = _duplicate_dict_array(modules)
+	design.links = _duplicate_dict_array(links)
 	design.fatigue = fatigue.duplicate(true)
 	design.hull_id = hull_class
 	design.hull_class = hull_class
@@ -123,7 +128,23 @@ func add_panel(edge_id: String, face: String, material_id: String, thickness: fl
 	return panel
 
 func add_module(node_id: String, component_id: String, normal: Vector3 = Vector3.ZERO, module_id: String = "") -> Dictionary:
-	if not has_node(node_id):
+	return add_module_on_host("node", node_id, component_id, normal, "", "", module_id)
+
+func add_module_on_host(host_type: String, host_id: String, component_id: String, normal: Vector3 = Vector3.ZERO, host_port: String = "", port: String = "", module_id: String = "") -> Dictionary:
+	var resolved_host_type := host_type.to_lower()
+	var host_valid := false
+	match resolved_host_type:
+		"node":
+			host_valid = has_node(host_id)
+		"edge":
+			host_valid = has_edge(host_id)
+		"panel":
+			host_valid = has_panel(host_id)
+		"module":
+			host_valid = has_module(host_id)
+		_:
+			host_valid = false
+	if not host_valid:
 		return {}
 	if module_id.is_empty():
 		module_id = next_id("m", modules)
@@ -135,13 +156,54 @@ func add_module(node_id: String, component_id: String, normal: Vector3 = Vector3
 	resolved_normal = resolved_normal.normalized()
 	var module := {
 		"id": module_id,
-		"node": node_id,
+		"node": host_id if resolved_host_type == "node" else "",
 		"type": component_id,
-		"normal": vector_to_array(resolved_normal)
+		"normal": vector_to_array(resolved_normal),
+		"host_type": resolved_host_type,
+		"host_id": host_id
 	}
+	if not host_port.is_empty():
+		module["host_port"] = host_port
+	if not port.is_empty():
+		module["port"] = port
 	modules.append(module)
 	sort_graph()
 	return module
+
+func add_link(
+		from_part: String,
+		from_port: String,
+		to_part: String,
+		to_port: String,
+		resource_type: String,
+		path: Array,
+		manual: bool = false,
+		link_id: String = ""
+	) -> Dictionary:
+	if from_part.is_empty() or to_part.is_empty() or from_port.is_empty() or to_port.is_empty():
+		return {}
+	if resource_type.is_empty() or not (path is Array) or (path as Array).size() < 2:
+		return {}
+	if link_id.is_empty():
+		link_id = next_id("l", links)
+	if has_link(link_id):
+		return {}
+	var normalized_path: Array = []
+	for raw_point in path:
+		normalized_path.append(vector_to_array(array_to_vector(raw_point)))
+	var link := {
+		"id": link_id,
+		"from_part": from_part,
+		"from_port": from_port,
+		"to_part": to_part,
+		"to_port": to_port,
+		"resource_type": resource_type,
+		"path": normalized_path,
+		"manual": manual
+	}
+	links.append(link)
+	sort_graph()
+	return link
 
 func delete_node(node_id: String, protect_core: bool = true) -> bool:
 	if protect_core and node_id == MaterialLibrary.get_core_node_id(config):
@@ -170,6 +232,9 @@ func delete_edge(edge_id: String) -> bool:
 	for panel in panels.duplicate():
 		if str(panel.get("edge", "")) == edge_id:
 			delete_panel(str(panel.get("id", "")))
+	for module in modules.duplicate():
+		if str(module.get("host_type", "")) == "edge" and str(module.get("host_id", "")) == edge_id:
+			delete_module(str(module.get("id", "")))
 	for index in range(edges.size()):
 		if str(edges[index].get("id", "")) == edge_id:
 			edges.remove_at(index)
@@ -178,6 +243,9 @@ func delete_edge(edge_id: String) -> bool:
 	return true
 
 func delete_panel(panel_id: String) -> bool:
+	for module in modules.duplicate():
+		if str(module.get("host_type", "")) == "panel" and str(module.get("host_id", "")) == panel_id:
+			delete_module(str(module.get("id", "")))
 	for index in range(panels.size()):
 		if str(panels[index].get("id", "")) == panel_id:
 			panels.remove_at(index)
@@ -188,7 +256,16 @@ func delete_panel(panel_id: String) -> bool:
 func delete_module(module_id: String) -> bool:
 	for index in range(modules.size()):
 		if str(modules[index].get("id", "")) == module_id:
+			for child in modules.duplicate():
+				if str(child.get("host_type", "")) == "module" and str(child.get("host_id", "")) == module_id:
+					delete_module(str(child.get("id", "")))
 			modules.remove_at(index)
+			var kept_links: Array[Dictionary] = []
+			for link in links:
+				if str(link.get("from_part", "")) == module_id or str(link.get("to_part", "")) == module_id:
+					continue
+				kept_links.append(link)
+			links = kept_links
 			sort_graph()
 			return true
 	return false
@@ -198,6 +275,7 @@ func sort_graph() -> void:
 	edges.sort_custom(func(first, second): return str(first.get("id", "")) < str(second.get("id", "")))
 	panels.sort_custom(func(first, second): return str(first.get("id", "")) < str(second.get("id", "")))
 	modules.sort_custom(func(first, second): return str(first.get("id", "")) < str(second.get("id", "")))
+	links.sort_custom(func(first, second): return str(first.get("id", "")) < str(second.get("id", "")))
 
 func has_node(node_id: String) -> bool:
 	for node in nodes:
@@ -223,6 +301,12 @@ func has_module(module_id: String) -> bool:
 			return true
 	return false
 
+func has_link(link_id: String) -> bool:
+	for link in links:
+		if str(link.get("id", "")) == link_id:
+			return true
+	return false
+
 func get_node(node_id: String) -> Dictionary:
 	for node in nodes:
 		if str(node.get("id", "")) == node_id:
@@ -233,6 +317,12 @@ func get_edge(edge_id: String) -> Dictionary:
 	for edge in edges:
 		if str(edge.get("id", "")) == edge_id:
 			return edge
+	return {}
+
+func get_link(link_id: String) -> Dictionary:
+	for link in links:
+		if str(link.get("id", "")) == link_id:
+			return link
 	return {}
 
 func node_map() -> Dictionary:

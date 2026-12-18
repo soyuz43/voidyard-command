@@ -294,7 +294,13 @@ func _build_summary(box: VBoxContainer, fleet: Dictionary, header_text: String) 
 		notes_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		box.add_child(notes_label)
 	var summary := RosterStore.get_fleet_summary(fleet)
-	var summary_label := _label("Mass %.1f t  |  Cost %d cr  |  DPS %.1f  |  Crew %d" % [float(summary.get("total_mass", 0.0)), int(summary.get("total_cost", 0)), float(summary.get("total_dps", 0.0)), int(summary.get("total_crew", 0))], 12, UiKit.COL_TEXT)
+	var summary_label := _label("Mass %.1f t  |  Cost %d cr  |  DPS %.1f  |  Crew %d\nAvg Delta-v %.0f m/s  |  Fuel %.1f / %.1f t  |  %d / %d connected" % [
+		float(summary.get("total_mass", 0.0)), int(summary.get("total_cost", 0)),
+		float(summary.get("total_dps", 0.0)), int(summary.get("total_crew", 0)),
+		float(summary.get("average_delta_v", 0.0)), float(summary.get("total_usable_fuel", 0.0)),
+		float(summary.get("total_fuel_capacity", 0.0)), int(summary.get("connected_ships", 0)),
+		int(summary.get("ship_count", 0))
+	], 12, UiKit.COL_TEXT)
 	summary_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	box.add_child(summary_label)
 	var validation := RosterStore.validate_fleet(fleet)

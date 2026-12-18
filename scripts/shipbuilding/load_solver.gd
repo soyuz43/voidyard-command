@@ -1,6 +1,8 @@
 class_name LoadSolver
 extends RefCounted
 
+const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_network.gd")
+
 static func solve(source, components: Dictionary, config: Dictionary = {}, combat_config: Dictionary = {}) -> Dictionary:
 	var data := MaterialLibrary.load_config(config)
 	var precision := int(data.get("serialization_precision", 4))
@@ -8,6 +10,7 @@ static func solve(source, components: Dictionary, config: Dictionary = {}, comba
 	var edges := _index_by_id(_extract(source, "edges"))
 	var module_entries := ModuleMountSystem.resolve_modules(source, components, data)
 	var panel_result := PanelSystem.aggregate_panels(source, data, combat_config)
+	var network := ResourceNetworkScript.analyze(source, components, data)
 
 	var node_mass: Dictionary = {}
 	var node_moment: Dictionary = {}
@@ -17,16 +20,19 @@ static func solve(source, components: Dictionary, config: Dictionary = {}, comba
 	var module_mass := 0.0
 	var module_cost := 0.0
 	for entry in module_entries:
-		if not bool(entry.get("component_valid", false)) or not bool(entry.get("node_valid", false)):
+		if not bool(entry.get("component_valid", false)) or not bool(entry.get("host_valid", false)):
 			continue
 		var component: Dictionary = entry.get("component", {})
 		var mass := float(component.get("mass", 0.0))
-		var origin: Vector3 = entry.get("origin", Vector3.ZERO)
-		var node_id := str(entry.get("node", ""))
+		var center: Vector3 = entry.get("center", Vector3.ZERO)
+		var node_id := _nearest_node_id(nodes, center)
+		if node_id.is_empty() and str(entry.get("host_type", "")) == "node":
+			node_id = str(entry.get("host_id", entry.get("node", "")))
 		module_mass += mass
 		module_cost += float(component.get("cost", 0.0))
-		node_mass[node_id] = float(node_mass.get(node_id, 0.0)) + mass
-		node_moment[node_id] = (node_moment.get(node_id, Vector3.ZERO) as Vector3) + origin * mass
+		if not node_id.is_empty() and node_mass.has(node_id):
+			node_mass[node_id] = float(node_mass.get(node_id, 0.0)) + mass
+			node_moment[node_id] = (node_moment.get(node_id, Vector3.ZERO) as Vector3) + center * mass
 
 	var panel_mass_by_edge: Dictionary = {}
 	for panel in panel_result.get("panels", []):
@@ -62,7 +68,9 @@ static func solve(source, components: Dictionary, config: Dictionary = {}, comba
 		edge_mass_total += girder_mass
 		edge_cost_total += float(edge_cost[edge_id])
 
-	var total_mass := edge_mass_total + float(panel_result.get("mass", 0.0)) + module_mass
+	var link_mass := float(network.get("link_mass", 0.0))
+	var link_cost := float(network.get("link_cost", 0.0))
+	var total_mass := edge_mass_total + float(panel_result.get("mass", 0.0)) + module_mass + link_mass
 	var ship_com := Vector3.ZERO
 	if total_mass > 0.0:
 		var total_moment := Vector3.ZERO
@@ -71,6 +79,23 @@ static func solve(source, components: Dictionary, config: Dictionary = {}, comba
 		for edge_id in _sorted_keys(edges):
 			if edge_total_mass.has(edge_id):
 				total_moment += (edge_midpoint[edge_id] as Vector3) * float(edge_total_mass[edge_id])
+		for raw_link in _extract(source, "links"):
+			if not (raw_link is Dictionary):
+				continue
+			var path: Array = (raw_link as Dictionary).get("path", []) if (raw_link as Dictionary).get("path", []) is Array else []
+			if path.size() < 2:
+				continue
+			var path_length := 0.0
+			var path_centroid := Vector3.ZERO
+			for index in range(1, path.size()):
+				var first := SkeletonGraph.array_to_vector(path[index - 1])
+				var second := SkeletonGraph.array_to_vector(path[index])
+				var segment_length := first.distance_to(second)
+				path_length += segment_length
+				path_centroid += (first + second) * 0.5 * segment_length
+			if path_length > 0.000001:
+				path_centroid /= path_length
+				total_moment += path_centroid * (path_length * float(data.get("routing", {}).get("conduit_mass_per_metre", 0.0)))
 		ship_com = total_moment / total_mass
 
 	var thrust_sources := ModuleMountSystem.thrust_sources(module_entries)
@@ -214,6 +239,7 @@ static func solve(source, components: Dictionary, config: Dictionary = {}, comba
 		"edge_mass": edge_mass_total,
 		"panel_mass": float(panel_result.get("mass", 0.0)),
 		"module_mass": module_mass,
+		"link_mass": link_mass,
 		"panel_armor": float(panel_result.get("armor", 0.0)),
 		"armor_by_facing": panel_result.get("armor_by_facing", {}),
 		"panel_result": panel_result,
@@ -230,6 +256,7 @@ static func solve(source, components: Dictionary, config: Dictionary = {}, comba
 		"edge_cost": edge_cost_total,
 		"panel_cost": float(panel_result.get("cost", 0.0)),
 		"module_cost": module_cost,
+		"link_cost": link_cost,
 		"resolved_modules": module_entries
 	}
 
@@ -397,3 +424,14 @@ static func _sorted_keys(entries: Dictionary) -> Array[String]:
 		result.append(str(key))
 	result.sort()
 	return result
+
+static func _nearest_node_id(nodes: Dictionary, point: Vector3) -> String:
+	var best_id := ""
+	var best_distance := INF
+	for node_id in _sorted_keys(nodes):
+		var node: Dictionary = nodes[node_id]
+		var distance := SkeletonGraph.array_to_vector(node.get("pos", [])).distance_to(point)
+		if distance < best_distance - 0.000001:
+			best_distance = distance
+			best_id = str(node_id)
+	return best_id

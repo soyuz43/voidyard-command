@@ -27,6 +27,7 @@ const PlacementRuleEngineScript = preload("res://scripts/shipbuilding/placement_
 const BlueprintCompilerScript = preload("res://scripts/shipbuilding/blueprint_compiler.gd")
 const BlueprintCommandStackScript = preload("res://scripts/shipbuilding/blueprint_command_stack.gd")
 const BlueprintDocumentScript = preload("res://scripts/shipbuilding/blueprint_document.gd")
+const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_network.gd")
 
 class DummyFormationMember:
 	extends RefCounted
@@ -59,7 +60,7 @@ func _initialize() -> void:
 		components[str(component.get("id", ""))] = component
 
 	_check(hulls.size() == 3, "Catalog contains three hulls.")
-	_check(components.size() == 20, "Catalog contains twenty modules.")
+	_check(components.size() == 31, "Catalog contains thirty-one modules.")
 
 	for raw_hull in hulls:
 		var hull: Dictionary = raw_hull
@@ -339,6 +340,7 @@ func _initialize() -> void:
 	_run_visual_and_tuning_checks(hulls, components, combat, shipbuilding)
 	_run_palette_and_dry_dock_checks(shipbuilding, components, combat)
 	_run_shipbuilding_foundation_checks(hulls, components, combat, shipbuilding)
+	_run_resource_network_checks(hulls, components, combat, shipbuilding)
 	_run_roster_formula_checks.call_deferred(hulls, components, combat, shipbuilding)
 
 func _run_visual_and_tuning_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
@@ -452,7 +454,7 @@ func _run_visual_and_tuning_checks(hulls: Array, components: Dictionary, combat:
 	var stock_blueprint: Dictionary = BlueprintSerializerScript.create_default_blueprint("leviathan_destroyer", stock_hull, components, shipbuilding)
 	var stock_design = ShipDesignScript.from_dict(stock_blueprint, shipbuilding)
 	var variant_blueprint: Dictionary = stock_blueprint.duplicate(true)
-	(variant_blueprint["nodes"] as Array).append({"id": "n_outrigger", "pos": [0.0, 2.5, 1.0]})
+	(variant_blueprint["nodes"] as Array).append({"id": "n_outrigger", "pos": [0.0, 8.0, 1.0]})
 	(variant_blueprint["edges"] as Array).append({"id": "e_outrigger", "a": "core", "b": "n_outrigger", "material": "aluminum", "girder_type": "truss_strut", "section_rating": 0.0})
 	var variant_design = ShipDesignScript.from_dict(variant_blueprint, shipbuilding)
 	var stock_holder := Node3D.new()
@@ -976,7 +978,7 @@ func _collect_gd_files(directory_path: String, output: Array[String]) -> void:
 			_collect_gd_files(directory_path.path_join(child_name), output)
 
 func _run_graph_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
-	_check(int(shipbuilding.get("schema_version", 0)) == 2, "Shipbuilding data declares schema version 2.")
+	_check(int(shipbuilding.get("schema_version", 0)) == 4, "Shipbuilding data declares schema version 4.")
 	var budget_k: Dictionary = MaterialLibraryScript.get_hull_budget("kestrel_corvette", shipbuilding)
 	var budget_b: Dictionary = MaterialLibraryScript.get_hull_budget("bastion_frigate", shipbuilding)
 	var budget_l: Dictionary = MaterialLibraryScript.get_hull_budget("leviathan_destroyer", shipbuilding)
@@ -1190,11 +1192,11 @@ func _run_graph_structure_checks(hulls: Array, components: Dictionary, combat: D
 		"fatigue": {"e001": 0.123456, "core": 0.00001}
 	}
 	var canonical: Dictionary = BlueprintSerializerScript.to_dict(raw_blueprint, shipbuilding)
-	var required_keys := ["version", "hull_class", "grid_unit", "nodes", "edges", "panels", "modules", "fatigue"]
+	var required_keys := ["version", "hull_class", "grid_unit", "nodes", "edges", "panels", "modules", "links", "fatigue"]
 	var schema_keys_ok := canonical.size() == required_keys.size()
 	for key in required_keys:
 		schema_keys_ok = schema_keys_ok and canonical.has(key)
-	_check(schema_keys_ok and int(canonical.get("version", 0)) == 3, "Blueprint v3 serializes the exact required top-level schema.")
+	_check(schema_keys_ok and int(canonical.get("version", 0)) == 4, "Blueprint v4 serializes the exact required top-level schema.")
 	var canonical_nodes: Array = canonical.get("nodes", [])
 	var canonical_edges: Array = canonical.get("edges", [])
 	var canonical_panels: Array = canonical.get("panels", [])
@@ -1213,7 +1215,7 @@ func _run_graph_structure_checks(hulls: Array, components: Dictionary, combat: D
 	var second_json: String = BlueprintSerializerScript.stringify(canonical, true, shipbuilding)
 	var round_design = ShipDesignScript.from_dict(canonical, shipbuilding)
 	var round_json: String = BlueprintSerializerScript.stringify(round_design, true, shipbuilding)
-	_check(first_json == second_json and first_json == round_json, "Blueprint v3 serialization is deterministic across a round trip.")
+	_check(first_json == second_json and first_json == round_json, "Blueprint v4 serialization is deterministic across a round trip.")
 
 	var legacy_payload := {
 		"version": 1,
@@ -1230,12 +1232,12 @@ func _run_graph_structure_checks(hulls: Array, components: Dictionary, combat: D
 	var migrated_types: Dictionary = {}
 	for module in migrated_design.modules:
 		migrated_types[str(module.get("type", ""))] = true
-	_check(int(migrated_design.version) == 3 and migrated_design.hull_id == "bastion_frigate" and migrated_design.name == "Legacy Bastion", "Legacy v1 blueprint migrates to a v3 graph design with identity preserved.")
+	_check(int(migrated_design.version) == 4 and migrated_design.hull_id == "bastion_frigate" and migrated_design.name == "Legacy Bastion", "Legacy v1 blueprint migrates to a v4 graph design with identity preserved.")
 	_check(migrated_design.nodes.size() > 1 and migrated_design.edges.size() > 0 and migrated_types.has("fusion_core") and migrated_types.has("plasma_drive"), "Legacy v1 assignments migrate onto a default skeleton with module mounts.")
 	var migrated_stats: Dictionary = ShipCalculatorScript.calculate_design(hulls[1], migrated_design, components, combat, shipbuilding)
 	_check(int(migrated_stats.get("engine_count", 0)) == 2 and absf(float(migrated_stats.get("power_generated", 0.0)) - 82.0) < 0.01, "Migrated v1 loadout evaluates through graph-driven stats.")
 	var migrated_v2: Dictionary = BlueprintSerializerScript.to_dict(migrated_design, shipbuilding)
-	_check(int(migrated_v2.get("version", 0)) == 3 and migrated_v2.has("nodes") and migrated_v2.has("fatigue"), "Migrated design saves back as blueprint v3.")
+	_check(int(migrated_v2.get("version", 0)) == 4 and migrated_v2.has("nodes") and migrated_v2.has("fatigue"), "Migrated design saves back as blueprint v4.")
 
 	var outer_nodes := [
 		_node_record("core", 0.0, 0.0), _node_record("n001", 4.0, 0.0),
@@ -1898,17 +1900,40 @@ func _run_structural_combat_checks(hulls: Array, components: Dictionary, combat:
 		"Battle log lines use the documented girder/material/type/weapon/island format."
 	)
 
-func _graph_source(nodes: Array, edges: Array, panels: Array = [], modules: Array = [], fatigue: Dictionary = {}, hull_class: String = "kestrel_corvette") -> Dictionary:
+func _graph_source(nodes: Array, edges: Array, panels: Array = [], modules: Array = [], fatigue: Dictionary = {}, hull_class: String = "kestrel_corvette", links: Array = []) -> Dictionary:
 	return {
-		"version": 2,
+		"version": 4,
 		"hull_class": hull_class,
 		"grid_unit": 0.5,
 		"nodes": nodes,
 		"edges": edges,
 		"panels": panels,
 		"modules": modules,
+		"links": links,
 		"fatigue": fatigue
 	}
+
+func _resource_route_fixture() -> Dictionary:
+	return _graph_source(
+		[
+			_node_record("core", 0.0, 0.0, 0.0),
+			_node_record("n1", 4.0, 0.0, 0.0),
+			_node_record("n2", 4.0, 2.0, 0.0)
+		],
+		[
+			_edge_record("e0", "core", "n1", "steel", "keel_beam"),
+			_edge_record("e1", "n1", "n2", "steel", "keel_beam")
+		],
+		[],
+		[
+			{"id": "m000", "node": "core", "type": "fusion_core", "normal": [1.0, 0.0, 0.0]},
+			{"id": "m001", "node": "n2", "type": "pulse_laser", "normal": [1.0, 0.0, 0.0]},
+			{"id": "m002", "node": "n1", "type": "fuel_tank_medium", "normal": [-1.0, 0.0, 0.0]},
+			{"id": "m003", "node": "core", "type": "plasma_drive", "normal": [-1.0, 0.0, 0.0]}
+		],
+		{},
+		"bastion_frigate"
+	)
 
 func _node_record(node_id: String, x: float, y: float, z: float = 0.0) -> Dictionary:
 	return {"id": node_id, "pos": [x, y, z]}
@@ -2182,11 +2207,14 @@ func _run_shipbuilding_foundation_checks(hulls: Array, components: Dictionary, c
 		if definition.placement_behavior.is_empty():
 			catalog_valid = false
 	_check(
-		available_parts.size() == 26 and all_parts.size() == 28 and catalog_valid
+		available_parts.size() == 37 and all_parts.size() == 39 and catalog_valid
 		and int(category_counts.get("girder", 0)) == 4 and int(category_counts.get("panel", 0)) == 2
 		and int(category_counts.get("reactor", 0)) == 3 and int(category_counts.get("engine", 0)) == 3
-		and int(category_counts.get("shield", 0)) == 3 and int(category_counts.get("weapon", 0)) == 4
-		and int(category_counts.get("armor", 0)) == 3 and int(category_counts.get("utility", 0)) == 4,
+		and int(category_counts.get("shield", 0)) == 3 and int(category_counts.get("weapon", 0)) == 5
+		and int(category_counts.get("armor", 0)) == 3 and int(category_counts.get("utility", 0)) == 6
+		and int(category_counts.get("fuel_tank", 0)) == 3 and int(category_counts.get("crew", 0)) == 1
+		and int(category_counts.get("bridge", 0)) == 1 and int(category_counts.get("conduit", 0)) == 2
+		and int(category_counts.get("hardpoint", 0)) == 1,
 		"PartCatalog exposes one valid, complete, categorised catalog for every authored part."
 	)
 	_check(
@@ -2306,7 +2334,7 @@ func _run_shipbuilding_foundation_checks(hulls: Array, components: Dictionary, c
 		and not girder_commit.changed_ids.is_empty()
 		and int((girder_commit_source.get("nodes", []) as Array).size()) == 2
 		and int((girder_commit_source.get("edges", []) as Array).size()) == 1
-		and int(girder_commit_source.get("version", 0)) == 3
+		and int(girder_commit_source.get("version", 0)) == 4
 		and str(girder_commit.operation.get("type", "")) == "add_edge"
 		and girder_commit.message.contains("Girder placed"),
 		"Committing a valid girder mutates the source once and returns the created IDs and operation."
@@ -2475,13 +2503,21 @@ func _run_shipbuilding_foundation_checks(hulls: Array, components: Dictionary, c
 
 	# Module placement: visible ports, default normals, ordinal stacking, occupancy, envelope, budgets, connectivity.
 	var module_candidate = PlacementRuleEngineScript.preview_module(base_source, "pulse_laser", "core", "+y", "", shipbuilding, components)
-	var module_footprint := module_part.footprint
+	var selected_host_port_id := str(module_candidate.target.get("host_port", ""))
+	var selected_host_port: Dictionary = {}
+	for raw_port in ModuleMountSystemScript.host_ports(base_source, "node", "core", components, shipbuilding):
+		if str((raw_port as Dictionary).get("id", "")) == selected_host_port_id:
+			selected_host_port = raw_port
+			break
+	var selected_port_position: Vector3 = selected_host_port.get("position_world", Vector3.ZERO)
+	var module_extent := ModuleMountSystemScript.extent_along_normal(module_part.dimensions, Vector3.UP)
+	var expected_module_origin := selected_port_position + Vector3.UP * module_extent * 0.5
 	_check(
 		module_candidate.valid and module_candidate.action == "add_module"
 		and str(module_candidate.target.get("type", "")) == "port"
 		and str(module_candidate.target.get("id", "")) == "core:+y:0"
 		and int(module_candidate.target.get("ordinal", -1)) == 0
-		and module_candidate.transform.origin.is_equal_approx(Vector3(0.0, module_footprint.y * 0.5, 0.0))
+		and module_candidate.transform.origin.is_equal_approx(expected_module_origin)
 		and absf(float(module_candidate.parameters.get("port_ordinal", -1))) < 0.001,
 		"Module preview resolves a real mounting port, category footprint height, and mount offset."
 	)
@@ -2498,12 +2534,13 @@ func _run_shipbuilding_foundation_checks(hulls: Array, components: Dictionary, c
 		}], {}, "bastion_frigate"
 	)
 	var stacked_module = PlacementRuleEngineScript.preview_module(stacked_module_source, "pulse_laser", "core", "+y", "", shipbuilding, components)
-	var expected_stack_offset := module_footprint.y * 0.5 + (module_footprint.y + 0.06)
+	var stack_clearance := float(shipbuilding.get("mounting", {}).get("stack_clearance", 0.06))
+	var expected_stack_offset := selected_port_position + Vector3.UP * (module_extent * 1.5 + stack_clearance)
 	_check(
 		stacked_module.valid
 		and str(stacked_module.target.get("id", "")) == "core:+y:1"
 		and int(stacked_module.target.get("ordinal", -1)) == 1
-		and stacked_module.transform.origin.is_equal_approx(Vector3(0.0, expected_stack_offset, 0.0)),
+		and stacked_module.transform.origin.is_equal_approx(expected_stack_offset),
 		"Repeated modules on one face receive increasing port ordinals and explicit stacked transforms."
 	)
 	var occupied_module = PlacementRuleEngineScript.evaluate(stacked_module_source, module_part, {
@@ -2644,14 +2681,14 @@ func _run_shipbuilding_foundation_checks(hulls: Array, components: Dictionary, c
 		if str(compiled.get("geometry", {})) != str(expected_geometry):
 			compile_geometry_ok = false
 	_check(compile_parity_ok, "Compiled editor/calculator/combat stats match ShipCalculator for every hull: %s" % str(compile_failures))
-	_check(compile_documents_ok, "Every compiled ship exposes a v3 document, matching fingerprint, and complete design arrays.")
+	_check(compile_documents_ok, "Every compiled ship exposes a current v4 document, matching fingerprint, and complete design arrays.")
 	_check(compile_geometry_ok, "Compiled structural geometry matches the shared StructuralGeometry build for every hull.")
 
 	var malformed_compile: Dictionary = BlueprintCompilerScript.compile({
-		"version": 4, "hull_class": "bastion_frigate", "nodes": []
+		"version": 5, "hull_class": "bastion_frigate", "nodes": []
 	}, compile_options)
 	var malformed_type_compile: Dictionary = BlueprintCompilerScript.compile({
-		"version": 3, "hull_class": "bastion_frigate", "nodes": "not-an-array"
+		"version": 4, "hull_class": "bastion_frigate", "nodes": "not-an-array"
 	}, compile_options)
 	_check(
 		not bool(malformed_compile.get("ok", true)) and malformed_compile.get("design", null) == null
@@ -2693,10 +2730,10 @@ func _run_shipbuilding_foundation_checks(hulls: Array, components: Dictionary, c
 		and document.edges.size() == (document_source.get("edges", []) as Array).size()
 		and document.panels.size() == (document_source.get("panels", []) as Array).size()
 		and document.modules.size() == (document_source.get("modules", []) as Array).size(),
-		"BlueprintDocument wraps the compiled v3 blueprint without losing its stable structural IDs or arrays."
+		"BlueprintDocument wraps the compiled v4 blueprint without losing its stable structural IDs or arrays."
 	)
 	# Serializer contract: version gates, malformed payload rejection, optional metadata, stable IDs.
-	var unsupported_payload := {"version": 4, "hull_class": "bastion_frigate", "nodes": []}
+	var unsupported_payload := {"version": 5, "hull_class": "bastion_frigate", "nodes": []}
 	var unsupported_result: Dictionary = BlueprintSerializerScript.from_dict(unsupported_payload, shipbuilding)
 	var unsupported_error := BlueprintSerializerScript.last_load_error
 	var malformed_nodes := {"version": 3, "hull_class": "bastion_frigate", "nodes": "bad"}
@@ -2723,7 +2760,7 @@ func _run_shipbuilding_foundation_checks(hulls: Array, components: Dictionary, c
 	var malformed_load: Dictionary = BlueprintSerializerScript.from_dict(dangling_edge, shipbuilding)
 	var malformed_load_error := BlueprintSerializerScript.last_load_error
 	_check(
-		unsupported_result.is_empty() and unsupported_error.contains("Unsupported blueprint version 4")
+		unsupported_result.is_empty() and unsupported_error.contains("Unsupported blueprint version 5")
 		and not bool(malformed_validation.get("valid", true)) and _string_list_contains(malformed_validation.get("errors", []), "'nodes' must be an array")
 		and not bool(duplicate_validation.get("valid", true)) and _string_list_contains(duplicate_validation.get("errors", []), "duplicate node ID 'core'")
 		and not bool(dangling_validation.get("valid", true)) and _string_list_contains(dangling_validation.get("errors", []), "references a missing node")
@@ -2837,6 +2874,337 @@ func _run_shipbuilding_foundation_checks(hulls: Array, components: Dictionary, c
 	_check(
 		limit_stack.undo_depth() == 100 and limit_stack.revision == 105,
 		"BlueprintCommandStack bounds history while continuing to advance document revision."
+	)
+
+func _run_resource_network_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
+	var grid_unit := float(shipbuilding.get("grid_unit", 0.0))
+	var all_parts: Array[PartDefinition] = PartCatalogScript.all_parts(shipbuilding, components, true)
+	var node_definition: PartDefinition = PartCatalogScript.make_node_definition(shipbuilding)
+	var required_port_types := [
+		"structural", "power_out", "power_in", "fuel_out", "fuel_in",
+		"weapon_mount", "sensor_mount"
+	]
+	var declared_port_types: Array = shipbuilding.get("port_types", [])
+	var port_type_contract_ok := grid_unit > 0.0 and absf(grid_unit - 0.5) < 0.0001
+	for port_type in required_port_types:
+		port_type_contract_ok = port_type_contract_ok and declared_port_types.has(port_type)
+	var footprint_ok := grid_unit > 0.0
+	var ports_use_declared_types := true
+	for definition in all_parts:
+		if definition.dimensions.x <= 0.0 or definition.dimensions.y <= 0.0 or definition.dimensions.z <= 0.0:
+			footprint_ok = false
+		if not definition.footprint.is_equal_approx(definition.dimensions):
+			footprint_ok = false
+		if grid_unit > 0.0:
+			var expected_cells := Vector3i(
+				maxi(1, ceili(definition.dimensions.x / grid_unit)),
+				maxi(1, ceili(definition.dimensions.y / grid_unit)),
+				maxi(1, ceili(definition.dimensions.z / grid_unit))
+			)
+			if definition.footprint_cells != expected_cells:
+				footprint_ok = false
+		for raw_port in definition.ports:
+			if raw_port is Dictionary and not declared_port_types.has(str((raw_port as Dictionary).get("type", ""))):
+				ports_use_declared_types = false
+	if node_definition.dimensions.x <= 0.0 or node_definition.dimensions.y <= 0.0 or node_definition.dimensions.z <= 0.0:
+		footprint_ok = false
+	if grid_unit > 0.0:
+		var expected_node_cells := Vector3i(
+			maxi(1, ceili(node_definition.dimensions.x / grid_unit)),
+			maxi(1, ceili(node_definition.dimensions.y / grid_unit)),
+			maxi(1, ceili(node_definition.dimensions.z / grid_unit))
+		)
+		footprint_ok = footprint_ok and node_definition.footprint_cells == expected_node_cells
+	for raw_port in node_definition.ports:
+		if raw_port is Dictionary and not declared_port_types.has(str((raw_port as Dictionary).get("type", ""))):
+			ports_use_declared_types = false
+	_check(
+		footprint_ok,
+		"Every authored part carries positive meter dimensions; footprint cells equal ceil(dimensions / grid_unit)."
+	)
+	var small_reactor: PartDefinition = PartCatalogScript.get_part("module:fission_core", shipbuilding, components)
+	var large_reactor: PartDefinition = PartCatalogScript.get_part("module:antimatter_core", shipbuilding, components)
+	var point_defense: PartDefinition = PartCatalogScript.get_part("module:point_defense", shipbuilding, components)
+	var rail_cannon: PartDefinition = PartCatalogScript.get_part("module:rail_cannon", shipbuilding, components)
+	var proportions_ok := (
+		small_reactor != null and large_reactor != null
+		and large_reactor.dimensions.x > small_reactor.dimensions.x
+		and large_reactor.dimensions.y > small_reactor.dimensions.y
+		and large_reactor.dimensions.z > small_reactor.dimensions.z
+		and point_defense != null and rail_cannon != null
+		and rail_cannon.dimensions.x > point_defense.dimensions.x
+		and rail_cannon.dimensions.y > point_defense.dimensions.y
+		and rail_cannon.dimensions.z > point_defense.dimensions.z
+	)
+	_check(
+		proportions_ok,
+		"Large reactors and main guns are physically larger than small reactors and point-defense guns in meter dimensions."
+	)
+	var compatibility: Dictionary = shipbuilding.get("port_compatibility", {})
+	var compatibility_ok := (
+		port_type_contract_ok and ports_use_declared_types
+		and (compatibility.get("structural", []) as Array).has("structural")
+		and (compatibility.get("power_out", []) as Array).has("power_in")
+		and (compatibility.get("power_in", []) as Array).has("power_out")
+		and (compatibility.get("fuel_out", []) as Array).has("fuel_in")
+		and (compatibility.get("fuel_in", []) as Array).has("fuel_out")
+		and (compatibility.get("weapon_mount", []) as Array).has("weapon_mount")
+		and (compatibility.get("sensor_mount", []) as Array).has("sensor_mount")
+	)
+	_check(
+		compatibility_ok,
+		"Catalog data declares all seven port types and the structural, power, fuel, weapon, and sensor compatibility matrix."
+	)
+
+	var edge_host_source := _graph_source(
+		[_node_record("core", 0.0, 0.0, 0.0), _node_record("n1", 2.0, 0.0, 0.0)],
+		[_edge_record("e1", "core", "n1", "steel", "keel_beam")],
+		[], [], {}, "bastion_frigate"
+	)
+	var rejected_weapon := PlacementRuleEngineScript.preview_module_on_host(
+		edge_host_source, "pulse_laser", "edge", "e1", "+y", "", "", shipbuilding, components
+	)
+	var rejected_message := rejected_weapon.message()
+	_check(
+		not rejected_weapon.valid
+		and rejected_weapon.blocking_codes().has(PlacementRuleEngineScript.ERR_PORT_TYPE_MISMATCH)
+		and rejected_message.contains("weapon_mount")
+		and rejected_message.to_lower().contains("girder")
+		and rejected_message.contains("e1")
+		and rejected_message.contains("weapon hardpoint"),
+		"Port-type compatibility rejects a weapon on a bare girder with structured, actionable feedback."
+	)
+	var accepted_weapon := PlacementRuleEngineScript.preview_module(
+		edge_host_source, "pulse_laser", "core", "+y", "", shipbuilding, components
+	)
+	_check(
+		accepted_weapon.valid
+		and accepted_weapon.blocking_codes().is_empty()
+		and str(accepted_weapon.target.get("type", "")) == "port"
+		and str(accepted_weapon.target.get("host_port", "")).contains("weapon_mount"),
+		"A weapon mounts successfully when the target exposes a matching weapon_mount port."
+	)
+	var fuel_host_source := _graph_source(
+		[_node_record("core", 0.0, 0.0, 0.0), _node_record("n1", 2.0, 0.0, 0.0)],
+		[_edge_record("e1", "core", "n1", "steel", "keel_beam")],
+		[],
+		[{"id": "m_tank", "node": "core", "type": "fuel_tank_small", "normal": [1.0, 0.0, 0.0]}],
+		{}, "bastion_frigate"
+	)
+	var rejected_reactor := PlacementRuleEngineScript.preview_module_on_host(
+		fuel_host_source, "fusion_core", "module", "m_tank", "+y", "", "", shipbuilding, components
+	)
+	_check(
+		not rejected_reactor.valid
+		and rejected_reactor.blocking_codes().has(PlacementRuleEngineScript.ERR_PORT_TYPE_MISMATCH)
+		and rejected_reactor.message().contains("structural"),
+		"Port-type compatibility prevents mounting a structural reactor on a fuel tank host with no structural port."
+	)
+
+	var adjacent_source := _graph_source(
+		[_node_record("core", 0.0, 0.0, 0.0), _node_record("n1", -1.5, -1.0, 0.5)],
+		[_edge_record("e0", "core", "n1", "steel", "keel_beam")],
+		[],
+		[
+			{"id": "m000", "node": "core", "type": "fusion_core", "normal": [0.0, -1.0, 0.0]},
+			{"id": "m001", "node": "n1", "type": "pulse_laser", "normal": [0.0, 0.0, -1.0]}
+		],
+		{}, "bastion_frigate"
+	)
+	var adjacent_network := ResourceNetworkScript.analyze(adjacent_source, components, shipbuilding)
+	var adjacent_created := ResourceNetworkScript.auto_route_missing(adjacent_source, components, shipbuilding)
+	var adjacent_links: Array = adjacent_network.get("adjacent_connections", [])
+	_check(
+		adjacent_links.size() == 1
+		and str((adjacent_links[0] as Dictionary).get("resource_type", "")) == "power"
+		and (adjacent_network.get("active_links", []) as Array).is_empty()
+		and (adjacent_network.get("unconnected_consumers", []) as Array).is_empty()
+		and (adjacent_network.get("warnings", []) as Array).is_empty()
+		and adjacent_created.is_empty()
+		and (adjacent_source.get("links", []) as Array).is_empty(),
+		"Adjacent compatible power ports auto-connect without creating a link record."
+	)
+
+	var route_source := _resource_route_fixture()
+	var route_before := ResourceNetworkScript.analyze(route_source, components, shipbuilding)
+	_check(
+		(route_before.get("unconnected_consumers", []) as Array).size() == 3
+		and _string_list_contains(route_before.get("warnings", []), "no power connection — no route to a reactor")
+		and _string_list_contains(route_before.get("warnings", []), "no fuel connection — no route to a fuel tank"),
+		"Non-adjacent resource consumers are flagged with specific no-route warnings before links exist."
+	)
+	var created_links := ResourceNetworkScript.auto_route_missing(route_source, components, shipbuilding)
+	var route_after := ResourceNetworkScript.analyze(route_source, components, shipbuilding)
+	var active_links: Array = route_after.get("active_links", [])
+	var paths_valid := not active_links.is_empty()
+	for raw_link in active_links:
+		var link: Dictionary = raw_link
+		var path: Array = link.get("path", [])
+		paths_valid = paths_valid and path.size() >= 2
+		for point_index in range(path.size()):
+			paths_valid = paths_valid and (path[point_index] as Array).size() >= 3
+	_check(
+		created_links.size() == 3 and active_links.size() == 3 and paths_valid
+		and (route_after.get("unconnected_consumers", []) as Array).is_empty()
+		and (route_after.get("blocked_links", []) as Array).is_empty(),
+		"Auto-routing creates valid structural conduit paths for every non-adjacent power and fuel consumer."
+	)
+	var deterministic_source := _resource_route_fixture()
+	var deterministic_created := ResourceNetworkScript.auto_route_missing(deterministic_source, components, shipbuilding)
+	_check(
+		deterministic_created.size() == created_links.size()
+		and JSON.stringify(route_source.get("links", [])) == JSON.stringify(deterministic_source.get("links", [])),
+		"Auto-routing is deterministic for identical structures and endpoints across fresh runs."
+	)
+	var mass_per_metre := float(shipbuilding.get("routing", {}).get("conduit_mass_per_metre", 0.0))
+	var cost_per_metre := float(shipbuilding.get("routing", {}).get("conduit_cost_per_metre", 0.0))
+	var link_mass := float(route_after.get("link_mass", 0.0))
+	var link_cost := float(route_after.get("link_cost", 0.0))
+	_check(
+		mass_per_metre > 0.0 and cost_per_metre > 0.0 and link_mass > 0.0
+		and absf(link_cost - link_mass * (cost_per_metre / mass_per_metre)) < 0.01,
+		"Link mass and cost scale with the routed path length using catalog routing rates."
+	)
+
+	var blocked_source := route_source.duplicate(true)
+	var kept_edges: Array = []
+	for raw_edge in blocked_source.get("edges", []):
+		if str((raw_edge as Dictionary).get("id", "")) != "e1":
+			kept_edges.append(raw_edge)
+	blocked_source["edges"] = kept_edges
+	var blocked_network := ResourceNetworkScript.analyze(blocked_source, components, shipbuilding)
+	_check(
+		(blocked_network.get("blocked_links", []) as Array).size() > 0
+		and _string_list_contains(blocked_network.get("blocked_link_warnings", []), "is blocked")
+		and _string_list_contains(blocked_network.get("blocked_link_warnings", []), "route structure removed"),
+		"Removing intermediate structure flags existing link records as blocked with the blocking reason."
+	)
+
+	var supplier_only_source := _graph_source(
+		[_node_record("core", 0.0, 0.0, 0.0), _node_record("n1", 4.0, 0.0, 0.0)],
+		[_edge_record("e0", "core", "n1", "steel", "keel_beam")],
+		[],
+		[
+			{"id": "m000", "node": "core", "type": "fusion_core", "normal": [1.0, 0.0, 0.0]},
+			{"id": "m001", "node": "n1", "type": "ion_drive", "normal": [1.0, 0.0, 0.0]}
+		],
+		{}, "bastion_frigate"
+	)
+	var bastion_hull := _hull_by_id(hulls, "bastion_frigate")
+	var supplier_stats := ShipCalculatorScript.calculate_graph(
+		bastion_hull, supplier_only_source, components, combat, shipbuilding
+	)
+	var supplier_validation := ShipCalculatorScript.validate_graph(
+		bastion_hull, supplier_stats, supplier_only_source, shipbuilding
+	)
+	_check(
+		bool(supplier_validation.get("valid", false))
+		and _validation_has_warning(supplier_validation, "has no connected power consumers")
+		and _validation_has_warning(supplier_validation, "has no power connection")
+		and _validation_has_warning(supplier_validation, "has no fuel connection"),
+		"Connectivity validation flags unconnected consumers and reports unloaded suppliers as non-blocking warnings."
+	)
+	_check(
+		not bool(supplier_stats.get("fuel_connected", true))
+		and float(supplier_stats.get("fuel_capacity", -1.0)) == 0.0
+		and float(supplier_stats.get("delta_v", -1.0)) == 0.0
+		and _validation_has_warning(supplier_validation, "No fuel tanks installed"),
+		"An engine with no fuel tank connection is flagged and produces zero delta-v."
+	)
+
+	var g0 := float(shipbuilding.get("fuel", {}).get("g0", 0.0))
+	var expected_delta_v := 500.0 * g0 * log(120.0 / 100.0)
+	var actual_delta_v := ResourceNetworkScript.compute_delta_v(100.0, 20.0, 500.0, shipbuilding)
+	_check(
+		g0 > 0.0 and absf(actual_delta_v - expected_delta_v) < 0.0001,
+		"Rocket-equation delta-v matches Isp * g0 * ln((dry + fuel) / dry)."
+	)
+	var zero_fuel_delta_v := ResourceNetworkScript.compute_delta_v(100.0, 0.0, 500.0, shipbuilding)
+	var low_fuel_delta_v := ResourceNetworkScript.compute_delta_v(100.0, 20.0, 500.0, shipbuilding)
+	var high_fuel_delta_v := ResourceNetworkScript.compute_delta_v(100.0, 40.0, 500.0, shipbuilding)
+	_check(
+		is_zero_approx(zero_fuel_delta_v) and high_fuel_delta_v > low_fuel_delta_v and low_fuel_delta_v > 0.0,
+		"Zero fuel yields zero delta-v and additional fuel monotonically increases delta-v."
+	)
+
+	var route_stats := ShipCalculatorScript.calculate_graph(
+		bastion_hull, route_source, components, combat, shipbuilding
+	)
+	var route_validation := ShipCalculatorScript.validate_graph(
+		bastion_hull, route_stats, route_source, shipbuilding
+	)
+	var expected_fuel := float((components.get("fuel_tank_medium", {}) as Dictionary).get("fuel_capacity", 0.0))
+	var expected_isp := float((components.get("plasma_drive", {}) as Dictionary).get("isp", 0.0))
+	var expected_route_delta_v := ResourceNetworkScript.compute_delta_v(
+		float(route_stats.get("mass", 0.0)),
+		float(route_stats.get("usable_fuel", 0.0)),
+		float(route_stats.get("weighted_isp", 0.0)),
+		shipbuilding
+	)
+	_check(
+		bool(route_stats.get("fuel_connected", false))
+		and absf(float(route_stats.get("usable_fuel", 0.0)) - expected_fuel) < 0.001
+		and absf(float(route_stats.get("weighted_isp", 0.0)) - expected_isp) < 0.001
+		and absf(float(route_stats.get("delta_v", 0.0)) - expected_route_delta_v) < 0.001
+		and float(route_stats.get("delta_v", 0.0)) > 0.0
+		and bool(route_validation.get("valid", false)),
+		"Connected fuel tanks supply usable fuel and ShipCalculator derives positive delta-v from the connected engines."
+	)
+
+	var canonical := BlueprintSerializerScript.to_dict(route_source, shipbuilding)
+	var serialized := BlueprintSerializerScript.stringify(route_source, false, shipbuilding)
+	var parsed = JSON.parse_string(serialized)
+	var loaded_blueprint: Dictionary = BlueprintSerializerScript.from_dict(parsed, shipbuilding) if parsed is Dictionary else {}
+	var loaded_link_design := ShipDesignScript.from_dict(loaded_blueprint, shipbuilding)
+	var round_trip_links_ok := loaded_link_design.links.size() == 3
+	var round_trip_has_power := false
+	var round_trip_has_fuel := false
+	for raw_link in loaded_link_design.links:
+		var link: Dictionary = raw_link
+		var resource_type := str(link.get("resource_type", ""))
+		round_trip_has_power = round_trip_has_power or resource_type == "power"
+		round_trip_has_fuel = round_trip_has_fuel or resource_type == "fuel"
+		round_trip_links_ok = round_trip_links_ok \
+			and not str(link.get("from_part", "")).is_empty() and not str(link.get("from_port", "")).is_empty() \
+			and not str(link.get("to_part", "")).is_empty() and not str(link.get("to_port", "")).is_empty() \
+			and (link.get("path", []) as Array).size() >= 2 and link.has("manual")
+	_check(
+		round_trip_links_ok and round_trip_has_power and round_trip_has_fuel
+		and JSON.stringify(BlueprintSerializerScript.to_dict(loaded_link_design, shipbuilding)) == JSON.stringify(canonical),
+		"Blueprint v4 save/load round-trips power and fuel link records and their paths deterministically."
+	)
+
+	var stock_doc = _load_json("res://data/designs_stock.json")
+	var stock_entries: Array = (stock_doc as Dictionary).get("designs", []) if stock_doc is Dictionary else []
+	var stock_valid: Dictionary = {}
+	for raw_entry in stock_entries:
+		var entry: Dictionary = raw_entry
+		var blueprint: Dictionary = entry.get("blueprint", {})
+		var design := ShipDesignScript.from_dict(blueprint, shipbuilding)
+		var hull := _hull_by_id(hulls, design.hull_class)
+		var stock_stats := ShipCalculatorScript.calculate_graph(hull, design, components, combat, shipbuilding)
+		var stock_validation := ShipCalculatorScript.validate_graph(hull, stock_stats, design, shipbuilding)
+		var connectivity: Dictionary = stock_stats.get("connectivity", {})
+		stock_valid[design.hull_class] = (
+			bool(stock_validation.get("valid", false))
+			and int(design.version) == BlueprintSerializerScript.CURRENT_VERSION
+			and float(stock_stats.get("fuel_capacity", 0.0)) > 0.0
+			and float(stock_stats.get("delta_v", 0.0)) > 0.0
+			and int(connectivity.get("blocked_link_count", -1)) == 0
+			and not _validation_has_warning(stock_validation, "no power connection")
+			and not _validation_has_warning(stock_validation, "no fuel connection")
+		)
+	_check(
+		stock_entries.size() == 3 and stock_valid.get("kestrel_corvette", false),
+		"Stock Kestrel Skirmisher validates with meter-dimensioned parts and connected fuel/power links."
+	)
+	_check(
+		stock_valid.get("bastion_frigate", false),
+		"Stock Bastion Line Cruiser validates with its updated fuel tank layout and resource links."
+	)
+	_check(
+		stock_valid.get("leviathan_destroyer", false),
+		"Stock Leviathan Dreadnought validates with its updated fuel tank layout and resource links."
 	)
 
 func _run_roster_formula_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
@@ -3129,6 +3497,15 @@ func _run_roster_formula_checks(hulls: Array, components: Dictionary, combat: Di
 		if str(component.get("category", "")) != "weapon":
 			kept_modules.append(module)
 	unarmed_model.modules = kept_modules
+	var kept_module_ids: Dictionary = {}
+	for module in kept_modules:
+		kept_module_ids[str((module as Dictionary).get("id", ""))] = true
+	var kept_links: Array[Dictionary] = []
+	for raw_link in unarmed_model.links:
+		var link: Dictionary = raw_link
+		if kept_module_ids.has(str(link.get("from_part", ""))) and kept_module_ids.has(str(link.get("to_part", ""))):
+			kept_links.append(link)
+	unarmed_model.links = kept_links
 	var unarmed_record: Dictionary = store.create_design_from_model(unarmed_model, "Formula Unarmed")
 	var unarmed_id := str(unarmed_record.get("id", ""))
 	var unarmed_validation: Dictionary = store.get_design_evaluation(unarmed_id).get("validation", {})

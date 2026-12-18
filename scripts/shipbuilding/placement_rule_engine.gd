@@ -28,6 +28,7 @@ const ERR_INVALID_FACE := "INVALID_FACE"
 const ERR_FACE_PARALLEL := "FACE_PARALLEL_TO_EDGE"
 const ERR_INVALID_COMPONENT := "INVALID_COMPONENT"
 const ERR_PORT_OCCUPIED := "PORT_OCCUPIED"
+const ERR_PORT_TYPE_MISMATCH := "PORT_TYPE_MISMATCH"
 const ERR_OUTSIDE_ENVELOPE := "OUTSIDE_HULL_ENVELOPE"
 const ERR_OVERLAP := "GEOMETRY_OVERLAP"
 const ERR_CONNECTIVITY := "DISCONNECTED_STRUCTURE"
@@ -166,6 +167,21 @@ static func preview_module(source, component_id: String, node_id: String, face: 
 		"normal": face,
 		"port_id": port_id
 	}, config, components)
+
+static func preview_module_on_host(source, component_id: String, host_type: String, host_id: String, face: String = "", port_id: String = "", host_port: String = "", config: Dictionary = {}, components: Dictionary = {}) -> PlacementCandidate:
+	var part := PartCatalogScript.get_part("module:%s" % component_id, config, components)
+	var context := {
+		"action": "add_module",
+		"component_id": component_id,
+		"host_type": host_type,
+		"host_id": host_id,
+		"normal": face,
+		"port_id": port_id,
+		"host_port": host_port
+	}
+	if host_type.to_lower() == "node":
+		context["node_id"] = host_id
+	return evaluate(source, part, context, config, components)
 
 static func _evaluate_node(graph: SkeletonGraph, part: PartDefinition, context: Dictionary, data: Dictionary, candidate: PlacementCandidate) -> void:
 	var precision := int(data.get("serialization_precision", 4))
@@ -360,62 +376,176 @@ static func _evaluate_module(
 	if component.is_empty():
 		candidate.add_reason(ERR_INVALID_COMPONENT, "Component '%s' is not in the catalog." % component_id)
 		return
+	var host_type := str(context.get("host_type", "")).to_lower()
 	var node_id := str(context.get("node_id", ""))
+	var host_id := str(context.get("host_id", node_id))
 	var port_face := SkeletonGraphScript.canonical_face_name(str(context.get("normal", context.get("face", ""))))
+	var host_port_id := str(context.get("host_port", context.get("host_port_id", "")))
 	var explicit_port := str(context.get("port_id", ""))
+	var explicit_ordinal := int(context.get("port_ordinal", -1))
 	if not explicit_port.is_empty():
 		var parsed := _parse_port_id(explicit_port)
-		node_id = str(parsed.get("node_id", node_id))
+		if not parsed.is_empty():
+			if parsed.has("host_type"):
+				host_type = str(parsed.get("host_type", host_type))
+			if parsed.has("host_id"):
+				host_id = str(parsed.get("host_id", host_id))
+			if parsed.has("node_id"):
+				node_id = str(parsed.get("node_id", node_id))
+			if parsed.has("host_port"):
+				host_port_id = str(parsed.get("host_port", host_port_id))
 		if not str(parsed.get("face", "")).is_empty():
 			port_face = str(parsed.get("face", port_face))
 		if parsed.has("ordinal"):
-			context = context.duplicate(true)
-			context["port_ordinal"] = int(parsed.get("ordinal", -1))
+			explicit_ordinal = int(parsed.get("ordinal", -1))
+	if host_type.is_empty():
+		if context.has("edge_id") and not str(context.get("edge_id", "")).is_empty():
+			host_type = "edge"
+			host_id = str(context.get("edge_id", ""))
+		elif context.has("panel_id") and not str(context.get("panel_id", "")).is_empty():
+			host_type = "panel"
+			host_id = str(context.get("panel_id", ""))
+		else:
+			host_type = "node"
+	if host_type == "node" and host_id.is_empty():
+		host_id = node_id
+	if host_id.is_empty():
+		candidate.add_reason(ERR_TARGET_REQUIRED, "Choose a visible mounting port on a structural host (target type: port).")
+		return
+	if not _module_host_exists(graph, host_type, host_id):
+		candidate.add_reason(ERR_TARGET_REQUIRED, "The selected %s '%s' no longer exists." % [host_type, host_id])
+		return
 	if port_face.is_empty():
 		port_face = str(part.parameters.get("default_normal", data.get("default_module_normals", {}).get(part.category, "+x")))
 	var normal := SkeletonGraphScript.face_normal(port_face)
-	if node_id.is_empty() or not graph.has_node(node_id):
-		candidate.add_reason(ERR_TARGET_REQUIRED, "Choose a visible mounting port on a structural joint (target type: port).")
-		return
 	if normal.length_squared() <= EPSILON:
 		candidate.add_reason(ERR_INVALID_FACE, "Mount face '%s' is not valid." % port_face)
 		return
-	var node_position := SkeletonGraphScript.array_to_vector(graph.get_node(node_id).get("pos", []))
+	var required_port_type := _required_mount_port_type(part, component, data)
+	var host_ports := ModuleMountSystemScript.host_ports(graph, host_type, host_id, components, data)
+	var selected_port: Dictionary = {}
+	var match_tolerance := float(data.get("mounting", {}).get("port_match_tolerance", 0.15))
+	if not host_port_id.is_empty():
+		for raw_port in host_ports:
+			var port: Dictionary = raw_port
+			if str(port.get("id", "")) != host_port_id:
+				continue
+			if str(port.get("type", "")) != required_port_type:
+				candidate.add_reason(
+					ERR_PORT_TYPE_MISMATCH,
+					_structural_port_mismatch_message(part, component, host_type, host_id, required_port_type, graph, data)
+				)
+				return
+			selected_port = port
+			break
+	if selected_port.is_empty() and host_port_id.is_empty():
+		var best_dot := -2.0
+		for raw_port in host_ports:
+			var port: Dictionary = raw_port
+			if str(port.get("type", "")) != required_port_type:
+				continue
+			var port_normal := SkeletonGraphScript.array_to_vector(port.get("normal_vector", port.get("normal", []))).normalized()
+			var facing_dot := port_normal.dot(normal)
+			if facing_dot < 1.0 - match_tolerance - EPSILON:
+				continue
+			if facing_dot > best_dot + EPSILON or (absf(facing_dot - best_dot) <= EPSILON and str(port.get("id", "")) < str(selected_port.get("id", "~"))):
+				best_dot = facing_dot
+				selected_port = port
+	if selected_port.is_empty():
+		candidate.add_reason(
+			ERR_PORT_TYPE_MISMATCH,
+			_structural_port_mismatch_message(part, component, host_type, host_id, required_port_type, graph, data)
+		)
+		return
+	normal = SkeletonGraphScript.array_to_vector(selected_port.get("normal_vector", selected_port.get("normal", []))).normalized()
+	if normal.length_squared() <= EPSILON:
+		normal = SkeletonGraphScript.face_normal(port_face)
+	var selected_host_port_id := str(selected_port.get("id", host_port_id))
+	var host_port_position: Vector3 = selected_port.get("position_world", Vector3.ZERO)
+	var resolved_modules := ModuleMountSystemScript.resolve_modules(graph, components, data)
 	var used_ordinals: Dictionary = {}
-	for raw_module in graph.modules:
-		var module: Dictionary = raw_module
-		if str(module.get("node", "")) != node_id:
+	var stack_cursor_by_ordinal: Dictionary = {}
+	for raw_entry in resolved_modules:
+		var entry: Dictionary = raw_entry
+		if not bool(entry.get("component_valid", false)) or not bool(entry.get("host_valid", false)) or not bool(entry.get("port_valid", false)):
 			continue
-		var module_normal := ModuleMountSystemScript.parse_normal(module.get("normal", "+x"))
-		if module_normal.dot(normal) > 0.999:
-			used_ordinals[int(module.get("port_ordinal", used_ordinals.size()))] = true
-	var ordinal := int(context.get("port_ordinal", -1))
+		if str(entry.get("host_type", "")) != host_type or str(entry.get("host_id", "")) != host_id or str(entry.get("host_port", "")) != selected_host_port_id:
+			continue
+		var entry_ordinal := int(entry.get("port_ordinal", 0))
+		used_ordinals[entry_ordinal] = true
+		stack_cursor_by_ordinal[entry_ordinal] = entry
+	var ordinal := explicit_ordinal
 	if ordinal < 0:
 		ordinal = 0
 		while used_ordinals.has(ordinal):
 			ordinal += 1
 	elif used_ordinals.has(ordinal):
-		candidate.add_reason(ERR_PORT_OCCUPIED, "Mounting port %s:%s:%d is already occupied." % [node_id, port_face, ordinal])
-	var port_id := "%s:%s:%d" % [node_id, port_face, ordinal]
-	var module_size := part.footprint
-	var mount_offset := normal * (module_size.y * 0.5 + float(ordinal) * (module_size.y + 0.06))
-	var mount_point := node_position + mount_offset
-	_validate_envelope(graph, node_position, data, candidate, "Mounting joint")
-	_validate_envelope(graph, mount_point, data, candidate, "Module mount")
+		candidate.add_reason(ERR_PORT_OCCUPIED, "Mounting port %s:%s:%d is already occupied." % [host_id, selected_host_port_id, ordinal])
+	var stack_clearance := float(data.get("mounting", {}).get("stack_clearance", 0.06))
+	var stack_cursor := 0.0
+	var sorted_existing: Array = stack_cursor_by_ordinal.values()
+	sorted_existing.sort_custom(func(first, second): return int(first.get("port_ordinal", 0)) < int(second.get("port_ordinal", 0)))
+	for raw_entry in sorted_existing:
+		var entry: Dictionary = raw_entry
+		if int(entry.get("port_ordinal", 0)) >= ordinal:
+			break
+		var entry_dimensions: Vector3 = entry.get("dimensions", Vector3.ONE)
+		stack_cursor += ModuleMountSystemScript.extent_along_normal(entry_dimensions, normal) + stack_clearance
+	var module_extent := ModuleMountSystemScript.extent_along_normal(part.dimensions, normal)
+	var mount_basis := ModuleMountSystemScript.basis_for_forward(normal)
+	var center := host_port_position + normal * (stack_cursor + module_extent * 0.5)
+	var half_extents := ModuleMountSystemScript.oriented_half_extents(part.dimensions, mount_basis)
+	var candidate_min := center - half_extents
+	var candidate_max := center + half_extents
+	var overlap_tolerance := float(data.get("routing", {}).get("overlap_tolerance", 0.025))
+	for raw_entry in resolved_modules:
+		var entry: Dictionary = raw_entry
+		if not bool(entry.get("component_valid", false)) or not bool(entry.get("host_valid", false)):
+			continue
+		var other_min: Vector3 = entry.get("aabb_min", Vector3.ZERO)
+		var other_max: Vector3 = entry.get("aabb_max", Vector3.ZERO)
+		if _aabb_overlaps(candidate_min, candidate_max, other_min, other_max, overlap_tolerance):
+			candidate.add_reason(
+				ERR_OVERLAP,
+				"Module footprint overlaps %s (%s). Move it to another port or host." % [
+					str(entry.get("id", "")), str(entry.get("category", "module"))
+				]
+			)
+			break
+	var mount_corners: Array[Vector3] = [
+		Vector3(candidate_min.x, candidate_min.y, candidate_min.z),
+		Vector3(candidate_min.x, candidate_min.y, candidate_max.z),
+		Vector3(candidate_min.x, candidate_max.y, candidate_min.z),
+		Vector3(candidate_min.x, candidate_max.y, candidate_max.z),
+		Vector3(candidate_max.x, candidate_min.y, candidate_min.z),
+		Vector3(candidate_max.x, candidate_min.y, candidate_max.z),
+		Vector3(candidate_max.x, candidate_max.y, candidate_min.z),
+		Vector3(candidate_max.x, candidate_max.y, candidate_max.z)
+	]
+	for corner in mount_corners:
+		_validate_envelope(graph, corner, data, candidate, "Module footprint", float(data.get("mounting", {}).get("module_envelope_margin", 0.0)))
 	_validate_budget(graph, "modules", 1, data, candidate, ERR_BUDGET_MODULES)
+	var port_id := _module_target_id(host_type, host_id, port_face, selected_host_port_id, ordinal)
 	candidate.target = {
 		"type": "port",
 		"id": port_id,
-		"node_id": node_id,
+		"host_type": host_type,
+		"host_id": host_id,
+		"host_port": selected_host_port_id,
+		"node_id": host_id if host_type == "node" else "",
 		"face": port_face,
 		"ordinal": ordinal,
-		"position": node_position,
+		"position": host_port_position,
+		"center": center,
 		"normal": normal
 	}
-	candidate.occupied_ids = [node_id, port_id]
-	candidate.transform = Transform3D(ModuleMountSystemScript.basis_for_forward(normal), mount_point)
+	candidate.occupied_ids = [host_id, port_id]
+	candidate.transform = Transform3D(mount_basis, center)
 	candidate.parameters = {
-		"node_id": node_id,
+		"node_id": host_id if host_type == "node" else "",
+		"host_type": host_type,
+		"host_id": host_id,
+		"host_port": selected_host_port_id,
 		"component_id": component_id,
 		"face": port_face,
 		"normal": normal,
@@ -423,19 +553,24 @@ static func _evaluate_module(
 		"port_id": port_id,
 		"port_ordinal": ordinal,
 		"new_module_id": SkeletonGraphScript.next_id("m", graph.modules),
-		"mount_point": mount_point
+		"mount_point": host_port_position,
+		"center": center
 	}
 	candidate.preview = {
 		"kind": "module",
 		"component_id": component_id,
 		"category": part.category,
-		"node_id": node_id,
+		"host_type": host_type,
+		"host_id": host_id,
+		"host_port": selected_host_port_id,
+		"node_id": host_id if host_type == "node" else "",
 		"normal": normal,
 		"ordinal": ordinal,
-		"port_id": port_id
+		"port_id": port_id,
+		"center": center
 	}
 
-static func _validate_envelope(graph: SkeletonGraph, point: Vector3, data: Dictionary, candidate: PlacementCandidate, label: String) -> void:
+static func _validate_envelope(graph: SkeletonGraph, point: Vector3, data: Dictionary, candidate: PlacementCandidate, label: String, extra_margin: float = 0.0) -> void:
 	if candidate.blocking_codes().has(ERR_OUTSIDE_ENVELOPE):
 		return
 	var hull := _find_hull(graph.hull_class)
@@ -447,7 +582,7 @@ static func _validate_envelope(graph: SkeletonGraph, point: Vector3, data: Dicti
 	var half_height := float(dimensions.get("height", 0.0)) * 0.5
 	if half_length <= 0.0 or half_height <= 0.0 or half_width <= 0.0:
 		return
-	var tolerance := maxf(float(data.get("grid_unit", 0.5)) * 0.5, 0.001)
+	var tolerance := maxf(float(data.get("grid_unit", 0.5)) * 0.5, 0.001) + maxf(extra_margin, 0.0)
 	if absf(point.x) > half_length + tolerance or absf(point.y) > half_width + tolerance or absf(point.z) > half_height + tolerance:
 		candidate.add_reason(
 			ERR_OUTSIDE_ENVELOPE,
@@ -541,15 +676,19 @@ static func _apply_candidate_to_graph(graph: SkeletonGraph, candidate: Placement
 				return {"ok": false, "code": ERR_DUPLICATE_PANEL, "message": "The panel could not be created."}
 			return {"ok": true, "changed_ids": [str(panel.get("id", ""))], "operation": {"panel_id": str(panel.get("id", ""))}}
 		"add_module":
-			var module := graph.add_module(
-				str(candidate.parameters.get("node_id", "")),
+			var module := graph.add_module_on_host(
+				str(candidate.parameters.get("host_type", "node")),
+				str(candidate.parameters.get("host_id", candidate.parameters.get("node_id", ""))),
 				str(candidate.parameters.get("component_id", "")),
 				candidate.parameters.get("normal", Vector3.RIGHT),
+				str(candidate.parameters.get("host_port", "")),
+				str(candidate.parameters.get("port_id", "")),
 				str(candidate.parameters.get("new_module_id", ""))
 			)
 			if module.is_empty():
 				return {"ok": false, "code": ERR_INVALID_COMPONENT, "message": "The module could not be mounted."}
-			module["port"] = str(candidate.parameters.get("port_id", ""))
+			if not module.has("port"):
+				module["port"] = str(candidate.parameters.get("port_id", ""))
 			module["port_ordinal"] = int(candidate.parameters.get("port_ordinal", 0))
 			return {"ok": true, "changed_ids": [str(module.get("id", ""))], "operation": {"module_id": str(module.get("id", "")), "port": str(module.get("port", ""))}}
 	return {"ok": false, "code": ERR_INVALID_PART, "message": "Unsupported placement action."}
@@ -566,6 +705,7 @@ static func _graph_from_source(source, data: Dictionary) -> SkeletonGraph:
 		graph.edges = _duplicate_dict_array(source.edges)
 		graph.panels = _duplicate_dict_array(source.panels)
 		graph.modules = _duplicate_dict_array(source.modules)
+		graph.links = _duplicate_dict_array(source.links)
 		graph.fatigue = source.fatigue.duplicate(true)
 		return graph
 	var design = source
@@ -583,26 +723,29 @@ static func _clone_graph(graph: SkeletonGraph, data: Dictionary) -> SkeletonGrap
 	clone.edges = _duplicate_dict_array(graph.edges)
 	clone.panels = _duplicate_dict_array(graph.panels)
 	clone.modules = _duplicate_dict_array(graph.modules)
+	clone.links = _duplicate_dict_array(graph.links)
 	clone.fatigue = graph.fatigue.duplicate(true)
 	return clone
 
 static func _write_graph_to_source(source, graph: SkeletonGraph, data: Dictionary) -> void:
 	if source is SkeletonGraph:
-		source.version = 3
+		source.version = SkeletonGraphScript.SCHEMA_VERSION
 		source.nodes = _duplicate_dict_array(graph.nodes)
 		source.edges = _duplicate_dict_array(graph.edges)
 		source.panels = _duplicate_dict_array(graph.panels)
 		source.modules = _duplicate_dict_array(graph.modules)
+		source.links = _duplicate_dict_array(graph.links)
 		source.fatigue = graph.fatigue.duplicate(true)
 		return
 	if source is Dictionary:
-		source["version"] = 3
+		source["version"] = SkeletonGraphScript.SCHEMA_VERSION
 		source["hull_class"] = graph.hull_class
 		source["grid_unit"] = graph.grid_unit
 		source["nodes"] = _duplicate_dict_array(graph.nodes)
 		source["edges"] = _duplicate_dict_array(graph.edges)
 		source["panels"] = _duplicate_dict_array(graph.panels)
 		source["modules"] = _duplicate_dict_array(graph.modules)
+		source["links"] = _duplicate_dict_array(graph.links)
 		source["fatigue"] = graph.fatigue.duplicate(true)
 		return
 	if source is ShipDesignScript:
@@ -712,10 +855,99 @@ static func _parse_port_id(port_id: String) -> Dictionary:
 	var pieces := port_id.split(":")
 	if pieces.size() < 2:
 		return {}
+	var prefix := str(pieces[0]).to_lower()
+	if prefix in ["edge", "panel", "module"] and pieces.size() >= 3:
+		var result := {
+			"host_type": prefix,
+			"host_id": str(pieces[1]),
+			"host_port": str(pieces[2])
+		}
+		if pieces.size() >= 4 and str(pieces[3]).is_valid_int():
+			result["ordinal"] = int(pieces[3])
+		return result
 	var result := {"node_id": str(pieces[0]), "face": SkeletonGraphScript.canonical_face_name(str(pieces[1]))}
 	if pieces.size() >= 3 and str(pieces[2]).is_valid_int():
 		result["ordinal"] = int(pieces[2])
 	return result
+
+static func _module_target_id(host_type: String, host_id: String, face: String, host_port_id: String, ordinal: int) -> String:
+	if host_type == "node":
+		return "%s:%s:%d" % [host_id, face, ordinal]
+	return "%s:%s:%s:%d" % [host_type, host_id, host_port_id, ordinal]
+
+static func _module_host_exists(graph: SkeletonGraph, host_type: String, host_id: String) -> bool:
+	match host_type:
+		"node":
+			return graph.has_node(host_id)
+		"edge":
+			return graph.has_edge(host_id)
+		"panel":
+			return graph.has_panel(host_id)
+		"module":
+			return graph.has_module(host_id)
+	return false
+
+static func _required_mount_port_type(part: PartDefinition, component: Dictionary, data: Dictionary) -> String:
+	var mount_type := str(part.mount_type)
+	if mount_type.is_empty() or mount_type == "structural" and str(component.get("mount_type", "")).is_empty():
+		mount_type = str(component.get("mount_type", "structural"))
+	var compatibility = data.get("port_compatibility", {}).get(mount_type, [])
+	if compatibility is Array and not (compatibility as Array).is_empty():
+		return str((compatibility as Array)[0])
+	return mount_type
+
+static func _aabb_overlaps(first_min: Vector3, first_max: Vector3, second_min: Vector3, second_max: Vector3, tolerance: float) -> bool:
+	return (
+		first_min.x < second_max.x - tolerance and first_max.x > second_min.x + tolerance
+		and first_min.y < second_max.y - tolerance and first_max.y > second_min.y + tolerance
+		and first_min.z < second_max.z - tolerance and first_max.z > second_min.z + tolerance
+	)
+
+static func _structural_port_mismatch_message(part: PartDefinition, component: Dictionary, host_type: String, host_id: String, required_port_type: String, graph: SkeletonGraph, data: Dictionary) -> String:
+	var target_label := _host_display_label(host_type, host_id, graph, data)
+	var item_name := str(component.get("name", part.category.capitalize()))
+	return "No %s port on target %s — mount this %s on %s." % [
+		required_port_type,
+		target_label,
+		item_name.to_lower(),
+		_mount_destination_hint(required_port_type)
+	]
+
+static func _host_display_label(host_type: String, host_id: String, graph: SkeletonGraph, data: Dictionary) -> String:
+	match host_type:
+		"node":
+			return "joint %s (%s)" % [host_id, "structural joint"]
+		"edge":
+			var edge := graph.get_edge(host_id)
+			var girder_id := str(edge.get("girder_type", ""))
+			var girder: Dictionary = data.get("girder_types", {}).get(girder_id, {})
+			return "girder %s (%s)" % [host_id, str(girder.get("label", girder_id))]
+		"panel":
+			var material_id := ""
+			for raw_panel in graph.panels:
+				var panel: Dictionary = raw_panel
+				if str(panel.get("id", "")) == host_id:
+					material_id = str(panel.get("material", ""))
+					break
+			var material: Dictionary = data.get("materials", {}).get(material_id, {})
+			return "panel %s (%s)" % [host_id, str(material.get("label", material_id))]
+		"module":
+			for raw_module in graph.modules:
+				var module: Dictionary = raw_module
+				if str(module.get("id", "")) == host_id:
+					return "module %s (%s)" % [host_id, str(module.get("type", ""))]
+			return "module %s" % host_id
+	return "%s %s" % [host_type, host_id]
+
+static func _mount_destination_hint(required_port_type: String) -> String:
+	match required_port_type:
+		"weapon_mount":
+			return "a hull module or a weapon hardpoint"
+		"sensor_mount":
+			return "a hull module or a sensor hardpoint"
+		"structural":
+			return "a compatible structural hardpoint"
+	return "a compatible %s hardpoint" % required_port_type.replace("_", " ")
 
 static func _action_for_part(part: PartDefinition) -> String:
 	match part.placement_behavior:

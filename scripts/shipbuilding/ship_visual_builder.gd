@@ -3,6 +3,8 @@ extends RefCounted
 
 const StructuralGeometryScript = preload("res://scripts/combat/structural_geometry.gd")
 const ModuleMountSystemScript = preload("res://scripts/shipbuilding/module_mount_system.gd")
+const PartCatalogScript = preload("res://scripts/shipbuilding/part_catalog.gd")
+const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_network.gd")
 const MaterialLibraryScript = preload("res://scripts/shipbuilding/material_library.gd")
 const SkeletonGraphScript = preload("res://scripts/shipbuilding/skeleton_graph.gd")
 const PanelSystemScript = preload("res://scripts/shipbuilding/panel_system.gd")
@@ -23,6 +25,7 @@ static func build(parent: Node3D, options: Dictionary) -> Dictionary:
 		"edge_nodes": {},
 		"panel_nodes": {},
 		"module_nodes": {},
+		"link_nodes": {},
 		"node_nodes": {},
 		"weapon_pivots": {},
 		"signatures": {},
@@ -32,7 +35,7 @@ static func build(parent: Node3D, options: Dictionary) -> Dictionary:
 		"rebuilt": 0,
 		"bounds_min": Vector3(INF, INF, INF),
 		"bounds_max": Vector3(-INF, -INF, -INF),
-		"counts": {"girders": 0, "panels": 0, "modules": 0, "joints": 0, "silhouette": 0}
+		"counts": {"girders": 0, "panels": 0, "modules": 0, "links": 0, "joints": 0, "silhouette": 0}
 	}
 	if parent == null:
 		return result
@@ -52,6 +55,7 @@ static func build(parent: Node3D, options: Dictionary) -> Dictionary:
 	var show_nodes := bool(options.get("show_nodes", true))
 	var show_panels := bool(options.get("show_panels", true))
 	var show_modules := bool(options.get("show_modules", true))
+	var show_networks := bool(options.get("show_networks", false))
 	var show_silhouette := bool(options.get("silhouette", false))
 	var visuals: Dictionary = MaterialLibraryScript.load_config(config).get("visuals", {})
 
@@ -96,6 +100,7 @@ static func build(parent: Node3D, options: Dictionary) -> Dictionary:
 	if show_panels:
 		for panel_id in _sorted_keys(panel_metrics):
 			var metric: Dictionary = panel_metrics[panel_id]
+			_expand_panel_bounds(result, metric)
 			var holder := _build_panel(metric, visuals, detail, team_color, offset, centroid, material_cache)
 			if holder == null:
 				continue
@@ -114,11 +119,11 @@ static func build(parent: Node3D, options: Dictionary) -> Dictionary:
 		var ordinals: Dictionary = {}
 		for raw_module in resolved_modules:
 			var module: Dictionary = raw_module
-			if not bool(module.get("node_valid", false)) or not bool(module.get("component_valid", false)):
+			if not bool(module.get("host_valid", false)) or not bool(module.get("component_valid", false)):
 				continue
 			var module_id := str(module.get("id", ""))
-			var node_id := str(module.get("node", ""))
 			var ordinal := _module_ordinal(module, ordinals)
+			_expand_module_bounds(result, module, offset)
 			var holder := _build_module(module, ordinal, visuals, detail, team_color, offset, material_cache)
 			if holder == null:
 				continue
@@ -132,6 +137,18 @@ static func build(parent: Node3D, options: Dictionary) -> Dictionary:
 			result["rebuilt"] = int(result["rebuilt"]) + 1
 			if str(module.get("category", "")) == "weapon":
 				result["weapon_pivots"][module_id] = holder.get_meta("pivot_info", {})
+
+	if show_networks and not components.is_empty():
+		for entry in _link_entries(design, components, config, offset):
+			_expand_link_bounds(result, entry)
+			var link_holder := _build_link(entry, material_cache)
+			if link_holder == null:
+				continue
+			root.add_child(link_holder)
+			result["link_nodes"][str(entry.get("id", ""))] = link_holder
+			result["signatures"]["link:" + str(entry.get("id", ""))] = str(entry.get("signature", ""))
+			result["counts"]["links"] = int(result["counts"]["links"]) + 1
+			result["rebuilt"] = int(result["rebuilt"]) + 1
 
 	if show_nodes:
 		var joint_config: Dictionary = visuals.get("node_joint", {})
@@ -178,6 +195,7 @@ static func refresh(parent: Node3D, previous: Dictionary, options: Dictionary) -
 		"edge_nodes": {},
 		"panel_nodes": {},
 		"module_nodes": {},
+		"link_nodes": {},
 		"node_nodes": {},
 		"weapon_pivots": {},
 		"signatures": {},
@@ -187,7 +205,7 @@ static func refresh(parent: Node3D, previous: Dictionary, options: Dictionary) -
 		"rebuilt": 0,
 		"bounds_min": Vector3(INF, INF, INF),
 		"bounds_max": Vector3(-INF, -INF, -INF),
-		"counts": {"girders": 0, "panels": 0, "modules": 0, "joints": 0, "silhouette": 0}
+		"counts": {"girders": 0, "panels": 0, "modules": 0, "links": 0, "joints": 0, "silhouette": 0}
 	}
 	var config: Dictionary = options.get("config", {})
 	var combat_config: Dictionary = options.get("combat_config", {})
@@ -202,6 +220,7 @@ static func refresh(parent: Node3D, previous: Dictionary, options: Dictionary) -
 	var show_nodes := bool(options.get("show_nodes", true))
 	var show_panels := bool(options.get("show_panels", true))
 	var show_modules := bool(options.get("show_modules", true))
+	var show_networks := bool(options.get("show_networks", false))
 	var show_silhouette := bool(options.get("silhouette", false))
 	var visuals: Dictionary = MaterialLibraryScript.load_config(config).get("visuals", {})
 	var previous_signatures: Dictionary = previous.get("signatures", {})
@@ -246,6 +265,7 @@ static func refresh(parent: Node3D, previous: Dictionary, options: Dictionary) -
 	if show_panels:
 		for panel_id in _sorted_keys(panel_metrics):
 			var metric: Dictionary = panel_metrics[panel_id]
+			_expand_panel_bounds(result, metric)
 			var selected := selection_type == "panel" and selection_id == panel_id
 			var hovered := hover_type == "panel" and hover_id == panel_id
 			var signature := _panel_signature(metric, centroid, selected, hovered, team_color)
@@ -270,10 +290,11 @@ static func refresh(parent: Node3D, previous: Dictionary, options: Dictionary) -
 		var ordinals: Dictionary = {}
 		for raw_module in resolved_modules:
 			var module: Dictionary = raw_module
-			if not bool(module.get("node_valid", false)) or not bool(module.get("component_valid", false)):
+			if not bool(module.get("host_valid", false)) or not bool(module.get("component_valid", false)):
 				continue
 			var module_id := str(module.get("id", ""))
 			var ordinal := _module_ordinal(module, ordinals)
+			_expand_module_bounds(result, module, offset)
 			var selected := selection_type == "module" and selection_id == module_id
 			var hovered := hover_type == "module" and hover_id == module_id
 			var signature := _module_signature(module, ordinal, selected, hovered, team_color)
@@ -293,6 +314,26 @@ static func refresh(parent: Node3D, previous: Dictionary, options: Dictionary) -
 			if str(module.get("category", "")) == "weapon":
 				result["weapon_pivots"][module_id] = holder.get_meta("pivot_info", {})
 	_free_stale(previous_modules, result["module_nodes"], root)
+
+	var previous_links: Dictionary = previous.get("link_nodes", {})
+	if show_networks and not components.is_empty():
+		for entry in _link_entries(design, components, config, offset):
+			_expand_link_bounds(result, entry)
+			var link_id := str(entry.get("id", ""))
+			var signature := str(entry.get("signature", ""))
+			var holder = _take_reusable_holder(previous_links.get(link_id, null), str(previous_signatures.get("link:" + link_id, "")), signature, root)
+			if holder == null:
+				holder = _build_link(entry, material_cache)
+				if holder == null:
+					continue
+				root.add_child(holder)
+				result["rebuilt"] = int(result["rebuilt"]) + 1
+			else:
+				result["reused"] = int(result["reused"]) + 1
+			result["link_nodes"][link_id] = holder
+			result["signatures"]["link:" + link_id] = signature
+			result["counts"]["links"] = int(result["counts"]["links"]) + 1
+	_free_stale(previous_links, result["link_nodes"], root)
 
 	var previous_nodes: Dictionary = previous.get("node_nodes", {})
 	if show_nodes:
@@ -339,15 +380,129 @@ static func refresh(parent: Node3D, previous: Dictionary, options: Dictionary) -
 	return result
 
 static func _module_ordinal(module: Dictionary, ordinals: Dictionary) -> int:
-	var node_id := str(module.get("node", ""))
+	var host_type := str(module.get("host_type", "node"))
+	var host_id := str(module.get("host_id", module.get("node", "")))
+	var host_port := str(module.get("host_port", ""))
 	var normal_face := str(module.get("normal_face", ""))
-	var key := "%s:%s" % [node_id, normal_face]
+	var key := "%s:%s:%s:%s" % [host_type, host_id, host_port, normal_face]
 	var next_ordinal := int(ordinals.get(key, 0))
 	var ordinal := int(module.get("port_ordinal", -1))
 	if ordinal < 0:
 		ordinal = next_ordinal
 	ordinals[key] = maxi(next_ordinal, ordinal + 1)
 	return ordinal
+
+static func _combat_basis_from_graph(graph_basis: Basis) -> Basis:
+	var graph_to_combat := Basis(Vector3(0.0, 0.0, -1.0), Vector3(0.0, 1.0, 0.0), Vector3(1.0, 0.0, 0.0))
+	return (graph_to_combat * graph_basis).orthonormalized()
+
+static func _expand_panel_bounds(result: Dictionary, metric: Dictionary) -> void:
+	var half: Vector3 = metric.get("half_extents", Vector3.ZERO)
+	var basis: Basis = metric.get("basis", Basis.IDENTITY)
+	var center: Vector3 = metric.get("center", Vector3.ZERO)
+	var world_half := (basis.x.abs() * half.x + basis.y.abs() * half.y + basis.z.abs() * half.z)
+	_expand_bounds(result, center - world_half)
+	_expand_bounds(result, center + world_half)
+
+static func _expand_module_bounds(result: Dictionary, module: Dictionary, offset: Vector3) -> void:
+	var minimum: Vector3 = module.get("aabb_min", Vector3.ZERO)
+	var maximum: Vector3 = module.get("aabb_max", Vector3.ZERO)
+	for corner in [
+		Vector3(minimum.x, minimum.y, minimum.z), Vector3(minimum.x, minimum.y, maximum.z),
+		Vector3(minimum.x, maximum.y, minimum.z), Vector3(minimum.x, maximum.y, maximum.z),
+		Vector3(maximum.x, minimum.y, minimum.z), Vector3(maximum.x, minimum.y, maximum.z),
+		Vector3(maximum.x, maximum.y, minimum.z), Vector3(maximum.x, maximum.y, maximum.z)
+	]:
+		_expand_bounds(result, PanelSystemScript.graph_to_combat_vector(corner) - offset)
+
+static func _expand_link_bounds(result: Dictionary, entry: Dictionary) -> void:
+	var width := float(entry.get("width", 0.0)) * 0.5
+	for raw_point in entry.get("points", []):
+		var point: Vector3 = raw_point
+		_expand_bounds(result, point - Vector3.ONE * width)
+		_expand_bounds(result, point + Vector3.ONE * width)
+
+static func _link_entries(design, components: Dictionary, config: Dictionary, offset: Vector3) -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	if design == null or components.is_empty():
+		return result
+	var data := MaterialLibraryScript.load_config(config)
+	var network: Dictionary = ResourceNetworkScript.analyze(design, components, data)
+	var network_visuals: Dictionary = data.get("network_visuals", {})
+	var width := maxf(float(network_visuals.get("link_width", 0.075)), 0.015)
+	var power_ref := str(network_visuals.get("power_color", "palette:ship.network.power"))
+	var fuel_ref := str(network_visuals.get("fuel_color", "palette:ship.network.fuel"))
+	var blocked_ref := str(network_visuals.get("blocked_color", "palette:ship.network.blocked"))
+	var combined: Array[Dictionary] = []
+	for raw_link in network.get("active_links", []):
+		if raw_link is Dictionary:
+			combined.append({"link": raw_link, "blocked": false})
+	for raw_link in network.get("blocked_links", []):
+		if raw_link is Dictionary:
+			combined.append({"link": raw_link, "blocked": true})
+	combined.sort_custom(func(first, second):
+		var first_id := str((first.get("link", {}) as Dictionary).get("id", ""))
+		var second_id := str((second.get("link", {}) as Dictionary).get("id", ""))
+		if first_id != second_id:
+			return first_id < second_id
+		return bool(first.get("blocked", false)) and not bool(second.get("blocked", false)))
+	for raw_entry in combined:
+		var raw_link: Dictionary = raw_entry.get("link", {})
+		var link_id := str(raw_link.get("id", ""))
+		if link_id.is_empty():
+			continue
+		var blocked := bool(raw_entry.get("blocked", false))
+		var resource_type := str(raw_link.get("resource_type", "power"))
+		var points: Array[Vector3] = []
+		for raw_point in raw_link.get("path", []):
+			points.append(PanelSystemScript.graph_to_combat_vector(SkeletonGraphScript.array_to_vector(raw_point)) - offset)
+		if points.size() < 2:
+			continue
+		var color_ref := blocked_ref if blocked else (fuel_ref if resource_type == "fuel" else power_ref)
+		var path_signature := ""
+		for point in points:
+			path_signature += "%s;" % str(point)
+		var signature := "%s|%s|%s|%s|%.4f|%s" % [link_id, resource_type, color_ref, blocked, width, path_signature]
+		result.append({
+			"id": link_id,
+			"resource_type": resource_type,
+			"blocked": blocked,
+			"points": points,
+			"color_ref": color_ref,
+			"width": width,
+			"signature": signature
+		})
+	return result
+
+static func _build_link(entry: Dictionary, cache: Dictionary) -> Node3D:
+	var color_ref := str(entry.get("color_ref", "palette:ship.network.power"))
+	var color := PaletteData.resolve(color_ref, PaletteData.color("ship.network.power"))
+	var key := "link|%s" % color_ref
+	var material: StandardMaterial3D = cache.get(key, null)
+	if material == null:
+		material = StandardMaterial3D.new()
+		material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		material.albedo_color = color
+		material.emission_enabled = true
+		material.emission = color
+		material.emission_energy_multiplier = 1.2
+		material.cull_mode = BaseMaterial3D.CULL_DISABLED
+		cache[key] = material
+	var holder := Node3D.new()
+	holder.name = "Link_%s" % str(entry.get("id", ""))
+	var points: Array = entry.get("points", [])
+	var width := maxf(float(entry.get("width", 0.075)), 0.015)
+	for index in range(1, points.size()):
+		var first: Vector3 = points[index - 1]
+		var second: Vector3 = points[index]
+		var length := first.distance_to(second)
+		if length <= EPSILON:
+			continue
+		_add_box(holder, Vector3(width, width, length), _segment_transform(first, second), material)
+	for index in range(1, points.size() - 1):
+		var junction: Vector3 = points[index]
+		_add_box(holder, Vector3.ONE * (width * 1.8), Transform3D(Basis.IDENTITY, junction), material)
+	return holder
 
 static func _joint_color(joint_config: Dictionary, is_core: bool, selected: bool, hovered: bool, visuals: Dictionary) -> Color:
 	if selected:
@@ -414,11 +569,14 @@ static func _module_signature(module: Dictionary, ordinal: int, selected: bool, 
 	var component: Dictionary = module.get("component", {})
 	var parts := PackedStringArray([
 		str(module.get("id", "")),
-		str(module.get("node", "")),
+		str(module.get("host_type", "")),
+		str(module.get("host_id", module.get("node", ""))),
 		str(module.get("type", "")),
 		str(module.get("category", "")),
+		str(module.get("combat_center", Vector3.ZERO)),
 		str(module.get("combat_normal", Vector3.ZERO)),
-		str(module.get("combat_origin", Vector3.ZERO)),
+		str(module.get("dimensions", Vector3.ZERO)),
+		str(module.get("basis", Basis.IDENTITY)),
 		str(ordinal),
 		str(component.get("damage", 0.0)),
 		_state_signature(selected, hovered),
@@ -666,9 +824,10 @@ static func _build_module(module: Dictionary, ordinal: int, visuals: Dictionary,
 	var shapes: Dictionary = visuals.get("modules", {})
 	var spec: Dictionary = shapes.get(category, shapes.get("utility", {"shape": "slab", "size": [0.24, 0.24, 0.24], "color": "palette:ship.module.utility"}))
 	var size_array: Array = spec.get("size", [0.24, 0.24, 0.24])
-	var size := Vector3(float(size_array[0]), float(size_array[1]), float(size_array[2]))
-	if category == "weapon":
-		size *= _weapon_scale(spec, module)
+	var legacy_size := Vector3(float(size_array[0]), float(size_array[1]), float(size_array[2]))
+	var size: Vector3 = module.get("dimensions", legacy_size)
+	if size.x <= EPSILON or size.y <= EPSILON or size.z <= EPSILON:
+		size = legacy_size
 	var color := PaletteData.resolve(str(spec.get("color", "palette:ship.module.utility")), PaletteData.color("ship.module.utility"))
 	if team_color is Color and category != "weapon":
 		color = color.lerp(team_color, 0.25)
@@ -689,46 +848,47 @@ static func _build_module(module: Dictionary, ordinal: int, visuals: Dictionary,
 			material.albedo_color.a = 0.72
 			material.cull_mode = BaseMaterial3D.CULL_DISABLED
 		cache[key] = material
-	var normal: Vector3 = module.get("combat_normal", Vector3(0.0, 0.0, -1.0))
-	var origin: Vector3 = module.get("combat_origin", Vector3.ZERO)
-	var basis := ModuleMountSystemScript.basis_for_forward(normal)
+	var center: Vector3 = module.get("combat_center", module.get("combat_origin", Vector3.ZERO))
+	var graph_basis: Basis = module.get("basis", Basis.IDENTITY)
 	var holder := Node3D.new()
 	holder.name = "Module_%s" % str(module.get("id", ""))
-	holder.transform = Transform3D(basis, origin - offset + normal * (size.y * 0.5 + float(ordinal) * (size.y + 0.06)))
+	holder.transform = Transform3D(_combat_basis_from_graph(graph_basis), center - offset)
 	var shape := str(spec.get("shape", "slab"))
 	var pivot_info := {}
 	match shape:
 		"octa":
 			var mesh := SphereMesh.new()
-			mesh.radius = size.x * 0.5
-			mesh.height = size.y
+			mesh.radius = 0.5
+			mesh.height = 1.0
 			mesh.radial_segments = 4
 			mesh.rings = 2
-			_add_mesh(holder, mesh, Transform3D.IDENTITY, material)
+			_add_mesh(holder, mesh, Transform3D(Basis.from_scale(size), Vector3.ZERO), material)
 		"cone":
 			var mesh := CylinderMesh.new()
-			mesh.top_radius = size.x * 0.5
-			mesh.bottom_radius = size.x * 0.08
-			mesh.height = size.y
+			mesh.top_radius = 0.5
+			mesh.bottom_radius = 0.12
+			mesh.height = 1.0
 			mesh.radial_segments = 10
 			mesh.rings = 1
-			_add_mesh(holder, mesh, Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(0.0, 0.0, -size.y * 0.5)), material)
+			var basis := Basis(Vector3.RIGHT, PI * 0.5) * Basis.from_scale(Vector3(size.x, size.z, size.y))
+			_add_mesh(holder, mesh, Transform3D(basis, Vector3.ZERO), material)
 		"dome":
 			var mesh := SphereMesh.new()
-			mesh.radius = size.x * 0.5
-			mesh.height = size.y * 2.0
-			mesh.is_hemisphere = true
+			mesh.radius = 0.5
+			mesh.height = 1.0
+			mesh.is_hemisphere = false
 			mesh.radial_segments = 12
-			mesh.rings = 4
-			_add_mesh(holder, mesh, Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3.ZERO), material)
+			mesh.rings = 6
+			_add_mesh(holder, mesh, Transform3D(Basis.from_scale(size), Vector3.ZERO), material)
 		"turret":
-			var base := _add_box(holder, Vector3(size.x, size.y, size.x), Transform3D.IDENTITY, material)
+			var base_depth := size.z * 0.50
+			var base := _add_box(holder, Vector3(size.x, size.y * 0.56, base_depth), Transform3D(Basis.IDENTITY, Vector3(0.0, -size.y * 0.16, size.z * 0.22)), material)
 			var pivot := Node3D.new()
 			pivot.name = "MountPivot"
-			pivot.position = Vector3(0.0, size.y * 0.3, 0.0)
+			pivot.position = Vector3(0.0, size.y * 0.06, size.z * 0.14)
 			holder.add_child(pivot)
-			var barrel_length := size.z
-			var barrel := _add_box(pivot, Vector3(size.x * 0.3, size.y * 0.5, barrel_length), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, -barrel_length * 0.42)), material)
+			var barrel_length := maxf(size.z * 0.64, size.z * 0.34)
+			var barrel := _add_box(pivot, Vector3(size.x * 0.28, maxf(size.y * 0.30, 0.05), barrel_length), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, -barrel_length * 0.42)), material)
 			# The holder already carries the mount-normal orientation, so the pivot's
 			# own rest basis is identity and callers can apply aim rotation directly.
 			pivot_info = {
@@ -742,17 +902,21 @@ static func _build_module(module: Dictionary, ordinal: int, visuals: Dictionary,
 			holder.set_meta("pivot_info", pivot_info)
 		"mast":
 			var mesh := CylinderMesh.new()
-			mesh.top_radius = size.x * 0.3
-			mesh.bottom_radius = size.x * 0.5
-			mesh.height = size.y
+			mesh.top_radius = 0.28
+			mesh.bottom_radius = 0.5
+			mesh.height = 1.0
 			mesh.radial_segments = 8
-			_add_mesh(holder, mesh, Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(0.0, 0.0, -size.y * 0.5)), material)
-			var tip := SphereMesh.new()
-			tip.radius = size.x * 0.75
-			tip.height = size.x * 1.5
-			tip.radial_segments = 8
-			tip.rings = 4
-			_add_mesh(holder, tip, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, -size.y)), material)
+			var basis := Basis(Vector3.RIGHT, PI * 0.5) * Basis.from_scale(Vector3(size.x, size.z, size.y))
+			_add_mesh(holder, mesh, Transform3D(basis, Vector3.ZERO), material)
+		"tank":
+			var mesh := CylinderMesh.new()
+			mesh.top_radius = 0.5
+			mesh.bottom_radius = 0.5
+			mesh.height = 1.0
+			mesh.radial_segments = 14
+			mesh.rings = 2
+			var basis := Basis(Vector3.RIGHT, PI * 0.5) * Basis.from_scale(Vector3(size.x, size.z, size.y))
+			_add_mesh(holder, mesh, Transform3D(basis, Vector3.ZERO), material)
 		_:
 			_add_box(holder, size, Transform3D.IDENTITY, material)
 	return holder
@@ -768,7 +932,7 @@ static func build_part_preview(parent: Node3D, candidate, options: Dictionary = 
 	var components: Dictionary = options.get("components", {})
 	var visuals: Dictionary = data.get("visuals", {})
 	var temp := ShipDesignScript.new()
-	temp.version = 3
+	temp.version = SkeletonGraphScript.SCHEMA_VERSION
 	temp.grid_unit = maxf(float(data.get("grid_unit", 0.5)), 0.0001)
 	temp.hull_id = str(options.get("hull_id", ""))
 	temp.hull_class = temp.hull_id
@@ -833,6 +997,8 @@ static func build_part_preview(parent: Node3D, candidate, options: Dictionary = 
 			if resolved.is_empty():
 				return null
 			part_holder = _build_module(resolved[0], int(preview.get("ordinal", 0)), visuals, DETAIL_FULL, null, Vector3.ZERO, cache)
+			if part_holder != null:
+				part_holder.position = Vector3.ZERO
 		"node":
 			var node_joint: Dictionary = visuals.get("node_joint", {})
 			var joint_color := PaletteData.resolve(str(node_joint.get("color", "palette:ship.joint")), PaletteData.color("ship.joint"))
@@ -846,7 +1012,7 @@ static func build_part_preview(parent: Node3D, candidate, options: Dictionary = 
 	holder.name = "ActualPartPreview"
 	holder.basis = combat_to_graph_basis()
 	if kind == "module":
-		holder.position = candidate.target.get("position", Vector3.ZERO)
+		holder.position = candidate.target.get("center", candidate.target.get("position", Vector3.ZERO))
 	parent.add_child(holder)
 	holder.add_child(part_holder)
 	return holder

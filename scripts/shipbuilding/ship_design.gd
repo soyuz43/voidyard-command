@@ -1,7 +1,7 @@
 class_name ShipDesign
 extends RefCounted
 
-var version: int = 3
+var version: int = 4
 var design_id: String = ""
 var name: String = "Unnamed Design"
 var hull_id: String = ""
@@ -11,6 +11,7 @@ var nodes: Array[Dictionary] = []
 var edges: Array[Dictionary] = []
 var panels: Array[Dictionary] = []
 var modules: Array[Dictionary] = []
+var links: Array[Dictionary] = []
 var fatigue: Dictionary = {}
 var assignments: Dictionary = {}
 var load_error: String = ""
@@ -27,6 +28,7 @@ func duplicate_design() -> ShipDesign:
 	copy.edges = _duplicate_dict_array(edges)
 	copy.panels = _duplicate_dict_array(panels)
 	copy.modules = _duplicate_dict_array(modules)
+	copy.links = _duplicate_dict_array(links)
 	copy.fatigue = fatigue.duplicate(true)
 	copy.assignments = assignments.duplicate(true)
 	copy.load_error = load_error
@@ -71,6 +73,7 @@ static func from_dict(data: Dictionary, config: Dictionary = {}) -> ShipDesign:
 	design.edges = _to_dict_array(parsed.get("edges", []))
 	design.panels = _to_dict_array(parsed.get("panels", []))
 	design.modules = _to_dict_array(parsed.get("modules", []))
+	design.links = _to_dict_array(parsed.get("links", []))
 	var parsed_fatigue = parsed.get("fatigue", {})
 	if parsed_fatigue is Dictionary:
 		design.fatigue = (parsed_fatigue as Dictionary).duplicate(true)
