@@ -337,7 +337,14 @@
       "outer_skin_thickness": 0.014,
       "alpha": 1.0,
       "metallic": 0.58,
-      "roughness": 0.44
+      "roughness": 0.44,
+      "pointer_explode": {
+        "radius": 1.05,
+        "lateral_ratio": 0.35,
+        "response": 12.0,
+        "release": 8.0,
+        "pick_min_weight": 0.65
+      }
     },
     "node_joint": {
       "radius": 0.135,

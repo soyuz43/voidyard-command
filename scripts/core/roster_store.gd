@@ -1688,10 +1688,10 @@ func set_shipyard_view_prefs(prefs: Dictionary, persist: bool = true) -> void:
 	if persist:
 		save_session()
 
-func set_shipyard_xray(enabled: bool, persist: bool = true) -> void:
+func set_shipyard_explode_enabled(enabled: bool, persist: bool = true) -> void:
 	_shipyard_view_prefs = _normalize_shipyard_view_prefs(_shipyard_view_prefs)
-	_shipyard_view_prefs["xray"] = enabled
-	_shipyard_view_prefs["xray_user_set"] = true
+	_shipyard_view_prefs["explode_enabled"] = enabled
+	_shipyard_view_prefs["explode_enabled_user_set"] = true
 	if persist:
 		save_session()
 
@@ -1704,9 +1704,9 @@ func set_shipyard_explode(amount: float, persist: bool = true) -> void:
 
 func _normalize_shipyard_view_prefs(raw: Dictionary) -> Dictionary:
 	return {
-		"xray": bool(raw.get("xray", false)),
+		"explode_enabled": bool(raw.get("explode_enabled", raw.get("xray", false))),
 		"explode": clampf(float(raw.get("explode", 0.0)), 0.0, 2.0),
-		"xray_user_set": bool(raw.get("xray_user_set", false)),
+		"explode_enabled_user_set": bool(raw.get("explode_enabled_user_set", raw.get("xray_user_set", false))),
 		"explode_user_set": bool(raw.get("explode_user_set", false))
 	}
 

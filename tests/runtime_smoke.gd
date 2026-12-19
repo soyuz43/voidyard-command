@@ -813,18 +813,25 @@ func _run_view_mode_runtime_checks(main) -> void:
 	await get_tree().process_frame
 	await get_tree().process_frame
 	_check(
-		bool(editor.design.volumetric) and editor.xray_enabled
+		bool(editor.design.volumetric) and editor.explode_enabled
 		and editor.explode_amount > 0.0 and editor.explode_amount <= ShipyardEditor.EXPLODE_LIMIT
-		and shipyard._xray_checkbox.button_pressed
+		and shipyard._explode_checkbox.button_pressed
 		and absf(float(shipyard._explode_slider.value) - editor.explode_amount) < 0.001,
-		"Editor defaults to X-ray with a modest exploded offset for volumetric designs."
+		"Editor defaults to pointer-driven opaque explosion for volumetric designs."
 	)
 
-	editor.set_xray_enabled(false)
+	editor.clear_selection()
+	editor.set_port_overlay_enabled(false)
+	editor.set_explode_enabled(false)
 	editor.set_explode_amount(0.0)
+	var empty_screen := _runtime_find_empty_screen(editor)
+	if empty_screen.x >= 0.0:
+		editor._update_hover(empty_screen)
+	await get_tree().process_frame
+	await get_tree().process_frame
 	var closed_result: Dictionary = editor.get_visual_result()
 	var closed_panels: Dictionary = _runtime_shell_panel_holders(closed_result)
-	var panel_metrics: Dictionary = (editor.stats.get("geometry", {}) as Dictionary).get("panel_metrics", {})
+	var panel_metrics: Dictionary = closed_result.get("panel_metrics", {})
 	var full_span_ok := not closed_panels.is_empty()
 	var closed_opaque_ok := full_span_ok
 	var tags_ok := full_span_ok
@@ -845,7 +852,7 @@ func _run_view_mode_runtime_checks(main) -> void:
 			tags_ok = false
 	_check(full_span_ok, "Shell panels render at their full authored span rather than a visual shrink.")
 	_check(closed_opaque_ok, "Closed shell panels render opaque with alpha transparency disabled.")
-	_check(tags_ok, "Shell panels are tagged for enclosure, cutaway/X-ray, exploded display, and surface mounting.")
+	_check(tags_ok, "Shell panels are tagged for enclosure, cutaway, exploded display, and surface mounting.")
 
 	var default_holder := Node3D.new()
 	main.add_child(default_holder)
@@ -866,69 +873,83 @@ func _run_view_mode_runtime_checks(main) -> void:
 	default_holder.queue_free()
 	_check(default_closed_ok, "Default visual builds for thumbnails, previews, and battle stay closed and opaque.")
 
-	editor.set_xray_enabled(true)
-	var xray_result: Dictionary = editor.get_visual_result()
-	var xray_panels: Dictionary = _runtime_shell_panel_holders(xray_result)
-	var xray_low_opacity_ok := not xray_panels.is_empty()
-	for raw_id in xray_panels.keys():
-		var xray_material := _runtime_panel_material(xray_panels[raw_id])
-		if xray_material == null or xray_material.albedo_color.a >= 0.5 or xray_material.transparency != BaseMaterial3D.TRANSPARENCY_ALPHA or xray_material.cull_mode != BaseMaterial3D.CULL_DISABLED:
-			xray_low_opacity_ok = false
-	var interior_opaque_ok := true
-	var all_visual_panels: Dictionary = xray_result.get("panel_nodes", {})
-	for raw_id in all_visual_panels.keys():
-		var panel_holder = all_visual_panels[raw_id]
-		if panel_holder is Node3D and not bool((panel_holder as Node3D).get_meta("shell", false)):
-			var interior_material := _runtime_panel_material(panel_holder)
-			if interior_material == null or interior_material.albedo_color.a < 0.999:
-				interior_opaque_ok = false
-	_check(xray_low_opacity_ok and interior_opaque_ok, "X-ray mode renders shell panels at low opacity while interior geometry stays visible and opaque.")
+	var base_shell_origins := {}
+	var target_panel_id := ""
+	var target_panel_screen := Vector2(-1.0, -1.0)
+	var panel_ids: Array[String] = []
+	for raw_id in closed_panels.keys():
+		panel_ids.append(str(raw_id))
+	panel_ids.sort()
+	for panel_id in panel_ids:
+		var holder: Node3D = closed_panels[panel_id]
+		var rest_position: Vector3 = holder.get_meta("rest_position", holder.transform.origin)
+		base_shell_origins[panel_id] = rest_position
+		var screen := editor._camera.unproject_position(_runtime_holder_world_center(holder))
+		if target_panel_id.is_empty() and _runtime_screen_in_viewport(editor, screen):
+			var hit: Dictionary = editor.hit_test(screen)
+			if str(hit.get("type", "")) == "panel" and str(hit.get("id", "")) == panel_id:
+				target_panel_id = panel_id
+				target_panel_screen = screen
+	_check(not target_panel_id.is_empty(), "A camera-facing shell panel can be targeted for local explosion.")
 
-	editor.set_xray_enabled(false)
-	var closed_again: Dictionary = _runtime_shell_panel_holders(editor.get_visual_result())
-	var closed_restored_ok := closed_again.size() == closed_panels.size() and not closed_again.is_empty()
-	for raw_id in closed_again.keys():
-		var restored_material := _runtime_panel_material(closed_again[raw_id])
-		if restored_material == null or restored_material.albedo_color.a < 0.999 or restored_material.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
-			closed_restored_ok = false
-	_check(closed_restored_ok, "Switching X-ray off restores closed opaque shell rendering.")
-
-	editor.set_explode_amount(0.0)
-	closed_result = editor.get_visual_result()
-	closed_panels = _runtime_shell_panel_holders(closed_result)
 	var blueprint_before := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding)
 	var design_panels_before := var_to_str(editor.design.panels)
 	var stats_before := var_to_str(_runtime_scalar_stats(shipyard._stats))
-	var metrics_before := var_to_str(panel_metrics)
+	var metrics_before := var_to_str((editor.stats.get("geometry", {}) as Dictionary).get("panel_metrics", {}))
 	var pick_centers_before := _runtime_panel_pick_centers(editor)
-	var base_shell_origins := {}
-	for raw_id in closed_panels.keys():
-		base_shell_origins[str(raw_id)] = (closed_panels[raw_id] as Node3D).transform.origin
-	var stationary_panels := {}
-	var closed_panel_nodes: Dictionary = closed_result.get("panel_nodes", {})
-	for raw_id in closed_panel_nodes.keys():
-		var holder_node = closed_panel_nodes[raw_id]
-		if holder_node is Node3D and not bool((holder_node as Node3D).get_meta("shell", false)):
-			stationary_panels[str(raw_id)] = (holder_node as Node3D).transform.origin
+	editor.set_explode_amount(0.7)
+	editor.set_explode_enabled(true)
+	editor._update_hover(target_panel_screen)
+	await get_tree().process_frame
+	var stable_panel_holder = editor.get_visual_result().get("panel_nodes", {}).get(target_panel_id, null)
+	var stable_instance_id: int = int(stable_panel_holder.get_instance_id()) if stable_panel_holder is Node else 0
+	await get_tree().create_timer(0.45).timeout
 
-	editor.set_explode_amount(0.5)
-	var exploded_result: Dictionary = editor.get_visual_result()
-	var exploded_panels: Dictionary = _runtime_shell_panel_holders(exploded_result)
-	var displacement_ok := not exploded_panels.is_empty() and exploded_panels.size() == base_shell_origins.size()
-	for raw_id in exploded_panels.keys():
+	var exposed_result: Dictionary = editor.get_visual_result()
+	var exposed_panels: Dictionary = _runtime_shell_panel_holders(exposed_result)
+	var local_count := 0
+	var moved_count := 0
+	var lateral_ok := false
+	var displacement_ok := exposed_panels.size() == closed_panels.size() and not exposed_panels.is_empty()
+	var exposed_opaque_ok := true
+	var stable_after = exposed_result.get("panel_nodes", {}).get(target_panel_id, null)
+	var stable_after_id: int = int(stable_after.get_instance_id()) if stable_after is Node else 0
+	var displaced_holder_stable: bool = stable_instance_id != 0 and stable_after_id == stable_instance_id
+	for raw_id in exposed_panels.keys():
 		var panel_id := str(raw_id)
-		var holder: Node3D = exploded_panels[panel_id]
+		var holder: Node3D = exposed_panels[panel_id]
+		var material := _runtime_panel_material(holder)
+		if material == null or material.albedo_color.a < 0.999 or material.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
+			exposed_opaque_ok = false
+		var rest_position: Vector3 = base_shell_origins.get(panel_id, holder.transform.origin)
+		var delta: Vector3 = holder.transform.origin - rest_position
 		var normal: Vector3 = holder.get_meta("explode_normal", Vector3.ZERO)
-		var actual_delta: Vector3 = holder.transform.origin - (base_shell_origins.get(panel_id, Vector3.ZERO) as Vector3)
-		if not actual_delta.is_equal_approx(normal * 0.5) or absf(float(holder.get_meta("explode_offset", 0.0)) - 0.5) > 0.001:
+		var weight := float(editor._panel_exposure_weights.get(panel_id, 0.0))
+		if weight > 0.01:
+			local_count += 1
+			if delta.length() > 0.02:
+				moved_count += 1
+			if delta.dot(normal.normalized()) <= 0.0:
+				displacement_ok = false
+			if delta.cross(normal.normalized()).length() > 0.005:
+				lateral_ok = true
+		elif delta.length() > 0.01:
 			displacement_ok = false
-	var exploded_panel_nodes: Dictionary = exploded_result.get("panel_nodes", {})
-	for raw_id in stationary_panels.keys():
-		var stationary_holder = exploded_panel_nodes.get(str(raw_id), null)
-		if stationary_holder is Node3D and not (stationary_holder as Node3D).transform.origin.is_equal_approx(stationary_panels[raw_id] as Vector3):
-			displacement_ok = false
-	_check(displacement_ok, "Explode slider moves shell rendering outward along each panel normal while interior panels stay put.")
-
+	var target_weight := float(editor._panel_exposure_weights.get(target_panel_id, 0.0))
+	var all_panel_nodes: Dictionary = exposed_result.get("panel_nodes", {})
+	for raw_id in all_panel_nodes.keys():
+		var holder_node = all_panel_nodes[raw_id]
+		if holder_node is Node3D and not bool((holder_node as Node3D).get_meta("shell", false)):
+			var interior_material := _runtime_panel_material(holder_node)
+			if interior_material == null or interior_material.albedo_color.a < 0.999 or interior_material.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
+				exposed_opaque_ok = false
+	_check(
+		displacement_ok and local_count > 0 and local_count < exposed_panels.size()
+		and moved_count >= local_count and lateral_ok and target_weight > 0.9,
+		"Cursor proximity opens a local opaque window of shell panels with normal lift and lateral peel."
+	)
+	_check(exposed_opaque_ok, "Pointer-driven explosion keeps shell and interior panels fully opaque.")
+	_check(displaced_holder_stable, "Pointer-driven explosion animates existing panel nodes without rebuilding meshes.")
 	_check(
 		BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) == blueprint_before
 		and var_to_str(editor.design.panels) == design_panels_before
@@ -936,9 +957,69 @@ func _run_view_mode_runtime_checks(main) -> void:
 		and var_to_str((editor.stats.get("geometry", {}) as Dictionary).get("panel_metrics", {})) == metrics_before
 		and var_to_str(_runtime_panel_pick_centers(editor)) == var_to_str(pick_centers_before)
 		and not bool(shipyard._dirty),
-		"Explosion is visual-only: blueprint, panel geometry, pick centers, and statistics stay unchanged."
+		"Pointer-driven explosion is visual-only: blueprint, panel geometry, pick centers, and statistics stay unchanged."
 	)
-	editor.set_explode_amount(0.0)
+	var displaced_mapped := 0
+	for raw_id in exposed_panels.keys():
+		var panel_id := str(raw_id)
+		if float(editor._panel_exposure_weights.get(panel_id, 0.0)) <= 0.9:
+			continue
+		var moved_holder: Node3D = exposed_panels[panel_id]
+		var moved_screen := editor._camera.unproject_position(_runtime_holder_world_center(moved_holder))
+		if not _runtime_screen_in_viewport(editor, moved_screen):
+			continue
+		var moved_hit: Dictionary = editor.hit_test(moved_screen)
+		if str(moved_hit.get("type", "")) == "panel" and str(moved_hit.get("id", "")) == panel_id:
+			displaced_mapped += 1
+	_check(displaced_mapped >= 1, "Displaced local shell panels remain pickable and map back to their panel IDs.")
+
+	editor._update_hover(empty_screen)
+	await get_tree().create_timer(0.65).timeout
+	var closed_after := _runtime_shell_panel_holders(editor.get_visual_result())
+	var closed_restored_ok := closed_after.size() == closed_panels.size() and not closed_after.is_empty()
+	for raw_id in closed_after.keys():
+		var panel_id := str(raw_id)
+		var holder: Node3D = closed_after[panel_id]
+		if holder.transform.origin.distance_to(base_shell_origins.get(panel_id, holder.transform.origin) as Vector3) > 0.01:
+			closed_restored_ok = false
+	_check(closed_restored_ok, "Moving the pointer away smoothly returns opaque shell panels to their closed rest pose.")
+
+	editor.set_camera_preset("top")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var top_empty_screen := _runtime_find_empty_screen(editor)
+	editor.set_explode_amount(0.7)
+	editor.set_explode_enabled(true)
+	var top_panel_id := ""
+	var top_rest_screen := Vector2(-1.0, -1.0)
+	for panel_id in panel_ids:
+		var holder: Node3D = closed_after.get(panel_id, null)
+		if holder == null:
+			continue
+		var screen := editor._camera.unproject_position(_runtime_holder_world_center(holder))
+		if not _runtime_screen_in_viewport(editor, screen):
+			continue
+		var hit: Dictionary = editor.hit_test(screen)
+		if str(hit.get("type", "")) == "panel" and str(hit.get("id", "")) == panel_id:
+			top_panel_id = panel_id
+			top_rest_screen = screen
+			break
+	var top_movement_ok := false
+	if not top_panel_id.is_empty():
+		editor._update_hover(top_rest_screen)
+		await get_tree().create_timer(0.45).timeout
+		var top_holder = editor.get_visual_result().get("panel_nodes", {}).get(top_panel_id, null)
+		if top_holder is Node3D:
+			var top_moved_screen := editor._camera.unproject_position(_runtime_holder_world_center(top_holder))
+			top_movement_ok = top_moved_screen.distance_to(top_rest_screen) > 0.75
+	_check(top_movement_ok, "Local explosion creates visible screen-space separation in orthographic top view.")
+	if top_empty_screen.x >= 0.0:
+		editor._update_hover(top_empty_screen)
+	else:
+		editor._on_viewport_mouse_exited()
+	await get_tree().create_timer(0.55).timeout
+	editor.set_camera_preset("hero")
+	await get_tree().process_frame
 
 	RosterStore.set_shipyard_view_prefs({}, true)
 	var legacy_view_blueprint := BlueprintSerializer.create_empty_blueprint("kestrel_corvette", Catalog.shipbuilding)
@@ -947,9 +1028,9 @@ func _run_view_mode_runtime_checks(main) -> void:
 	await get_tree().process_frame
 	await get_tree().process_frame
 	_check(
-		not bool(editor.design.volumetric) and not editor.xray_enabled
+		not bool(editor.design.volumetric) and not editor.explode_enabled
 		and absf(editor.explode_amount) < 0.001
-		and not shipyard._xray_checkbox.button_pressed
+		and not shipyard._explode_checkbox.button_pressed
 		and absf(float(shipyard._explode_slider.value)) < 0.001,
 		"Non-volumetric legacy designs default to closed opaque view with zero explosion."
 	)
@@ -957,14 +1038,14 @@ func _run_view_mode_runtime_checks(main) -> void:
 	shipyard._select_hull("bastion_frigate")
 	await get_tree().process_frame
 	await get_tree().process_frame
-	var volumetric_default_xray := editor.xray_enabled
-	shipyard._xray_checkbox.button_pressed = false
+	var volumetric_default_explode := editor.explode_enabled
+	shipyard._explode_checkbox.button_pressed = false
 	await get_tree().process_frame
 	var off_prefs := RosterStore.get_shipyard_view_prefs()
 	var toggled_off_ok := (
-		volumetric_default_xray and not editor.xray_enabled
-		and not bool(off_prefs.get("xray", true))
-		and bool(off_prefs.get("xray_user_set", false))
+		volumetric_default_explode and not editor.explode_enabled
+		and not bool(off_prefs.get("explode_enabled", true))
+		and bool(off_prefs.get("explode_enabled_user_set", false))
 	)
 	shipyard._explode_slider.value = 0.75
 	await get_tree().process_frame
@@ -977,25 +1058,33 @@ func _run_view_mode_runtime_checks(main) -> void:
 	RosterStore.reload_all()
 	var reloaded_prefs := RosterStore.get_shipyard_view_prefs()
 	var persisted_ok := (
-		not bool(reloaded_prefs.get("xray", true))
+		not bool(reloaded_prefs.get("explode_enabled", true))
 		and absf(float(reloaded_prefs.get("explode", 0.0)) - 0.75) < 0.001
-		and bool(reloaded_prefs.get("xray_user_set", false))
+		and bool(reloaded_prefs.get("explode_enabled_user_set", false))
 		and bool(reloaded_prefs.get("explode_user_set", false))
 	)
 	shipyard._apply_view_preferences(true)
 	var applied_ok: bool = (
-		not editor.xray_enabled
+		not editor.explode_enabled
 		and absf(editor.explode_amount - 0.75) < 0.001
-		and not shipyard._xray_checkbox.button_pressed
+		and not shipyard._explode_checkbox.button_pressed
 		and absf(float(shipyard._explode_slider.value) - 0.75) < 0.001
 	)
-	_check(toggled_off_ok and slider_ok and persisted_ok and applied_ok, "X-ray checkbox and explode slider persist across sessions through RosterStore session storage.")
+	_check(toggled_off_ok and slider_ok and persisted_ok and applied_ok, "Explode toggle and travel slider persist across sessions through RosterStore session storage.")
 
-	shipyard._xray_checkbox.button_pressed = true
+	shipyard._explode_checkbox.button_pressed = true
 	await get_tree().process_frame
 	RosterStore.reload_all()
 	shipyard._apply_view_preferences(true)
-	_check(editor.xray_enabled and shipyard._xray_checkbox.button_pressed, "Persisted X-ray enabled state restores across sessions.")
+	_check(editor.explode_enabled and shipyard._explode_checkbox.button_pressed, "Persisted pointer explosion state restores across sessions.")
+	RosterStore.set_shipyard_view_prefs({"xray": true, "xray_user_set": true, "explode": 0.5}, true)
+	var migrated_prefs := RosterStore.get_shipyard_view_prefs()
+	_check(
+		bool(migrated_prefs.get("explode_enabled", false))
+		and bool(migrated_prefs.get("explode_enabled_user_set", false))
+		and absf(float(migrated_prefs.get("explode", 0.0)) - 0.5) < 0.001,
+		"Legacy X-ray session preferences migrate to the pointer explosion setting."
+	)
 	RosterStore.set_shipyard_view_prefs({}, true)
 
 func _run_picking_and_subsystem_runtime_checks(main) -> void:
@@ -1010,8 +1099,9 @@ func _run_picking_and_subsystem_runtime_checks(main) -> void:
 	editor.set_tool(ShipyardEditor.TOOL_SELECT)
 	editor.set_port_overlay_enabled(false)
 	editor.clear_selection()
-	editor.set_xray_enabled(false)
+	editor.set_explode_enabled(false)
 	editor.set_explode_amount(0.0)
+	await get_tree().process_frame
 	await get_tree().process_frame
 	var empty_screen := _runtime_find_empty_screen(editor)
 	_check(empty_screen.x >= 0.0, "Editor viewport exposes empty space for selection clearing checks.")
@@ -1031,11 +1121,8 @@ func _run_picking_and_subsystem_runtime_checks(main) -> void:
 		module_ids.append(str(raw_id))
 	module_ids.sort()
 
-	# Closed mode must not pick an enclosed interior module; X-ray picks it directly.
-	var interior_id := ""
-	var interior_screen := Vector2(-1.0, -1.0)
-	var interior_closed_hit := {}
-	var interior_xray_hit := {}
+	# Closed mode shields enclosed modules; local pointer explosion exposes them.
+	var interior_candidates: Array[Dictionary] = []
 	for module_id in module_ids:
 		var entry: Dictionary = resolved_by_id.get(module_id, {})
 		if str(entry.get("exposure", "")) != "internal":
@@ -1043,18 +1130,40 @@ func _run_picking_and_subsystem_runtime_checks(main) -> void:
 		var screen := _runtime_module_screen(editor, module_id)
 		if not _runtime_screen_in_viewport(editor, screen):
 			continue
-		editor.set_xray_enabled(false)
 		var closed_hit: Dictionary = editor.hit_test(screen)
-		editor.set_xray_enabled(true)
-		var xray_hit: Dictionary = editor.hit_test(screen)
-		editor.set_xray_enabled(false)
-		if str(xray_hit.get("type", "")) == "module" and str(xray_hit.get("id", "")) == module_id \
-				and not closed_hit.is_empty() \
-				and not (str(closed_hit.get("type", "")) == "module" and str(closed_hit.get("id", "")) == module_id):
-			interior_id = module_id
-			interior_screen = screen
-			interior_closed_hit = closed_hit
-			interior_xray_hit = xray_hit
+		if closed_hit.is_empty() or (str(closed_hit.get("type", "")) == "module" and str(closed_hit.get("id", "")) == module_id):
+			continue
+		var probe: Dictionary = editor._rest_shell_probe(screen)
+		if probe.is_empty():
+			continue
+		interior_candidates.append({
+			"id": module_id,
+			"screen": screen,
+			"closed_hit": closed_hit,
+			"panel_id": str(probe.get("panel_id", ""))
+		})
+	var interior_id := ""
+	var interior_screen := Vector2(-1.0, -1.0)
+	var interior_closed_hit := {}
+	var interior_open_hit := {}
+	var interior_panel_id := ""
+	var pick_min_weight := clampf(float(editor._panel_pointer_config().get("pick_min_weight", 0.65)), 0.0, 1.0)
+	editor.set_explode_amount(0.85)
+	editor.set_explode_enabled(true)
+	for candidate in interior_candidates:
+		var candidate_id := str(candidate.get("id", ""))
+		var candidate_screen: Vector2 = candidate.get("screen", Vector2(-1.0, -1.0))
+		editor._update_hover(candidate_screen)
+		await get_tree().create_timer(0.45).timeout
+		var open_hit: Dictionary = editor.hit_test(candidate_screen)
+		var panel_id := str(candidate.get("panel_id", ""))
+		if str(open_hit.get("type", "")) == "module" and str(open_hit.get("id", "")) == candidate_id \
+				and float(editor._panel_exposure_weights.get(panel_id, 0.0)) >= pick_min_weight:
+			interior_id = candidate_id
+			interior_screen = candidate_screen
+			interior_closed_hit = candidate.get("closed_hit", {})
+			interior_open_hit = open_hit
+			interior_panel_id = panel_id
 			break
 	var closed_blocked_by_shell := false
 	if not interior_closed_hit.is_empty():
@@ -1068,21 +1177,25 @@ func _run_picking_and_subsystem_runtime_checks(main) -> void:
 			var closed_exposure := str(closed_entry.get("exposure", ""))
 			closed_blocked_by_shell = closed_exposure == "through_hull" or closed_exposure == "external"
 	_check(
-		not interior_id.is_empty() and closed_blocked_by_shell
-		and str(interior_xray_hit.get("type", "")) == "module"
-		and str(interior_xray_hit.get("id", "")) == interior_id,
-		"Closed mode shields enclosed components behind the shell while X-ray mode picks the same interior module directly."
+		not interior_id.is_empty() and closed_blocked_by_shell and not interior_panel_id.is_empty()
+		and str(interior_open_hit.get("type", "")) == "module"
+		and str(interior_open_hit.get("id", "")) == interior_id,
+		"Closed mode shields enclosed components behind the shell while local explosion exposes the same module to picking."
 	)
-	if interior_screen.x >= 0.0:
+	if not interior_id.is_empty():
 		editor._update_hover(interior_screen)
 		_check(
 			editor.get_hovered_subsystem().is_empty() or editor.hover_type == "module",
-			"Interior module hover state stays consistent with the active view mode."
+			"Interior module hover state stays consistent with the opened shell window."
 		)
-		editor._update_hover(empty_screen)
+	editor.set_explode_enabled(false)
+	editor.set_explode_amount(0.0)
+	editor._update_hover(empty_screen)
+	if not interior_id.is_empty():
+		await get_tree().create_timer(0.65).timeout
 
 	# Exposed surface modules remain directly pickable in closed mode at their protruding geometry.
-	editor.set_xray_enabled(false)
+	editor.set_explode_enabled(false)
 	editor.set_explode_amount(0.0)
 	editor._update_hover(empty_screen)
 	var exposed_module_id := ""
@@ -1149,40 +1262,6 @@ func _run_picking_and_subsystem_runtime_checks(main) -> void:
 		panel_toggle_ok = selected_once and cleared_on_repeat and selected_again and cleared_on_empty
 	_check(panel_toggle_ok, "Selecting a shell panel then clicking it again (or clicking empty space) clears selection.")
 
-	# Exploded shell visuals still map back to their underlying panel IDs.
-	editor.clear_selection()
-	editor._update_hover(empty_screen)
-	editor.set_xray_enabled(false)
-	editor.set_explode_amount(0.0)
-	var base_panel_screens := {}
-	var base_panel_nodes: Dictionary = editor.get_visual_result().get("panel_nodes", {})
-	for raw_pid in base_panel_nodes.keys():
-		var holder = base_panel_nodes[raw_pid]
-		if holder is Node3D and bool((holder as Node3D).get_meta("shell", false)):
-			base_panel_screens[str(raw_pid)] = editor._camera.unproject_position(_runtime_holder_world_center(holder as Node3D))
-	editor.set_explode_amount(0.75)
-	var exploded_panel_nodes: Dictionary = editor.get_visual_result().get("panel_nodes", {})
-	var displaced_mapped := 0
-	var displaced_moved := 0
-	for raw_pid in exploded_panel_nodes.keys():
-		var panel_id := str(raw_pid)
-		var holder = exploded_panel_nodes[raw_pid]
-		if not (holder is Node3D) or not bool((holder as Node3D).get_meta("shell", false)):
-			continue
-		var displaced_screen := editor._camera.unproject_position(_runtime_holder_world_center(holder as Node3D))
-		if not _runtime_screen_in_viewport(editor, displaced_screen):
-			continue
-		if base_panel_screens.has(panel_id) and displaced_screen.distance_to(base_panel_screens[panel_id] as Vector2) > 1.0:
-			displaced_moved += 1
-		var hit: Dictionary = editor.hit_test(displaced_screen)
-		if str(hit.get("type", "")) == "panel" and str(hit.get("id", "")) == panel_id:
-			displaced_mapped += 1
-	_check(
-		displaced_moved >= 4 and displaced_mapped >= 4,
-		"Displaced exploded shell visuals remain pickable and map back to the original panel IDs."
-	)
-	editor.set_explode_amount(0.0)
-
 	# Subsystem definitions and data-driven membership.
 	var subsystem_data: Dictionary = Catalog.shipbuilding.get("subsystems", {})
 	var subsystem_order_data: Array = subsystem_data.get("order", [])
@@ -1212,29 +1291,47 @@ func _run_picking_and_subsystem_runtime_checks(main) -> void:
 	_check(subsystem_labels_ok and membership_ok, "Subsystem order, labels, and membership resolve from data-driven definitions.")
 
 	# Hovering a module highlights its subsystem and dims unrelated modules.
-	editor.set_xray_enabled(true)
-	editor.set_explode_amount(0.0)
+	editor.set_explode_enabled(true)
+	editor.set_explode_amount(0.85)
 	editor.clear_selection()
 	editor._update_hover(empty_screen)
 	await get_tree().process_frame
 	var hovered_module_id := ""
 	var hovered_screen := Vector2(-1.0, -1.0)
 	var hovered_subsystem := ""
+	var open_candidate := {}
 	for module_id in module_ids:
 		var screen := _runtime_module_screen(editor, module_id)
 		if not _runtime_screen_in_viewport(editor, screen):
 			continue
-		var hit: Dictionary = editor.hit_test(screen)
-		if str(hit.get("type", "")) != "module":
-			continue
-		var candidate_id := str(hit.get("id", ""))
-		var candidate_subsystem := editor.get_module_subsystem(candidate_id)
+		var candidate_subsystem := editor.get_module_subsystem(module_id)
 		if candidate_subsystem.is_empty() or editor.get_modules_in_subsystem(candidate_subsystem).size() < 2:
 			continue
-		hovered_module_id = candidate_id
-		hovered_subsystem = candidate_subsystem
-		hovered_screen = screen
-		break
+		var hit: Dictionary = editor.hit_test(screen)
+		if str(hit.get("type", "")) == "module" and str(hit.get("id", "")) == module_id:
+			hovered_module_id = module_id
+			hovered_subsystem = candidate_subsystem
+			hovered_screen = screen
+			open_candidate = {}
+			break
+		if open_candidate.is_empty() and not editor._rest_shell_probe(screen).is_empty():
+			open_candidate = {
+				"id": module_id,
+				"screen": screen,
+				"subsystem": candidate_subsystem
+			}
+	if hovered_module_id.is_empty() and not open_candidate.is_empty():
+		var candidate_id := str(open_candidate.get("id", ""))
+		var candidate_screen: Vector2 = open_candidate.get("screen", Vector2(-1.0, -1.0))
+		editor._update_hover(candidate_screen)
+		await get_tree().create_timer(0.45).timeout
+		var open_hit: Dictionary = editor.hit_test(candidate_screen)
+		if str(open_hit.get("type", "")) == "module" and str(open_hit.get("id", "")) == candidate_id:
+			hovered_module_id = candidate_id
+			hovered_subsystem = str(open_candidate.get("subsystem", ""))
+			hovered_screen = candidate_screen
+	if not hovered_module_id.is_empty():
+		editor._update_hover(empty_screen)
 	var subsystem_members: Array[String] = editor.get_modules_in_subsystem(hovered_subsystem)
 	var before_nodes: Dictionary = editor.get_visual_result().get("module_nodes", {})
 	var matched_probe_id := ""
