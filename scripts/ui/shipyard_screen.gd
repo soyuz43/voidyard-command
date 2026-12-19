@@ -93,7 +93,7 @@ var _debug_button: Button
 var _network_button: Button
 var _port_button: Button
 var _silhouette_button: Button
-var _xray_checkbox: CheckBox
+var _explode_checkbox: CheckBox
 var _explode_slider: HSlider
 var _explode_value_label: Label
 var _dry_dock_button: Button
@@ -675,21 +675,21 @@ func _build_center_panel(body: HBoxContainer) -> void:
 	_silhouette_button.tooltip_text = "Toggle the filled hull-silhouette view (H). Skeleton view is the default for editing."
 	_silhouette_button.pressed.connect(_on_silhouette_pressed)
 	toolbar.add_child(_silhouette_button)
-	_xray_checkbox = CheckBox.new()
-	_xray_checkbox.text = "X-RAY [X]"
-	_xray_checkbox.tooltip_text = "Toggle low-opacity shell X-ray view (X). Reveals interior parts; closed opaque rendering is restored when off."
-	_xray_checkbox.toggled.connect(_on_xray_toggled)
-	toolbar.add_child(_xray_checkbox)
+	_explode_checkbox = CheckBox.new()
+	_explode_checkbox.text = "EXPLODE [E]"
+	_explode_checkbox.tooltip_text = "Toggle pointer-driven opaque shell explosion (E). Shell panels near the cursor move apart to reveal the structure underneath."
+	_explode_checkbox.toggled.connect(_on_explode_toggled)
+	toolbar.add_child(_explode_checkbox)
 	var explode_box := HBoxContainer.new()
 	explode_box.add_theme_constant_override("separation", 4)
-	explode_box.add_child(_make_label("EXPLODE", 11, UiKit.COL_MUTED))
+	explode_box.add_child(_make_label("TRAVEL", 11, UiKit.COL_MUTED))
 	_explode_slider = HSlider.new()
 	_explode_slider.min_value = 0.0
 	_explode_slider.max_value = ShipyardEditor.EXPLODE_LIMIT
 	_explode_slider.step = 0.05
 	_explode_slider.value = 0.0
 	_explode_slider.custom_minimum_size.x = 96
-	_explode_slider.tooltip_text = "Move shell panels outward along their normals for inspection. Visual only: blueprint, stats, and hit geometry stay unchanged."
+	_explode_slider.tooltip_text = "Set how far shell panels travel when the pointer opens them. Visual only: blueprint, stats, and combat geometry stay unchanged."
 	_explode_slider.value_changed.connect(_on_explode_changed)
 	explode_box.add_child(_explode_slider)
 	_explode_value_label = _make_label("0.00", 11, UiKit.COL_MUTED)
@@ -1494,9 +1494,9 @@ func _apply_view_preferences(volumetric_design: bool) -> void:
 	if _editor == null:
 		return
 	var prefs := RosterStore.get_shipyard_view_prefs()
-	var xray := bool(prefs.get("xray", false)) if bool(prefs.get("xray_user_set", false)) else volumetric_design
+	var explode_enabled := bool(prefs.get("explode_enabled", false)) if bool(prefs.get("explode_enabled_user_set", false)) else volumetric_design
 	var explode := float(prefs.get("explode", 0.0)) if bool(prefs.get("explode_user_set", false)) else (ShipyardEditor.VOLUMETRIC_EXPLODE_DEFAULT if volumetric_design else 0.0)
-	_editor.set_xray_enabled(xray)
+	_editor.set_explode_enabled(explode_enabled)
 	_editor.set_explode_amount(explode)
 	_sync_view_controls()
 
@@ -1505,24 +1505,24 @@ func _sync_view_controls() -> void:
 		return
 	var was_syncing := _syncing_ui
 	_syncing_ui = true
-	if _xray_checkbox != null:
-		_xray_checkbox.set_pressed_no_signal(_editor.xray_enabled)
+	if _explode_checkbox != null:
+		_explode_checkbox.set_pressed_no_signal(_editor.explode_enabled)
 	if _explode_slider != null:
 		_explode_slider.set_value_no_signal(_editor.explode_amount)
 	_syncing_ui = was_syncing
 	if _explode_value_label != null:
 		_explode_value_label.text = "%.2f" % _editor.explode_amount
 
-func _on_editor_view_mode_changed(_xray: bool, _explode: float) -> void:
+func _on_editor_view_mode_changed(_explode_enabled: bool, _explode_amount: float) -> void:
 	_sync_view_controls()
 
-func _on_xray_toggled(pressed: bool) -> void:
+func _on_explode_toggled(pressed: bool) -> void:
 	if _syncing_ui or _editor == null:
 		return
-	_editor.set_xray_enabled(pressed)
-	RosterStore.set_shipyard_xray(pressed)
+	_editor.set_explode_enabled(pressed)
+	RosterStore.set_shipyard_explode_enabled(pressed)
 	_sync_view_controls()
-	_status_label.text = "X-ray shell view: %s." % ("ON" if pressed else "OFF")
+	_status_label.text = "Pointer exploded shell view: %s." % ("ON" if pressed else "OFF")
 	_status_label.add_theme_color_override("font_color", UiKit.COL_ACCENT)
 
 func _on_explode_changed(value: float) -> void:
@@ -1531,7 +1531,7 @@ func _on_explode_changed(value: float) -> void:
 	_editor.set_explode_amount(value)
 	RosterStore.set_shipyard_explode(value)
 	_sync_view_controls()
-	_status_label.text = "Exploded shell view: %.2f (visual only)." % _editor.explode_amount
+	_status_label.text = "Local explode travel: %.2f (visual only)." % _editor.explode_amount
 	_status_label.add_theme_color_override("font_color", UiKit.COL_ACCENT)
 
 func _on_camera_preset_pressed(preset_name: String) -> void:
@@ -2106,9 +2106,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	elif key_event.keycode == KEY_H:
 		_on_silhouette_pressed()
 		get_viewport().set_input_as_handled()
-	elif key_event.keycode == KEY_X:
-		if _xray_checkbox != null:
-			_xray_checkbox.button_pressed = not _xray_checkbox.button_pressed
+	elif key_event.keycode == KEY_E:
+		if _explode_checkbox != null:
+			_explode_checkbox.button_pressed = not _explode_checkbox.button_pressed
 		get_viewport().set_input_as_handled()
 	elif key_event.keycode == KEY_F:
 		_on_fit_camera_pressed()

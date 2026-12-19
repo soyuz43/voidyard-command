@@ -33,6 +33,8 @@ static func build(parent: Node3D, options: Dictionary) -> Dictionary:
 		"silhouette_node": null,
 		"reused": 0,
 		"rebuilt": 0,
+		"centroid": Vector3.ZERO,
+		"panel_metrics": {},
 		"bounds_min": Vector3(INF, INF, INF),
 		"bounds_max": Vector3(-INF, -INF, -INF),
 		"counts": {"girders": 0, "panels": 0, "modules": 0, "links": 0, "joints": 0, "silhouette": 0}
@@ -57,8 +59,6 @@ static func build(parent: Node3D, options: Dictionary) -> Dictionary:
 	var show_modules := bool(options.get("show_modules", true))
 	var show_networks := bool(options.get("show_networks", false))
 	var show_silhouette := bool(options.get("silhouette", false))
-	var xray := bool(options.get("xray", options.get("x_ray", false)))
-	var explode := maxf(float(options.get("explode", options.get("explode_amount", 0.0))), 0.0)
 	var visuals: Dictionary = MaterialLibraryScript.load_config(config).get("visuals", {})
 
 	var root := Node3D.new()
@@ -82,6 +82,8 @@ static func build(parent: Node3D, options: Dictionary) -> Dictionary:
 		for node_id in node_positions.keys():
 			centroid += node_positions[node_id]
 		centroid /= float(node_positions.size())
+	result["centroid"] = centroid
+	result["panel_metrics"] = panel_metrics
 
 	var material_cache: Dictionary = {}
 	result["material_cache"] = material_cache
@@ -103,7 +105,7 @@ static func build(parent: Node3D, options: Dictionary) -> Dictionary:
 		for panel_id in _sorted_keys(panel_metrics):
 			var metric: Dictionary = panel_metrics[panel_id]
 			_expand_panel_bounds(result, metric)
-			var holder := _build_panel(metric, visuals, detail, team_color, offset, centroid, material_cache, xray, explode)
+			var holder := _build_panel(metric, visuals, detail, team_color, offset, centroid, material_cache)
 			if holder == null:
 				continue
 			var selected := selection_type == "panel" and selection_id == panel_id
@@ -111,7 +113,7 @@ static func build(parent: Node3D, options: Dictionary) -> Dictionary:
 			_apply_tint_state(holder, selected, hovered, visuals)
 			root.add_child(holder)
 			result["panel_nodes"][panel_id] = holder
-			result["signatures"]["panel:" + panel_id] = _panel_signature(metric, centroid, selected, hovered, team_color, xray, explode)
+			result["signatures"]["panel:" + panel_id] = _panel_signature(metric, centroid, selected, hovered, team_color)
 			result["counts"]["panels"] = int(result["counts"]["panels"]) + 1
 			result["rebuilt"] = int(result["rebuilt"]) + 1
 
@@ -224,8 +226,6 @@ static func refresh(parent: Node3D, previous: Dictionary, options: Dictionary) -
 	var show_modules := bool(options.get("show_modules", true))
 	var show_networks := bool(options.get("show_networks", false))
 	var show_silhouette := bool(options.get("silhouette", false))
-	var xray := bool(options.get("xray", options.get("x_ray", false)))
-	var explode := maxf(float(options.get("explode", options.get("explode_amount", 0.0))), 0.0)
 	var visuals: Dictionary = MaterialLibraryScript.load_config(config).get("visuals", {})
 	var previous_signatures: Dictionary = previous.get("signatures", {})
 	var material_cache: Dictionary = previous.get("material_cache", {})
@@ -243,6 +243,8 @@ static func refresh(parent: Node3D, previous: Dictionary, options: Dictionary) -
 		for node_id in node_positions.keys():
 			centroid += node_positions[node_id]
 		centroid /= float(node_positions.size())
+	result["centroid"] = centroid
+	result["panel_metrics"] = panel_metrics
 
 	var previous_edges: Dictionary = previous.get("edge_nodes", {})
 	for edge_id in _sorted_keys(edge_metrics):
@@ -272,10 +274,10 @@ static func refresh(parent: Node3D, previous: Dictionary, options: Dictionary) -
 			_expand_panel_bounds(result, metric)
 			var selected := selection_type == "panel" and selection_id == panel_id
 			var hovered := hover_type == "panel" and hover_id == panel_id
-			var signature := _panel_signature(metric, centroid, selected, hovered, team_color, xray, explode)
+			var signature := _panel_signature(metric, centroid, selected, hovered, team_color)
 			var holder = _take_reusable_holder(previous_panels.get(panel_id, null), str(previous_signatures.get("panel:" + panel_id, "")), signature, root)
 			if holder == null:
-				holder = _build_panel(metric, visuals, detail, team_color, offset, centroid, material_cache, xray, explode)
+				holder = _build_panel(metric, visuals, detail, team_color, offset, centroid, material_cache)
 				if holder == null:
 					continue
 				_apply_tint_state(holder, selected, hovered, visuals)
@@ -557,7 +559,7 @@ static func _edge_signature(metric: Dictionary, selected: bool, hovered: bool, t
 	])
 	return "|".join(parts)
 
-static func _panel_signature(metric: Dictionary, centroid: Vector3, selected: bool, hovered: bool, team_color, xray: bool = false, explode: float = 0.0) -> String:
+static func _panel_signature(metric: Dictionary, centroid: Vector3, selected: bool, hovered: bool, team_color) -> String:
 	var parts := PackedStringArray([
 		str(metric.get("center", Vector3.ZERO)),
 		str(metric.get("half_extents", Vector3.ZERO)),
@@ -567,9 +569,7 @@ static func _panel_signature(metric: Dictionary, centroid: Vector3, selected: bo
 		str(metric.get("surface", "")),
 		str(centroid),
 		_state_signature(selected, hovered),
-		str(team_color),
-		"1" if xray else "0",
-		"%.4f" % explode
+		str(team_color)
 	])
 	return "|".join(parts)
 
@@ -773,7 +773,7 @@ static func _segment_transform(from: Vector3, to: Vector3) -> Transform3D:
 static func segment_transform(from: Vector3, to: Vector3) -> Transform3D:
 	return _segment_transform(from, to)
 
-static func _build_panel(metric: Dictionary, visuals: Dictionary, detail: String, team_color, offset: Vector3, centroid: Vector3, cache: Dictionary, xray: bool = false, explode: float = 0.0) -> Node3D:
+static func _build_panel(metric: Dictionary, visuals: Dictionary, detail: String, team_color, offset: Vector3, centroid: Vector3, cache: Dictionary) -> Node3D:
 	var half: Vector3 = metric.get("half_extents", Vector3.ZERO)
 	if half.x <= EPSILON or half.y <= EPSILON:
 		return null
@@ -789,26 +789,24 @@ static func _build_panel(metric: Dictionary, visuals: Dictionary, detail: String
 	var outward := (center - centroid).dot(normal) >= 0.0
 	var material_id := str(metric.get("material", "steel"))
 	var treatment := _material_treatment(visuals, material_id)
-	var shell_xray := xray and is_shell
-	var explode_distance := maxf(explode, 0.0) if is_shell else 0.0
-	var closed_alpha := 1.0 if is_shell else clampf(float(panel_config.get("alpha", 1.0)), 0.0, 1.0)
-	var panel_alpha := clampf(float(panel_config.get("xray_alpha", 0.14)), 0.02, 0.85) if shell_xray else closed_alpha
 	var tags: Array[String] = ["interior"]
 	if is_shell:
-		tags = ["shell", "enclosure", "xray", "cutaway", "explode", "surface_mount"]
+		tags = ["shell", "enclosure", "cutaway", "explode", "surface_mount"]
+	var rest_position := center - offset
 	var holder := Node3D.new()
 	holder.name = "Panel_%s" % panel_id
-	holder.transform = Transform3D(basis, center - offset + normal * explode_distance)
+	holder.transform = Transform3D(basis, rest_position)
 	holder.set_meta("panel_id", panel_id)
 	holder.set_meta("shell", is_shell)
 	holder.set_meta("surface", surface)
 	holder.set_meta("panel_tags", tags.duplicate())
+	holder.set_meta("rest_position", rest_position)
 	holder.set_meta("explode_normal", normal)
-	holder.set_meta("explode_offset", explode_distance)
+	holder.set_meta("explode_offset", 0.0)
 	holder.set_meta("cutaway", is_shell)
 	holder.set_meta("surface_mount", is_shell)
 	holder.set_meta("panel_span", half.y * 2.0)
-	var key := "panel|%s|%s|%s|%s|%.3f" % [material_id, str(outward), str(team_color), "xray" if shell_xray else "closed", panel_alpha]
+	var key := "panel|%s|%s|%s" % [material_id, str(outward), str(team_color)]
 	var material: StandardMaterial3D = cache.get(key, null)
 	if material == null:
 		material = StandardMaterial3D.new()
@@ -817,12 +815,9 @@ static func _build_panel(metric: Dictionary, visuals: Dictionary, detail: String
 		var color := base.lerp(tint, clampf(float(treatment.get("tint_strength", 0.3)) * 0.6, 0.0, 1.0))
 		if team_color is Color:
 			color = color.lerp(team_color, clampf(float(visuals.get("team", {}).get("tint_strength", 0.4)) * 0.8, 0.0, 1.0))
-		material.albedo_color = PaletteData.with_alpha(color, panel_alpha)
+		material.albedo_color = color
 		material.metallic = clampf(float(panel_config.get("metallic", 0.58)), 0.0, 1.0)
 		material.roughness = clampf(float(panel_config.get("roughness", 0.44)), 0.0, 1.0)
-		if material.albedo_color.a < 0.999:
-			material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-			material.cull_mode = BaseMaterial3D.CULL_DISABLED
 		cache[key] = material
 	var body := _add_box(holder, Vector3(half.x * 2.0, half_width * 2.0, thickness), Transform3D.IDENTITY, material)
 	body.set_meta("panel_id", panel_id)
@@ -830,27 +825,21 @@ static func _build_panel(metric: Dictionary, visuals: Dictionary, detail: String
 	body.set_meta("surface", surface)
 	body.set_meta("panel_tags", tags.duplicate())
 	body.set_meta("explode_normal", normal)
-	if shell_xray:
-		body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	if outward and detail == DETAIL_FULL:
 		var skin_thickness := maxf(float(panel_config.get("outer_skin_thickness", 0.014)), 0.004)
-		var skin_alpha := clampf(float(panel_config.get("xray_skin_alpha", panel_alpha * 0.75)), 0.01, 0.8) if shell_xray else 1.0
-		var skin_key := "skin|%s|%s|%.3f" % [str(team_color), "xray" if shell_xray else "closed", skin_alpha]
+		var skin_key := "skin|%s" % str(team_color)
 		var skin_material: StandardMaterial3D = cache.get(skin_key, null)
 		if skin_material == null:
 			skin_material = StandardMaterial3D.new()
 			var skin_color := PaletteData.resolve(str(panel_config.get("outer_skin_color", "palette:ship.panel.skin")), PaletteData.color("ship.panel.skin"))
 			if team_color is Color:
 				skin_color = skin_color.lerp(team_color, 0.35)
-			skin_material.albedo_color = PaletteData.with_alpha(skin_color, skin_alpha)
+			skin_material.albedo_color = skin_color
 			skin_material.metallic = 0.75
 			skin_material.roughness = 0.22
 			skin_material.emission_enabled = true
 			skin_material.emission = skin_color
-			skin_material.emission_energy_multiplier = 0.08 if shell_xray else 0.35
-			if skin_alpha < 0.999:
-				skin_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-				skin_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+			skin_material.emission_energy_multiplier = 0.35
 			cache[skin_key] = skin_material
 		var inset := 0.86
 		var skin := _add_box(holder, Vector3(half.x * 2.0 * inset, half_width * 2.0 * inset, skin_thickness), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, (thickness + skin_thickness) * 0.5)), skin_material)
@@ -859,9 +848,26 @@ static func _build_panel(metric: Dictionary, visuals: Dictionary, detail: String
 		skin.set_meta("surface", surface)
 		skin.set_meta("panel_tags", tags.duplicate())
 		skin.set_meta("explode_normal", normal)
-		if shell_xray:
-			skin.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	return holder
+
+static func apply_panel_offsets(result: Dictionary, offsets: Dictionary) -> int:
+	var applied := 0
+	var panel_nodes: Dictionary = result.get("panel_nodes", {})
+	for raw_id in panel_nodes.keys():
+		var holder = panel_nodes[raw_id]
+		if not (holder is Node3D) or not is_instance_valid(holder):
+			continue
+		var holder_node: Node3D = holder
+		if not bool(holder_node.get_meta("shell", false)):
+			continue
+		var panel_id := str(raw_id)
+		var rest_position: Vector3 = holder_node.get_meta("rest_position", holder_node.position)
+		var raw_offset = offsets.get(panel_id, Vector3.ZERO)
+		var displacement: Vector3 = raw_offset if raw_offset is Vector3 else Vector3.ZERO
+		holder_node.position = rest_position + displacement
+		holder_node.set_meta("explode_offset", displacement.length())
+		applied += 1
+	return applied
 
 static func _build_module(module: Dictionary, ordinal: int, visuals: Dictionary, detail: String, team_color, offset: Vector3, cache: Dictionary) -> Node3D:
 	var category := str(module.get("category", "utility"))

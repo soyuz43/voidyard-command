@@ -17,7 +17,7 @@ signal hover_changed(text: String)
 signal placement_feedback(message: String, valid: bool)
 signal document_revision_changed(revision: int)
 signal depth_offset_changed(value: float)
-signal view_mode_changed(xray_enabled: bool, explode_amount: float)
+signal view_mode_changed(explode_enabled: bool, explode_amount: float)
 signal placement_candidate_changed(candidate)
 
 const TOOL_SELECT := "select"
@@ -46,7 +46,7 @@ const TOOL_LABELS := {
 }
 const DEPTH_LIMIT := 8.0
 const EXPLODE_LIMIT := 2.0
-const VOLUMETRIC_EXPLODE_DEFAULT := 0.35
+const VOLUMETRIC_EXPLODE_DEFAULT := 0.55
 const PART_FLASH_DURATION := 0.16
 const VISUAL_HOLDER_MAPS := ["node_nodes", "edge_nodes", "panel_nodes", "module_nodes", "link_nodes"]
 
@@ -68,7 +68,7 @@ var selection_type: String = ""
 var selection_id: String = ""
 var debug_enabled: bool = false
 var silhouette_enabled: bool = false
-var xray_enabled: bool = false
+var explode_enabled: bool = false
 var explode_amount: float = 0.0
 var network_overlay_enabled: bool = true
 var port_overlay_enabled: bool = true
@@ -133,6 +133,13 @@ var _last_candidate_preview_signature: String = ""
 var _part_flashes: Array[Dictionary] = []
 var _last_flash_ids: Array[String] = []
 var _last_connect_flash_ids: Array[String] = []
+var _pointer_screen: Vector2 = Vector2.ZERO
+var _pointer_in_viewport: bool = false
+var _pointer_exposure_dirty: bool = false
+var _panel_target_weights: Dictionary = {}
+var _panel_target_offsets: Dictionary = {}
+var _panel_exposure_weights: Dictionary = {}
+var _panel_offsets: Dictionary = {}
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_PASS
@@ -141,7 +148,12 @@ func _ready() -> void:
 	_build_viewport()
 
 func _process(delta: float) -> void:
+	if _pointer_exposure_dirty:
+		_refresh_pointer_exposure_targets()
+		_pointer_exposure_dirty = false
+	_update_panel_exposure(delta)
 	_update_part_flashes(delta)
+	_sync_process_state()
 
 func _build_viewport() -> void:
 	var dry_dock_config: Dictionary = DryDockBuilderScript.load_config()
@@ -150,6 +162,8 @@ func _build_viewport() -> void:
 	_viewport_container.stretch = true
 	_viewport_container.mouse_filter = Control.MOUSE_FILTER_STOP
 	_viewport_container.gui_input.connect(_on_viewport_input)
+	_viewport_container.mouse_entered.connect(_on_viewport_mouse_entered)
+	_viewport_container.mouse_exited.connect(_on_viewport_mouse_exited)
 	add_child(_viewport_container)
 	_viewport = SubViewport.new()
 	_viewport.own_world_3d = true
@@ -275,13 +289,14 @@ func set_design(p_design: ShipDesign) -> void:
 	if not hover_text.is_empty():
 		hover_text = ""
 		hover_changed.emit(hover_text)
-	xray_enabled = design != null and bool(design.volumetric)
-	explode_amount = VOLUMETRIC_EXPLODE_DEFAULT if xray_enabled else 0.0
+	_reset_panel_exposure_state()
+	explode_enabled = design != null and bool(design.volumetric)
+	explode_amount = VOLUMETRIC_EXPLODE_DEFAULT if explode_enabled else 0.0
 	_rebuild_visuals()
 	_rebuild_port_indicators()
 	_fit_camera_to_design()
 	document_revision_changed.emit(_command_stack.revision)
-	view_mode_changed.emit(xray_enabled, explode_amount)
+	view_mode_changed.emit(explode_enabled, explode_amount)
 
 func set_read_only(value: bool) -> void:
 	read_only = value
@@ -292,6 +307,7 @@ func set_read_only(value: bool) -> void:
 		_set_placement_candidate(null)
 		_rebuild_port_indicators()
 	_update_status_banner()
+	_mark_pointer_exposure_dirty()
 
 func set_stats(p_stats: Dictionary) -> void:
 	stats = p_stats
@@ -304,6 +320,7 @@ func set_tool(tool: String) -> void:
 		_edge_start_node = ""
 		_clear_placement_preview()
 		_update_status_banner()
+		_mark_pointer_exposure_dirty()
 		return
 	if TOOL_LABELS.has(tool):
 		active_tool = tool
@@ -317,6 +334,7 @@ func set_tool(tool: String) -> void:
 		_rebuild_port_indicators()
 		placement_feedback.emit(_contextual_instruction(), true)
 		show_selected_part_preview()
+		_mark_pointer_exposure_dirty()
 
 func cancel_placement() -> bool:
 	if active_tool == TOOL_SELECT and _edge_start_node.is_empty() and _link_start_port.is_empty():
@@ -330,6 +348,7 @@ func cancel_placement() -> bool:
 	_update_status_banner()
 	_rebuild_port_indicators()
 	placement_feedback.emit("Placement cancelled. Selection mode restored.", true)
+	_mark_pointer_exposure_dirty()
 	return true
 
 func is_placement_active() -> bool:
@@ -1067,14 +1086,17 @@ func _grid_point(u: float, v: float) -> Vector3:
 func orbit_camera(delta_x: float, delta_y: float) -> void:
 	if _camera != null:
 		_camera.orbit(delta_x, delta_y)
+	_mark_pointer_exposure_dirty()
 
 func pan_camera(delta_x: float, delta_y: float) -> void:
 	if _camera != null:
 		_camera.pan(delta_x, delta_y)
+	_mark_pointer_exposure_dirty()
 
 func zoom_camera(wheel_amount: float) -> void:
 	if _camera != null:
 		_camera.zoom(wheel_amount)
+	_mark_pointer_exposure_dirty()
 
 func fit_camera_to_design() -> void:
 	_fit_camera_to_design()
@@ -1283,10 +1305,12 @@ func _fit_camera_to_design() -> void:
 		_has_dry_dock_bounds
 	)
 	_camera.fit_to_bounds(dry_dock_enabled and _has_dry_dock_bounds)
+	_mark_pointer_exposure_dirty()
 
 func _on_viewport_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mouse_button: InputEventMouseButton = event
+		_record_pointer_position(mouse_button.position, true)
 		var pan_modifier := mouse_button.shift_pressed or mouse_button.alt_pressed
 		if mouse_button.button_index == MOUSE_BUTTON_RIGHT:
 			_right_mouse_down = mouse_button.pressed
@@ -1301,17 +1325,20 @@ func _on_viewport_input(event: InputEvent) -> void:
 				_dragging_orbit = true
 				_dragging_pan = false
 			_last_mouse = mouse_button.position
+			_mark_pointer_exposure_dirty()
 			_viewport_container.accept_event()
 			return
 		if mouse_button.button_index == MOUSE_BUTTON_LEFT and pan_modifier:
 			_left_pan_active = mouse_button.pressed
 			_dragging_pan = mouse_button.pressed
 			_last_mouse = mouse_button.position
+			_mark_pointer_exposure_dirty()
 			_viewport_container.accept_event()
 			return
 		if mouse_button.button_index == MOUSE_BUTTON_LEFT and not mouse_button.pressed and _left_pan_active:
 			_left_pan_active = false
 			_dragging_pan = false
+			_mark_pointer_exposure_dirty()
 			_viewport_container.accept_event()
 			return
 		if mouse_button.pressed and (mouse_button.button_index == MOUSE_BUTTON_WHEEL_UP or mouse_button.button_index == MOUSE_BUTTON_WHEEL_DOWN):
@@ -1329,6 +1356,7 @@ func _on_viewport_input(event: InputEvent) -> void:
 			_viewport_container.accept_event()
 	elif event is InputEventMouseMotion:
 		var motion: InputEventMouseMotion = event
+		_record_pointer_position(motion.position, true)
 		if _dragging_orbit:
 			orbit_camera(motion.relative.x, motion.relative.y)
 		elif _dragging_pan:
@@ -1336,7 +1364,21 @@ func _on_viewport_input(event: InputEvent) -> void:
 		else:
 			_update_hover(motion.position)
 		_last_mouse = motion.position
+		_mark_pointer_exposure_dirty()
 		_viewport_container.accept_event()
+
+func _on_viewport_mouse_entered() -> void:
+	_pointer_in_viewport = true
+	_mark_pointer_exposure_dirty()
+
+func _on_viewport_mouse_exited() -> void:
+	_pointer_in_viewport = false
+	_mark_pointer_exposure_dirty()
+
+func _record_pointer_position(screen_position: Vector2, in_viewport: bool = true) -> void:
+	_pointer_screen = screen_position
+	_pointer_in_viewport = in_viewport
+	_mark_pointer_exposure_dirty()
 
 func _handle_left_click(screen_position: Vector2) -> void:
 	if design == null:
@@ -1539,6 +1581,233 @@ func _hit_test_placement(screen_position: Vector2) -> Dictionary:
 		return {"type": "module", "id": best_module}
 	return {}
 
+func _panel_pointer_config() -> Dictionary:
+	return config.get("visuals", {}).get("panel", {}).get("pointer_explode", {})
+
+func _can_pointer_explode() -> bool:
+	return (
+		design != null
+		and explode_enabled
+		and explode_amount > 0.0001
+		and _pointer_in_viewport
+		and not _dragging_orbit
+		and not _dragging_pan
+		and not _left_pan_active
+		and not silhouette_enabled
+		and (active_tool == TOOL_SELECT or active_tool == TOOL_DELETE)
+	)
+
+func _mark_pointer_exposure_dirty() -> void:
+	_pointer_exposure_dirty = true
+	_sync_process_state()
+
+func _reset_panel_exposure_state() -> void:
+	_panel_target_weights.clear()
+	_panel_target_offsets.clear()
+	_panel_exposure_weights.clear()
+	_panel_offsets.clear()
+	_pointer_in_viewport = false
+	_pointer_exposure_dirty = false
+	_sync_process_state()
+
+func _has_active_panel_exposure() -> bool:
+	return not _panel_target_weights.is_empty() or not _panel_exposure_weights.is_empty() or not _panel_offsets.is_empty()
+
+func _sync_process_state() -> void:
+	set_process(not _part_flashes.is_empty() or _pointer_exposure_dirty or _has_active_panel_exposure())
+
+func _rest_shell_probe(screen_position: Vector2) -> Dictionary:
+	if _camera == null or _last_visual_result.is_empty():
+		return {}
+	var ship_holder = _last_visual_result.get("holder", null)
+	if not (ship_holder is Node3D) or not is_instance_valid(ship_holder):
+		return {}
+	var panel_metrics: Dictionary = _last_visual_result.get("panel_metrics", {})
+	if panel_metrics.is_empty():
+		return {}
+	var world_origin := _camera.project_ray_origin(screen_position)
+	var world_direction := _camera.project_ray_normal(screen_position)
+	if world_direction.length_squared() <= 0.000001:
+		return {}
+	world_direction = world_direction.normalized()
+	var ship_transform: Transform3D = (ship_holder as Node3D).global_transform.affine_inverse()
+	var origin := ship_transform * world_origin
+	var direction := (ship_transform.basis * world_direction).normalized()
+	var panel_ids: Array = panel_metrics.keys()
+	panel_ids.sort()
+	var best := {}
+	var best_distance := INF
+	for raw_id in panel_ids:
+		var metric: Dictionary = panel_metrics[raw_id]
+		if not bool(metric.get("shell", false)):
+			continue
+		var hit := _raycast_panel_metric(metric, origin, direction)
+		if hit.is_empty():
+			continue
+		var distance := float(hit.get("distance", INF))
+		var panel_id := str(raw_id)
+		if distance < best_distance - 0.0001 or (absf(distance - best_distance) <= 0.0001 and panel_id < str(best.get("panel_id", panel_id))):
+			best_distance = distance
+			best = {
+				"panel_id": panel_id,
+				"distance": distance,
+				"point": hit.get("position", origin + direction * distance),
+				"metric": metric
+			}
+	return best
+
+func _raycast_panel_metric(metric: Dictionary, origin: Vector3, direction: Vector3) -> Dictionary:
+	var half_extents: Vector3 = metric.get("half_extents", Vector3.ZERO)
+	if half_extents.x <= 0.000001 or half_extents.y <= 0.000001 or half_extents.z <= 0.000001:
+		return {}
+	var metric_basis: Basis = (metric.get("basis", Basis.IDENTITY) as Basis).orthonormalized()
+	var center: Vector3 = metric.get("center", Vector3.ZERO)
+	var inverse := metric_basis.transposed()
+	var local_origin := inverse * (origin - center)
+	var local_direction := inverse * direction
+	var distance := _raycast_aabb_distance(local_origin, local_direction, AABB(-half_extents, half_extents * 2.0))
+	if distance < 0.0:
+		return {}
+	return {"distance": distance, "position": origin + direction * distance}
+
+func _refresh_pointer_exposure_targets() -> void:
+	var next_weights := {}
+	var next_offsets := {}
+	if not _can_pointer_explode():
+		_panel_target_weights = next_weights
+		_panel_target_offsets = next_offsets
+		_sync_process_state()
+		return
+	var ship_holder = _last_visual_result.get("holder", null)
+	if not (ship_holder is Node3D) or not is_instance_valid(ship_holder):
+		_panel_target_weights = next_weights
+		_panel_target_offsets = next_offsets
+		return
+	var probe := _rest_shell_probe(_pointer_screen)
+	if probe.is_empty():
+		_panel_target_weights = next_weights
+		_panel_target_offsets = next_offsets
+		_sync_process_state()
+		return
+	var panel_metrics: Dictionary = _last_visual_result.get("panel_metrics", {})
+	var hit_panel_id := str(probe.get("panel_id", ""))
+	var hit_metric: Dictionary = probe.get("metric", {})
+	var hit_basis: Basis = (hit_metric.get("basis", Basis.IDENTITY) as Basis).orthonormalized()
+	var hit_center: Vector3 = hit_metric.get("center", Vector3.ZERO)
+	var hit_half: Vector3 = hit_metric.get("half_extents", Vector3.ZERO)
+	var hit_point: Vector3 = probe.get("point", hit_center)
+	var hit_offset := hit_basis.transposed() * (hit_point - hit_center)
+	var hit_normal: Vector3 = hit_metric.get("normal", hit_basis.z)
+	if hit_normal.length_squared() > 0.000001:
+		hit_normal = hit_normal.normalized()
+	var surface_point := hit_center + hit_basis * Vector3(
+		clampf(hit_offset.x, -hit_half.x, hit_half.x),
+		clampf(hit_offset.y, -hit_half.y, hit_half.y),
+		0.0
+	)
+	var ship_inverse: Transform3D = (ship_holder as Node3D).global_transform.affine_inverse()
+	var camera_back := (ship_inverse.basis * _camera.global_transform.basis.z).normalized()
+	var centroid: Vector3 = _last_visual_result.get("centroid", Vector3.ZERO)
+	var pointer_config := _panel_pointer_config()
+	var radius := maxf(float(pointer_config.get("radius", 1.05)), 0.05)
+	var lateral_ratio := maxf(float(pointer_config.get("lateral_ratio", 0.35)), 0.0)
+	var panel_ids: Array = panel_metrics.keys()
+	panel_ids.sort()
+	for raw_id in panel_ids:
+		var panel_id := str(raw_id)
+		var metric: Dictionary = panel_metrics[raw_id]
+		if not bool(metric.get("shell", false)):
+			continue
+		var metric_basis: Basis = (metric.get("basis", Basis.IDENTITY) as Basis).orthonormalized()
+		var center: Vector3 = metric.get("center", Vector3.ZERO)
+		var half_extents: Vector3 = metric.get("half_extents", Vector3.ZERO)
+		var normal: Vector3 = metric.get("normal", metric_basis.z)
+		if normal.length_squared() <= 0.000001:
+			continue
+		normal = normal.normalized()
+		if panel_id != hit_panel_id and normal.dot(camera_back) <= 0.02:
+			continue
+		var local_delta := metric_basis.transposed() * (surface_point - center)
+		var planar_x := maxf(absf(local_delta.x) - half_extents.x, 0.0)
+		var planar_y := maxf(absf(local_delta.y) - half_extents.y, 0.0)
+		var planar_distance := Vector2(planar_x, planar_y).length()
+		var proximity := clampf(1.0 - planar_distance / radius, 0.0, 1.0)
+		var weight := proximity * proximity * (3.0 - 2.0 * proximity)
+		if panel_id == hit_panel_id:
+			weight = 1.0
+		if weight <= 0.001:
+			continue
+		var delta := center - surface_point
+		var tangent := delta - normal * delta.dot(normal)
+		if tangent.length_squared() <= 0.000001:
+			var radial := center - centroid
+			tangent = radial - normal * radial.dot(normal)
+		if tangent.length_squared() <= 0.000001:
+			tangent = metric_basis.x
+		tangent = tangent.normalized()
+		var displacement := (normal + tangent * lateral_ratio) * explode_amount * weight
+		next_weights[panel_id] = weight
+		next_offsets[panel_id] = displacement
+	_panel_target_weights = next_weights
+	_panel_target_offsets = next_offsets
+	_sync_process_state()
+
+func _update_panel_exposure(delta: float) -> void:
+	if delta <= 0.0:
+		return
+	var ids := {}
+	for raw_id in _panel_target_weights.keys():
+		ids[str(raw_id)] = true
+	for raw_id in _panel_exposure_weights.keys():
+		ids[str(raw_id)] = true
+	for raw_id in _panel_offsets.keys():
+		ids[str(raw_id)] = true
+	if ids.is_empty():
+		return
+	var pointer_config := _panel_pointer_config()
+	var response := maxf(float(pointer_config.get("response", 12.0)), 0.1)
+	var release := maxf(float(pointer_config.get("release", 8.0)), 0.1)
+	for raw_id in ids.keys():
+		var panel_id := str(raw_id)
+		var target_weight := float(_panel_target_weights.get(panel_id, 0.0))
+		var target_offset := Vector3.ZERO
+		var raw_target = _panel_target_offsets.get(panel_id, Vector3.ZERO)
+		if raw_target is Vector3:
+			target_offset = raw_target
+		var current_weight := float(_panel_exposure_weights.get(panel_id, 0.0))
+		var current_offset := Vector3.ZERO
+		var raw_current = _panel_offsets.get(panel_id, Vector3.ZERO)
+		if raw_current is Vector3:
+			current_offset = raw_current
+		var opening := target_weight > current_weight or target_offset.length_squared() > current_offset.length_squared()
+		var rate := response if opening else release
+		var blend := 1.0 - exp(-rate * delta)
+		current_weight = lerpf(current_weight, target_weight, blend)
+		current_offset = current_offset.lerp(target_offset, blend)
+		if absf(current_weight - target_weight) <= 0.001 and current_offset.distance_squared_to(target_offset) <= 0.000001:
+			current_weight = target_weight
+			current_offset = target_offset
+		if current_weight <= 0.001 and current_offset.length_squared() <= 0.000001:
+			_panel_exposure_weights.erase(panel_id)
+			_panel_offsets.erase(panel_id)
+		else:
+			_panel_exposure_weights[panel_id] = current_weight
+			_panel_offsets[panel_id] = current_offset
+	_apply_panel_offsets_to_visuals()
+
+func _apply_panel_offsets_to_visuals() -> void:
+	if _last_visual_result.is_empty():
+		return
+	ShipVisualBuilderScript.apply_panel_offsets(_last_visual_result, _panel_offsets)
+
+func _opened_shell_weight_at_screen(screen_position: Vector2) -> float:
+	if design == null or not explode_enabled or explode_amount <= 0.0001 or _panel_exposure_weights.is_empty():
+		return 0.0
+	var probe := _rest_shell_probe(screen_position)
+	if probe.is_empty():
+		return 0.0
+	return float(_panel_exposure_weights.get(str(probe.get("panel_id", "")), 0.0))
+
 func _pick_part_at_screen(screen_position: Vector2) -> Dictionary:
 	if _camera == null or _graph == null:
 		return {}
@@ -1555,17 +1824,9 @@ func _pick_part_at_screen(screen_position: Vector2) -> Dictionary:
 	var module_hits := _raycast_part_holders(module_nodes, origin, direction)
 	var shell_ids := _shell_panel_ids()
 	var has_shell := not shell_ids.is_empty()
-	if xray_enabled:
-		var module_id := _closest_ray_hit_id(module_hits)
-		if not module_id.is_empty():
-			return {"type": "module", "id": module_id}
-		var interior_panel := _closest_ray_hit_id(panel_hits, shell_ids, true)
-		if not interior_panel.is_empty():
-			return {"type": "panel", "id": interior_panel}
-		var shell_panel := _closest_ray_hit_id(panel_hits, shell_ids, false)
-		if not shell_panel.is_empty():
-			return {"type": "panel", "id": shell_panel}
-		return {}
+	var pointer_config := _panel_pointer_config()
+	var pick_min_weight := clampf(float(pointer_config.get("pick_min_weight", 0.65)), 0.0, 1.0)
+	var shell_open_for_pick := has_shell and _opened_shell_weight_at_screen(screen_position) >= pick_min_weight
 	var resolved_map := _resolved_module_map()
 	var rules: Dictionary = config.get("exposure_rules", {})
 	var best_kind := ""
@@ -1573,7 +1834,7 @@ func _pick_part_at_screen(screen_position: Vector2) -> Dictionary:
 	var best_distance := INF
 	for raw_module_id in module_hits.keys():
 		var module_id := str(raw_module_id)
-		if has_shell:
+		if has_shell and not shell_open_for_pick:
 			var exposure := _exposure_for_module_entry(resolved_map.get(module_id, {}), rules)
 			if exposure == "internal" or exposure == "armor":
 				continue
@@ -1584,7 +1845,7 @@ func _pick_part_at_screen(screen_position: Vector2) -> Dictionary:
 			best_id = module_id
 	for raw_panel_id in panel_hits.keys():
 		var panel_id := str(raw_panel_id)
-		if has_shell and not shell_ids.has(panel_id):
+		if has_shell and not shell_ids.has(panel_id) and not shell_open_for_pick:
 			continue
 		var distance := float((panel_hits[raw_panel_id] as Dictionary).get("distance", INF))
 		if distance < best_distance - 0.0001:
@@ -1596,10 +1857,12 @@ func _pick_part_at_screen(screen_position: Vector2) -> Dictionary:
 	return {"type": best_kind, "id": best_id}
 
 func _pick_part_center_fallback(screen_position: Vector2) -> Dictionary:
-	if xray_enabled:
-		var xray_module := _projected_module_hit(screen_position)
-		if not xray_module.is_empty():
-			return xray_module
+	var pointer_config := _panel_pointer_config()
+	var pick_min_weight := clampf(float(pointer_config.get("pick_min_weight", 0.65)), 0.0, 1.0)
+	if _opened_shell_weight_at_screen(screen_position) >= pick_min_weight:
+		var open_module := _projected_module_hit(screen_position)
+		if not open_module.is_empty():
+			return open_module
 	var best_panel := ""
 	var best_panel_distance := 12.0
 	for raw_panel in _graph.panels:
@@ -1671,6 +1934,12 @@ func _raycast_mesh_instance(mesh_instance: MeshInstance3D, origin: Vector3, dire
 	var inverse := mesh_instance.global_transform.affine_inverse()
 	var local_origin := inverse * origin
 	var local_direction := inverse.basis * direction
+	var distance := _raycast_aabb_distance(local_origin, local_direction, bounds)
+	if distance < 0.0:
+		return {}
+	return {"distance": distance, "position": origin + direction * distance}
+
+func _raycast_aabb_distance(local_origin: Vector3, local_direction: Vector3, bounds: AABB) -> float:
 	var t_min := 0.0
 	var t_max := INF
 	for axis in range(3):
@@ -1680,7 +1949,7 @@ func _raycast_mesh_instance(mesh_instance: MeshInstance3D, origin: Vector3, dire
 		var maximum := bounds.end[axis]
 		if absf(direction_value) <= 0.000001:
 			if origin_value < minimum or origin_value > maximum:
-				return {}
+				return -1.0
 			continue
 		var first := (minimum - origin_value) / direction_value
 		var second := (maximum - origin_value) / direction_value
@@ -1690,25 +1959,10 @@ func _raycast_mesh_instance(mesh_instance: MeshInstance3D, origin: Vector3, dire
 			t_min = near_value
 		t_max = minf(t_max, far_value)
 		if t_min > t_max:
-			return {}
+			return -1.0
 	if t_max < 0.0 or t_min > t_max:
-		return {}
-	return {"distance": maxf(t_min, 0.0), "position": origin + direction * maxf(t_min, 0.0)}
-
-func _closest_ray_hit_id(hits: Dictionary, filter_ids: Dictionary = {}, require_filter: bool = false) -> String:
-	var best_id := ""
-	var best_distance := INF
-	for raw_id in hits.keys():
-		var id := str(raw_id)
-		if not filter_ids.is_empty():
-			var present := filter_ids.has(id)
-			if require_filter != present:
-				continue
-		var distance := float((hits[raw_id] as Dictionary).get("distance", INF))
-		if distance < best_distance - 0.0001 or (absf(distance - best_distance) <= 0.0001 and id < best_id):
-			best_distance = distance
-			best_id = id
-	return best_id
+		return -1.0
+	return maxf(t_min, 0.0)
 
 func _shell_panel_ids() -> Dictionary:
 	var result := {}
@@ -1765,6 +2019,7 @@ func _text_array_contains(raw_values, needle: String) -> bool:
 	return false
 
 func _update_hover(screen_position: Vector2) -> void:
+	_record_pointer_position(screen_position, true)
 	var hit := hit_test(screen_position)
 	var next_text := ""
 	var next_type := ""
@@ -1883,6 +2138,7 @@ func _rebuild_visuals() -> void:
 	_update_ship_bounds_from_visuals()
 	_rebuild_dry_dock_if_needed()
 	_update_camera_bounds()
+	_apply_panel_offsets_to_visuals()
 	_apply_subsystem_highlight(get_hovered_subsystem())
 
 func _refresh_work_plane_visuals() -> void:
@@ -2411,7 +2667,7 @@ func _flash_holders(holders: Array, ids: Array[String], color: Color, energy: fl
 			"energy": energy
 		})
 	_last_flash_ids = ids.duplicate()
-	set_process(true)
+	_sync_process_state()
 
 func _collect_flash_meshes(node: Node, out: Array[MeshInstance3D]) -> void:
 	if node is MeshInstance3D:
@@ -2445,7 +2701,6 @@ func _prepare_mesh_for_flash(mesh: MeshInstance3D) -> Material:
 
 func _update_part_flashes(delta: float) -> void:
 	if _part_flashes.is_empty():
-		set_process(false)
 		return
 	var kept: Array[Dictionary] = []
 	for raw_entry in _part_flashes:
@@ -2462,8 +2717,6 @@ func _update_part_flashes(delta: float) -> void:
 		else:
 			kept.append(entry)
 	_part_flashes = kept
-	if _part_flashes.is_empty():
-		set_process(false)
 
 func _restore_part_flash(entry: Dictionary) -> void:
 	var instance = entry.get("instance", null)
@@ -2493,7 +2746,7 @@ func _clear_part_flashes() -> void:
 		if raw_entry is Dictionary:
 			_restore_part_flash(raw_entry as Dictionary)
 	_part_flashes.clear()
-	set_process(false)
+	_sync_process_state()
 
 func get_active_flash_count() -> int:
 	return _part_flashes.size()
@@ -2880,8 +3133,6 @@ func _build_ship_visuals(edge_results: Dictionary) -> void:
 		"hover_id": hover_id,
 		"show_networks": network_overlay_enabled,
 		"silhouette": silhouette_enabled,
-		"xray": xray_enabled,
-		"explode": explode_amount,
 		"metrics": _validated_geometry_metrics()
 	})
 	result["holder"] = holder
@@ -2939,14 +3190,13 @@ func _refresh_ship_visuals() -> bool:
 		"hover_id": hover_id,
 		"show_networks": network_overlay_enabled,
 		"silhouette": silhouette_enabled,
-		"xray": xray_enabled,
-		"explode": explode_amount,
 		"metrics": _validated_geometry_metrics()
 	})
 	if refreshed.is_empty() or refreshed.get("root", null) == null:
 		return false
 	refreshed["holder"] = holder
 	_last_visual_result = refreshed
+	_apply_panel_offsets_to_visuals()
 	_apply_subsystem_highlight(get_hovered_subsystem())
 	return true
 
@@ -2961,20 +3211,20 @@ func set_silhouette_enabled(value: bool) -> void:
 		silhouette_enabled = value
 		if not _refresh_ship_visuals():
 			_rebuild_visuals()
+		_mark_pointer_exposure_dirty()
 
-func is_xray_enabled() -> bool:
-	return xray_enabled
+func is_explode_enabled() -> bool:
+	return explode_enabled
 
-func toggle_xray_view() -> void:
-	set_xray_enabled(not xray_enabled)
+func toggle_explode_view() -> void:
+	set_explode_enabled(not explode_enabled)
 
-func set_xray_enabled(value: bool) -> void:
-	if xray_enabled == value:
+func set_explode_enabled(value: bool) -> void:
+	if explode_enabled == value:
 		return
-	xray_enabled = value
-	if not _refresh_ship_visuals():
-		_rebuild_visuals()
-	view_mode_changed.emit(xray_enabled, explode_amount)
+	explode_enabled = value
+	_mark_pointer_exposure_dirty()
+	view_mode_changed.emit(explode_enabled, explode_amount)
 
 func get_explode_amount() -> float:
 	return explode_amount
@@ -2984,9 +3234,8 @@ func set_explode_amount(value: float) -> void:
 	if is_equal_approx(explode_amount, normalized):
 		return
 	explode_amount = normalized
-	if not _refresh_ship_visuals():
-		_rebuild_visuals()
-	view_mode_changed.emit(xray_enabled, explode_amount)
+	_mark_pointer_exposure_dirty()
+	view_mode_changed.emit(explode_enabled, explode_amount)
 
 func _build_debug_overlay(edge_results: Dictionary) -> void:
 	var grid_config: Dictionary = config.get("visuals", {}).get("grid", {})
