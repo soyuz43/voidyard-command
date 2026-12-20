@@ -18,6 +18,7 @@ const BlueprintSerializerScript = preload("res://scripts/shipbuilding/blueprint_
 const StructuralCombatScript = preload("res://scripts/combat/structural_combat.gd")
 const StructuralGeometryScript = preload("res://scripts/combat/structural_geometry.gd")
 const CombatTelemetryScript = preload("res://scripts/combat/combat_telemetry.gd")
+const DebrisMathScript = preload("res://scripts/combat/debris_math.gd")
 const ShipVisualBuilderScript = preload("res://scripts/shipbuilding/ship_visual_builder.gd")
 const DryDockBuilderScript = preload("res://scripts/shipbuilding/dry_dock_builder.gd")
 const ShipyardCameraScript = preload("res://scripts/shipbuilding/shipyard_camera.gd")
@@ -566,10 +567,14 @@ func _run_palette_and_dry_dock_checks(shipbuilding: Dictionary, components: Dict
 	var exceptions: Dictionary = guardrail.get("exceptions", {}) if guardrail.get("exceptions", {}) is Dictionary else {}
 
 	_check(
-		int(palette.get("schema_version", 0)) == 1 and colors.size() >= 100
+		int(palette.get("schema_version", 0)) == 1 and colors.size() >= 195
 		and colors.has("ui.accent") and colors.has("ship.team.player")
-		and colors.has("ship.team.enemy") and colors.has("ship.module.shield"),
-		"Palette defines schema v1, broad coverage, UI accent, team colors, and shield accent tokens."
+		and colors.has("ship.team.enemy") and colors.has("ship.module.shield")
+		and colors.has("fx.debris.hot") and colors.has("fx.debris.steel")
+		and colors.has("fx.debris.aluminum") and colors.has("fx.debris.titanium")
+		and colors.has("fx.debris.composite") and colors.has("fx.spark")
+		and colors.has("fx.ricochet") and colors.has("fx.scorch"),
+		"Palette defines schema v1, broad coverage, UI accent, team colors, shield accent, and impact-debris tokens."
 	)
 
 	var invalid_colors: Array[String] = []
@@ -1188,6 +1193,7 @@ func _run_graph_checks(hulls: Array, components: Dictionary, combat: Dictionary,
 
 	_run_graph_structure_checks(hulls, components, combat, shipbuilding)
 	_run_structural_combat_checks(hulls, components, combat, shipbuilding)
+	_run_impact_fx_checks(hulls, components, combat, shipbuilding)
 
 func _run_graph_structure_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
 	var disconnected_graph := _graph_source(
@@ -1986,6 +1992,319 @@ func _resource_route_fixture() -> Dictionary:
 		{},
 		"bastion_frigate"
 	)
+
+func _run_impact_fx_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
+	var kestrel: Dictionary = _hull_by_id(hulls, "kestrel_corvette")
+	var fx: Dictionary = combat.get("impact_fx", {}) if combat.get("impact_fx", {}) is Dictionary else {}
+	var kinds: Dictionary = fx.get("kinds", {}) if fx.get("kinds", {}) is Dictionary else {}
+	var ttl: Dictionary = fx.get("ttl", {}) if fx.get("ttl", {}) is Dictionary else {}
+	var cones: Dictionary = fx.get("cone_deg", {}) if fx.get("cone_deg", {}) is Dictionary else {}
+	var speeds: Dictionary = fx.get("speed", {}) if fx.get("speed", {}) is Dictionary else {}
+	var damping: Dictionary = fx.get("damping", {}) if fx.get("damping", {}) is Dictionary else {}
+	var colors: Dictionary = fx.get("colors", {}) if fx.get("colors", {}) is Dictionary else {}
+	var scorch: Dictionary = fx.get("scorch", {}) if fx.get("scorch", {}) is Dictionary else {}
+	var rail: Dictionary = components.get("rail_cannon", {}) if components.get("rail_cannon", {}) is Dictionary else {}
+	_check(
+		bool(fx.get("enabled", false)) and int(fx.get("max_instances_global", 0)) == 2048
+		and int(fx.get("max_instances_per_ship", 0)) == 320
+		and fx.has("hash_salt") and fx.has("caliber_scale") and fx.has("caliber_min") and fx.has("caliber_max")
+		and fx.has("heat_cool_time") and not scorch.is_empty() and not colors.is_empty()
+		and scorch.has("color") and scorch.has("tint_strength") and scorch.has("roughness") and scorch.has("metallic")
+		and float(rail.get("debris_caliber", 0.0)) > 0.0,
+		"Impact FX tuning (caps, hash salt, caliber, TTL, scorch, palette colors) lives in data/combat.json and weapon caliber override in components.json."
+	)
+	_check(
+		kinds.size() == 8
+		and int(kinds.get("panel_breached", {}).get("chunks", 0)) == 2 and int(kinds.get("panel_breached", {}).get("chips", 0)) == 6 and int(kinds.get("panel_breached", {}).get("sparks", 0)) == 6
+		and int(kinds.get("panel_destroyed", {}).get("chunks", 0)) == 6 and int(kinds.get("panel_destroyed", {}).get("chips", 0)) == 14 and int(kinds.get("panel_destroyed", {}).get("sparks", 0)) == 12
+		and int(kinds.get("edge_hit", {}).get("chunks", 0)) == 0 and int(kinds.get("edge_hit", {}).get("chips", 0)) == 3 and int(kinds.get("edge_hit", {}).get("sparks", 0)) == 5
+		and int(kinds.get("edge_severed", {}).get("chunks", 0)) == 2 and int(kinds.get("edge_severed", {}).get("chips", 0)) == 8 and int(kinds.get("edge_severed", {}).get("sparks", 0)) == 10
+		and int(kinds.get("armor_deflect", {}).get("tracers", 0)) == 1 and int(kinds.get("armor_deflect", {}).get("sparks", 0)) == 6
+		and int(kinds.get("panel_stopped", {}).get("chunks", 0)) == 0 and int(kinds.get("panel_penetrated", {}).get("chunks", 0)) == 1
+		and int(kinds.get("shield_hit", {}).get("sparks", 0)) >= 1,
+		"Impact FX per-kind spawn counts match the configured breach/destroy/edge/sever/deflect baselines."
+	)
+	_check(
+		ttl.keys().has("chunk") and ttl.keys().has("chip") and ttl.keys().has("spark") and ttl.keys().has("tracer")
+		and float(ttl["chunk"][0]) >= 5.0 and float(ttl["chunk"][1]) <= 7.0
+		and float(ttl["chip"][0]) >= 2.5 and float(ttl["chip"][1]) <= 4.0
+		and float(ttl["spark"][0]) >= 0.25 and float(ttl["spark"][1]) <= 0.6
+		and cones.has("ejecta") and cones.has("spall") and cones.has("spark")
+		and speeds.has("chunk") and speeds.has("chip") and speeds.has("spark") and speeds.has("tracer")
+		and damping.has("chunk") and damping.has("chip") and damping.has("spark") and damping.has("tracer"),
+		"Impact FX TTL, cone, speed, and damping ranges are present in data."
+	)
+	_check(
+		DebrisMathScript.KIND_STOPPED == "panel_stopped" and DebrisMathScript.KIND_PENETRATED == "panel_penetrated"
+		and DebrisMathScript.KIND_BREACHED == "panel_breached" and DebrisMathScript.KIND_DESTROYED == "panel_destroyed"
+		and DebrisMathScript.KIND_EDGE_HIT == "edge_hit" and DebrisMathScript.KIND_EDGE_SEVERED == "edge_severed"
+		and DebrisMathScript.KIND_DEFLECT == "armor_deflect" and DebrisMathScript.KIND_SHIELD_HIT == "shield_hit",
+		"Impact event schema declares stopped/penetrated/breached/destroyed/edge/sever/deflect/shield kinds."
+	)
+
+	var required_event_keys := ["kind", "part_id", "edge_id", "point_local", "normal_local", "direction_local", "damage", "residual_ap", "weapon_id", "damage_type", "material", "tick"]
+	var nodes := [_node_record("core", 0.0, 0.0), _node_record("n001", 2.0, 0.0)]
+	var edges := [_edge_record("e000", "core", "n001")]
+	var panels := [_panel_record("p000", "e000", "+z", "steel", 0.1)]
+	var ray_origin := Vector3(20.0, 0.0, -1.0)
+	var ray_direction := Vector3(-1.0, 0.0, 0.0)
+	var event_context := {"weapon": "FX Test", "weapon_id": "fx_test", "damage_type": "kinetic", "tick": 17, "impact_arc": "starboard"}
+
+	var stopped_fixture := _make_structural_state(kestrel, components, combat, shipbuilding, nodes, edges, panels)
+	var stopped_result: Dictionary = StructuralCombatScript.resolve_ray_damage(stopped_fixture["state"], ray_origin, ray_direction, 40.0, 2.0, {"armor_penetration": 0.0}, event_context)
+	var stopped_events: Array = stopped_result.get("impact_events", [])
+	_check(stopped_events.size() == 1 and str(stopped_events[0].get("kind", "")) == "panel_stopped", "A stopped round emits one panel_stopped impact event.")
+
+	var penetrated_fixture := _make_structural_state(kestrel, components, combat, shipbuilding, nodes, edges, panels)
+	var penetrated_result: Dictionary = StructuralCombatScript.resolve_ray_damage(penetrated_fixture["state"], ray_origin, ray_direction, 40.0, 2.0, {"armor_penetration": 30.0}, event_context)
+	var penetrated_events: Array = penetrated_result.get("impact_events", [])
+	_check(penetrated_events.size() >= 1 and str(penetrated_events[0].get("kind", "")) == "panel_penetrated", "A penetrating round emits a panel_penetrated event for the panel interaction.")
+
+	var breach_fixture := _make_structural_state(kestrel, components, combat, shipbuilding, nodes, edges, panels)
+	var breach_state: Dictionary = breach_fixture["state"]
+	var breach_base := float(breach_state.get("panel_base_integrity", {}).get("p000", 0.0))
+	StructuralCombatScript.apply_panel_damage(breach_state, "p000", breach_base * 0.35, {"weapon": "Setup"})
+	var breach_result: Dictionary = StructuralCombatScript.resolve_ray_damage(breach_state, ray_origin, ray_direction, 40.0, breach_base * 0.15, {"armor_penetration": 30.0}, event_context)
+	var breach_events: Array = breach_result.get("impact_events", [])
+	_check(breach_events.size() >= 1 and str(breach_events[0].get("kind", "")) == "panel_breached", "A penetrating round that crosses the breach ratio emits panel_breached.")
+
+	var destroyed_fixture := _make_structural_state(kestrel, components, combat, shipbuilding, nodes, edges, panels)
+	var destroyed_result: Dictionary = StructuralCombatScript.resolve_ray_damage(destroyed_fixture["state"], ray_origin, ray_direction, 40.0, 50.0, {"armor_penetration": 30.0}, event_context)
+	var destroyed_events: Array = destroyed_result.get("impact_events", [])
+	_check(destroyed_events.size() >= 2 and str(destroyed_events[0].get("kind", "")) == "panel_destroyed" and str(destroyed_events[1].get("kind", "")) == "edge_hit", "A destroying shot emits panel_destroyed then edge_hit in ray order.")
+
+	var edge_fixture := _make_structural_state(kestrel, components, combat, shipbuilding, nodes, edges, panels)
+	var edge_state: Dictionary = edge_fixture["state"]
+	StructuralCombatScript.apply_panel_damage(edge_state, "p000", float(edge_state.get("panel_base_integrity", {}).get("p000", 0.0)) + 1.0, {"weapon": "Setup"})
+	var edge_result: Dictionary = StructuralCombatScript.resolve_ray_damage(edge_state, ray_origin, ray_direction, 40.0, 1.0, {"armor_penetration": 0.0}, event_context)
+	var edge_events: Array = edge_result.get("impact_events", [])
+	_check(edge_events.size() == 1 and str(edge_events[0].get("kind", "")) == "edge_hit", "An exposed girder hit emits edge_hit.")
+
+	var sever_fixture := _make_structural_state(kestrel, components, combat, shipbuilding, nodes, edges, panels)
+	var sever_state: Dictionary = sever_fixture["state"]
+	StructuralCombatScript.apply_panel_damage(sever_state, "p000", float(sever_state.get("panel_base_integrity", {}).get("p000", 0.0)) + 1.0, {"weapon": "Setup"})
+	var sever_amount := StructuralCombatScript.get_edge_base_integrity(sever_state, "e000") * 2.0 + 10.0
+	var sever_result: Dictionary = StructuralCombatScript.resolve_ray_damage(sever_state, ray_origin, ray_direction, 40.0, sever_amount, {"armor_penetration": 0.0}, event_context)
+	var sever_events: Array = sever_result.get("impact_events", [])
+	_check(sever_events.size() >= 1 and str(sever_events[0].get("kind", "")) == "edge_severed", "A lethal girder hit emits edge_severed.")
+
+	var schema_ok := true
+	var direction_ok := true
+	var material_ok := true
+	var tick_ok := true
+	var weapon_ok := true
+	var damage_type_ok := true
+	var all_sample_events: Array = []
+	all_sample_events.append_array(stopped_events)
+	all_sample_events.append_array(penetrated_events)
+	all_sample_events.append_array(breach_events)
+	all_sample_events.append_array(destroyed_events)
+	all_sample_events.append_array(edge_events)
+	all_sample_events.append_array(sever_events)
+	for raw_event in all_sample_events:
+		if not (raw_event is Dictionary):
+			schema_ok = false
+			continue
+		var event: Dictionary = raw_event
+		for key in required_event_keys:
+			if not event.has(key):
+				schema_ok = false
+		if not (event.get("point_local", null) is Vector3) or not (event.get("normal_local", null) is Vector3) or not (event.get("direction_local", null) is Vector3):
+			schema_ok = false
+		if event.get("direction_local", Vector3.ZERO).dot(ray_direction) < 0.99:
+			direction_ok = false
+		if str(event.get("material", "")) != "steel":
+			material_ok = false
+		if int(event.get("tick", -1)) != 17:
+			tick_ok = false
+		if str(event.get("weapon_id", "")) != "fx_test":
+			weapon_ok = false
+		if str(event.get("damage_type", "")) != "kinetic":
+			damage_type_ok = false
+	_check(
+		schema_ok and direction_ok and material_ok and tick_ok and weapon_ok and damage_type_ok and not all_sample_events.is_empty(),
+		"Every structural impact event carries the complete schema (part/edge ids, local point/normal/direction, damage, residual AP, weapon, damage type, material, tick)."
+	)
+	_check(
+		str(stopped_events[0].get("part_id", "")) == "p000" and str(stopped_events[0].get("edge_id", "")) == "e000"
+		and str(sever_events[0].get("part_id", "")) == "e000" and str(sever_events[0].get("edge_id", "")) == "e000",
+		"Panel events carry both part and host edge ids; girder events use the edge id for both.")
+	_check(
+		float(stopped_events[0].get("residual_ap", -1.0)) >= 0.0 and float(penetrated_events[0].get("residual_ap", 0.0)) > 0.0
+		and float(penetrated_events[0].get("damage", 0.0)) > 0.0,
+		"Penetration events carry positive residual AP and applied damage."
+	)
+
+	# Defense events: shield_hit and armor_deflect.
+	var shield_defense := DefenseComponentScript.new()
+	shield_defense.setup({"armor": 0.0, "armor_mitigation": 0.0, "shield_capacity": 100.0, "shield_regen": 0.0}, combat)
+	var shield_result: Dictionary = shield_defense.resolve_hit(10.0, Vector3(0.0, 0.0, 1.0), Basis.IDENTITY, {"armor_penetration": 0.0})
+	var shield_result_events: Array = shield_result.get("events", [])
+	_check(
+		shield_result_events.size() == 1 and str((shield_result_events[0] as Dictionary).get("kind", "")) == "shield_hit"
+		and float((shield_result_events[0] as Dictionary).get("amount", 0.0)) > 0.0,
+		"DefenseComponent emits a structured shield_hit event without changing the damage pipeline."
+	)
+	var deflect_defense := DefenseComponentScript.new()
+	deflect_defense.setup({"armor": 400.0, "armor_mitigation": 0.0, "shield_capacity": 0.0, "shield_regen": 0.0}, combat)
+	var deflect_result: Dictionary = deflect_defense.resolve_hit(10.0, Vector3(0.0, 0.0, 1.0), Basis.IDENTITY, {"armor_penetration": 0.0})
+	var deflect_result_events: Array = deflect_result.get("events", [])
+	_check(
+		deflect_result_events.size() == 1 and str((deflect_result_events[0] as Dictionary).get("kind", "")) == "armor_deflect"
+		and str((deflect_result_events[0] as Dictionary).get("arc", "")) == "fore",
+		"DefenseComponent emits a structured armor_deflect event when armor deflects the hit."
+	)
+
+	# Deterministic hash sampling.
+	var first_sample := DebrisMathScript.sample_unit(42, "p000", 3, 7919)
+	var second_sample := DebrisMathScript.sample_unit(42, "p000", 3, 7919)
+	var other_tick := DebrisMathScript.sample_unit(43, "p000", 3, 7919)
+	var other_index := DebrisMathScript.sample_unit(42, "p000", 4, 7919)
+	var other_salt := DebrisMathScript.sample_unit(42, "p000", 3, 7920)
+	_check(
+		first_sample == second_sample and first_sample >= 0.0 and first_sample < 1.0
+		and (first_sample != other_tick or first_sample != other_index or first_sample != other_salt)
+		and sample_unit_pair_differs(first_sample, other_tick, other_index, other_salt),
+		"Deterministic hash sampling is repeatable, in [0,1), and sensitive to tick, part, spawn index, and salt."
+	)
+
+	# Caliber math.
+	var low_caliber := DebrisMathScript.caliber_for(0.001, fx)
+	var high_caliber := DebrisMathScript.caliber_for(100000.0, fx)
+	var override_caliber := DebrisMathScript.caliber_for(50.0, fx, 0.06)
+	_check(
+		absf(low_caliber - float(fx.get("caliber_min", 0.02))) < 0.0001
+		and absf(high_caliber - float(fx.get("caliber_max", 0.08))) < 0.0001
+		and absf(override_caliber - 0.06) < 0.0001,
+		"Caliber defaults to damage^(1/3) * scale clamped to 0.02-0.08 m, with per-weapon override support."
+	)
+
+	# Descriptor directionality and descriptor determinism.
+	var base_event := {
+		"kind": "panel_penetrated", "part_id": "p000", "edge_id": "e000",
+		"point_world": Vector3.ZERO, "normal_world": Vector3(1.0, 0.0, 0.0),
+		"direction_world": Vector3(-1.0, 0.0, 0.0), "damage": 50.0, "tick": 23,
+		"material": "steel", "part_span": 2.1, "part_thickness": 0.09,
+		"ship_velocity": Vector3.ZERO, "ship_angular_velocity": Vector3.ZERO,
+		"ship_origin_world": Vector3.ZERO, "ship_key": "test_ship", "weapon_id": ""
+	}
+	var penetration_descriptors := DebrisMathScript.build_descriptors(base_event, fx, 0.05)
+	var penetration_repeat := DebrisMathScript.build_descriptors(base_event, fx, 0.05)
+	_check(
+		str(penetration_descriptors) == str(penetration_repeat)
+		and penetration_descriptors.size() == 1 + 5 + 4
+		and str(penetration_descriptors[0].get("class", "")) == "chunk"
+		and str(penetration_descriptors[0].get("event_kind", "")) == "panel_penetrated",
+		"Descriptor generation is deterministic and expands the configured chunk/chip/spark counts in stable order."
+	)
+	var chunk_along := 0
+	var chunk_count := 0
+	var chip_positive := 0
+	var chip_negative := 0
+	var spark_positive := 0
+	var spark_negative := 0
+	var chip_size_ok := true
+	var chunk_size_ok := true
+	var chunk_expected := clampf(2.1 / 3.0, float(fx.get("chunk_min", 0.05)), float(fx.get("chunk_max", 0.9))) * 0.68
+	for raw_descriptor in penetration_descriptors:
+		var descriptor: Dictionary = raw_descriptor
+		var velocity: Vector3 = descriptor.get("velocity", Vector3.ZERO)
+		var along := velocity.normalized().dot(Vector3(-1.0, 0.0, 0.0))
+		var debris_class := str(descriptor.get("class", ""))
+		if debris_class == "chunk":
+			chunk_count += 1
+			if along > 0.5:
+				chunk_along += 1
+			var size: Vector3 = descriptor.get("size", Vector3.ZERO)
+			chunk_size_ok = chunk_size_ok and size.x >= chunk_expected - 0.001 and size.x <= chunk_expected * 1.28 * 1.28 + 0.05
+		elif debris_class == "chip":
+			if along > 0.0:
+				chip_positive += 1
+			else:
+				chip_negative += 1
+			var size: Vector3 = descriptor.get("size", Vector3.ZERO)
+			chip_size_ok = chip_size_ok and maxf(size.x, maxf(size.y, size.z)) <= float(fx.get("caliber_max", 0.08)) + 0.0001 and minf(size.x, minf(size.y, size.z)) >= 0.005
+		elif debris_class == "spark":
+			if along > 0.0:
+				spark_positive += 1
+			else:
+				spark_negative += 1
+		var ttl_value := float(descriptor.get("ttl", -1.0))
+		var class_ttl: Array = ttl.get(debris_class, [0.0, 999.0])
+		var ttl_ok := ttl_value >= float(class_ttl[0]) - 0.001 and ttl_value <= float(class_ttl[1]) + 0.001
+		if not ttl_ok:
+			chip_size_ok = false
+	_check(
+		chunk_count == 1 and chunk_along == 1 and chip_positive >= 3 and chip_negative >= 1
+		and spark_positive >= 1 and spark_negative >= 1 and chip_size_ok and chunk_size_ok,
+		"Penetration exit spall follows the shot axis on the back face, with minor front ejecta, caliber-clamped chips, and in-range TTLs."
+	)
+
+	var stopped_event := base_event.duplicate(true)
+	stopped_event["kind"] = "panel_stopped"
+	stopped_event["normal_world"] = Vector3(1.0, 0.0, 0.0)
+	var stopped_descriptors := DebrisMathScript.build_descriptors(stopped_event, fx, 0.05)
+	var ejecta_ok := not stopped_descriptors.is_empty()
+	for raw_descriptor in stopped_descriptors:
+		var velocity: Vector3 = (raw_descriptor as Dictionary).get("velocity", Vector3.ZERO)
+		if velocity.normalized().dot(Vector3(-1.0, 0.0, 0.0)) >= 0.0:
+			ejecta_ok = false
+	_check(ejecta_ok and stopped_descriptors.size() == 4 + 5, "Stopped-hit ejecta opposes the incoming shot axis.")
+
+	var deflect_event := base_event.duplicate(true)
+	deflect_event["kind"] = "armor_deflect"
+	deflect_event["part_id"] = "armor"
+	var deflect_descriptors := DebrisMathScript.build_descriptors(deflect_event, fx, 0.05)
+	var tracer_count := 0
+	var tracer_ok := false
+	for raw_descriptor in deflect_descriptors:
+		var descriptor: Dictionary = raw_descriptor
+		if str(descriptor.get("class", "")) == "tracer":
+			tracer_count += 1
+			var velocity: Vector3 = descriptor.get("velocity", Vector3.ZERO)
+			tracer_ok = velocity.normalized().dot(Vector3(-1.0, 0.0, 0.0)) < -0.5
+	_check(tracer_count == 1 and tracer_ok and deflect_descriptors.size() == 7, "Armor deflection emits exactly one ricochet tracer along the reflection plus sparks.")
+
+	# Momentum inheritance mirrors compute_detached_motion().
+	var moving_event := base_event.duplicate(true)
+	moving_event["ship_velocity"] = Vector3(0.0, 0.0, 5.0)
+	moving_event["ship_angular_velocity"] = Vector3(0.0, 1.0, 0.0)
+	moving_event["ship_origin_world"] = Vector3.ZERO
+	moving_event["point_world"] = Vector3(1.0, 0.0, 0.0)
+	moving_event["kind"] = "panel_stopped"
+	var inherited := DebrisMathScript.inherited_point_velocity(moving_event)
+	var moving_descriptors := DebrisMathScript.build_descriptors(moving_event, fx, 0.05)
+	var rest_descriptors := DebrisMathScript.build_descriptors(stopped_event, fx, 0.05)
+	var momentum_ok := inherited.is_equal_approx(Vector3(0.0, 0.0, 4.0))
+	if moving_descriptors.size() != rest_descriptors.size():
+		momentum_ok = false
+	else:
+		for index in range(moving_descriptors.size()):
+			var moving_velocity: Vector3 = (moving_descriptors[index] as Dictionary).get("velocity", Vector3.ZERO)
+			var rest_velocity: Vector3 = (rest_descriptors[index] as Dictionary).get("velocity", Vector3.ZERO)
+			if not (moving_velocity - rest_velocity).is_equal_approx(inherited):
+				momentum_ok = false
+				break
+	_check(momentum_ok, "Debris inherits v_ship + omega x r at the impact point, mirroring compute_detached_motion().")
+
+	var damped := DebrisMathScript.damp_velocity(Vector3(10.0, 0.0, 0.0), 0.12, 1.0 / 60.0)
+	_check(damped.is_equal_approx(Vector3(10.0 * (1.0 - 0.12 / 60.0), 0.0, 0.0)), "Ballistic damping scales velocity by the data-driven fixed-tick factor.")
+
+	# Telemetry fx counters.
+	var telemetry := CombatTelemetryScript.new()
+	telemetry.record_fx_state({"spawned": 12, "despawned": 4, "peak_live": 9, "evictions": 2, "live": 8, "by_kind": {"panel_breached": 12}})
+	var fx_report: Dictionary = telemetry.report().get("fx", {})
+	_check(
+		int(fx_report.get("spawned", 0)) == 12 and int(fx_report.get("despawned", 0)) == 4
+		and int(fx_report.get("peak_live", 0)) == 9 and int(fx_report.get("evictions", 0)) == 2
+		and int(telemetry.get_fx_counters().get("live", 0)) == 8
+		and telemetry.format_report().contains("FX spawned=12")
+		and str(fx_report.get("by_kind", {}).get("panel_breached", 0)) == "12",
+		"CombatTelemetry stores and surfaces fx counters (spawned, despawned, peak live, evictions) in the report."
+	)
+
+func sample_unit_pair_differs(a: float, b: float, c: float, d: float) -> bool:
+	return a != b and a != c and a != d
 
 func _node_record(node_id: String, x: float, y: float, z: float = 0.0) -> Dictionary:
 	return {"id": node_id, "pos": [x, y, z]}

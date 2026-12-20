@@ -96,6 +96,10 @@
     "fx.island.4": "#b06a8a", "fx.island.5": "#9a7a5c",
     "fx.steering.desired": "#8fac6d", "fx.steering.velocity": "#f0e8da",
     "fx.steering.separation": "#c65d55", "fx.steering.cohesion": "#7f9d7c",
-    "fx.steering.alignment": "#d9aa4a", "fx.steering.avoidance": "#b76f8d"
+    "fx.steering.alignment": "#d9aa4a", "fx.steering.avoidance": "#b76f8d",
+    "fx.debris.hot": "#e8a24c", "fx.debris.steel": "#8f8474",
+    "fx.debris.aluminum": "#e4e0d8", "fx.debris.titanium": "#797168",
+    "fx.debris.composite": "#3a332d", "fx.spark": "#ffd48a",
+    "fx.ricochet": "#f2b45c", "fx.scorch": "#1b1715"
   }
 }

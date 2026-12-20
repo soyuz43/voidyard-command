@@ -9,6 +9,14 @@ var enabled: bool = true
 var heavy_damage_threshold: float = 70.0
 var _engagements: Dictionary = {}
 var _order: Array[String] = []
+var _fx: Dictionary = {
+	"spawned": 0,
+	"despawned": 0,
+	"peak_live": 0,
+	"evictions": 0,
+	"live": 0,
+	"by_kind": {}
+}
 
 func configure(config: Dictionary) -> void:
 	var telemetry_config: Dictionary = config.get("telemetry", {})
@@ -102,6 +110,22 @@ func record_kill(target_id: String, time: float) -> void:
 	if float(record["kill_time"]) < 0.0:
 		record["kill_time"] = time
 
+func record_fx_state(counters: Dictionary) -> void:
+	if counters.is_empty():
+		return
+	# Mutate in place and hold the shared by-kind dictionary so the per-tick
+	# sync does not allocate; report() duplicates on demand.
+	_fx["spawned"] = int(counters.get("spawned", 0))
+	_fx["despawned"] = int(counters.get("despawned", 0))
+	_fx["peak_live"] = int(counters.get("peak_live", 0))
+	_fx["evictions"] = int(counters.get("evictions", 0))
+	_fx["live"] = int(counters.get("live", 0))
+	var by_kind = counters.get("by_kind", null)
+	_fx["by_kind"] = by_kind if by_kind is Dictionary else {}
+
+func get_fx_counters() -> Dictionary:
+	return _fx.duplicate(true)
+
 func get_engagement(target_id: String) -> Dictionary:
 	var record: Dictionary = _engagements.get(target_id, {})
 	return record.duplicate(true)
@@ -110,7 +134,7 @@ func report() -> Dictionary:
 	var engagements: Array = []
 	for target_id in _order:
 		engagements.append((_engagements[target_id] as Dictionary).duplicate(true))
-	return {"engagements": engagements, "heavy_damage_threshold": heavy_damage_threshold}
+	return {"engagements": engagements, "heavy_damage_threshold": heavy_damage_threshold, "fx": _fx.duplicate(true)}
 
 func concentration(target_id: String) -> float:
 	var record: Dictionary = _engagements.get(target_id, {})
@@ -171,6 +195,9 @@ func format_report() -> String:
 		keys.sort_custom(func(a, b): return float(edges[a]) > float(edges[b]))
 		for index in range(mini(5, keys.size())):
 			lines.append("    %s damage=%.1f hits=%d" % [str(keys[index]), float(edges[keys[index]]), int((record.get("edge_hits", {}) as Dictionary).get(keys[index], 0))])
+	lines.append("FX spawned=%d despawned=%d peak_live=%d evictions=%d live=%d" % [
+		int(_fx.get("spawned", 0)), int(_fx.get("despawned", 0)),
+		int(_fx.get("peak_live", 0)), int(_fx.get("evictions", 0)), int(_fx.get("live", 0))])
 	return "\n".join(lines)
 
 func _format_span(start: float, value: float) -> String:
