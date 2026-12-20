@@ -867,6 +867,56 @@ func _run_adaptive_dry_dock_checks(dry_dock: Dictionary, shipbuilding: Dictionar
 		"Adaptive cradles, clamps, and end stops stay non-overlapping, clear of the hull, and inside rail limits."
 	)
 
+	var shaping_bounds := AABB(Vector3(-5.0, -1.0, -3.0), Vector3(10.0, 2.0, 6.0))
+	var shaping_input := {
+		"bounds": shaping_bounds,
+		"min": shaping_bounds.position,
+		"max": shaping_bounds.end,
+		"center": shaping_bounds.get_center(),
+		"extents": shaping_bounds.size,
+		"geometry": [
+			{"aabb": AABB(Vector3(-4.5, -0.8, -0.5), Vector3(9.0, 1.0, 1.0)), "structural": true},
+			{"aabb": AABB(Vector3(-3.0, -0.4, -1.4), Vector3(0.6, 0.8, 2.8)), "structural": true},
+			{"aabb": AABB(Vector3(-0.4, -0.4, -2.1), Vector3(0.8, 0.8, 4.2)), "structural": true},
+			{"aabb": AABB(Vector3(2.4, -0.4, -0.9), Vector3(0.6, 0.8, 1.8)), "structural": true}
+		]
+	}
+	var shaping_plan: Dictionary = DryDockBuilderScript.solve_fixtures(shaping_input)
+	var shaping_clear := true
+	var shaping_monotonic := true
+	var shaping_contact_outside := true
+	var contact_by_station: Dictionary = {}
+	var shaping_clamp_cfg: Dictionary = fixtures.get("clamps", {})
+	var shaping_clearance := float(shaping_clamp_cfg.get("clearance", 0.0))
+	var shaping_jaw := DryDockBuilderScript.config_vector3(shaping_clamp_cfg, "jaw_size", "dry_dock.fixtures.clamps")
+	for raw_fixture in shaping_plan.get("fixtures", []):
+		if not (raw_fixture is Dictionary):
+			continue
+		var fixture: Dictionary = raw_fixture
+		if str(fixture.get("kind", "")) != "clamp":
+			continue
+		var side := float(fixture.get("side", 1.0))
+		var pose: Dictionary = fixture.get("clamped", {})
+		var base: Vector3 = pose.get("base", Vector3.ZERO)
+		var elbow: Vector3 = pose.get("elbow", Vector3.ZERO)
+		var grip: Vector3 = pose.get("grip", Vector3.ZERO)
+		shaping_clear = shaping_clear and bool(fixture.get("clamped_path_clear", false))
+		shaping_monotonic = shaping_monotonic \
+			and (base.z - elbow.z) * side >= -0.001 \
+			and (elbow.z - grip.z) * side >= -0.001
+		var contact_z := float(fixture.get("contact_z", 0.0))
+		shaping_contact_outside = shaping_contact_outside \
+			and absf(grip.z) - absf(contact_z) >= shaping_clearance + shaping_jaw.z * 0.5 - 0.01
+		contact_by_station[int(fixture.get("station_index", -1))] = absf(contact_z)
+	var shaping_profile := absf(float(contact_by_station.get(0, 0.0)) - 1.4) <= 0.12 \
+		and absf(float(contact_by_station.get(1, 0.0)) - 2.1) <= 0.12 \
+		and absf(float(contact_by_station.get(2, 0.0)) - 0.9) <= 0.12
+	_check(
+		shaping_clear and shaping_monotonic and shaping_contact_outside and shaping_profile
+		and int(shaping_plan.get("geometry_box_count", 0)) == 4,
+		"Clamp jaws follow local ship cross-sections and articulated arms stay monotonic and collision-free."
+	)
+
 	var retract_config := dry_dock.duplicate(true)
 	(retract_config.get("fixtures", {}).get("work_area", {}) as Dictionary)["retract_radius"] = 100.0
 	var retracted_plan: Dictionary = DryDockBuilderScript.solve_fixtures(

@@ -317,6 +317,7 @@ func _run() -> void:
 	)
 	await _run_placement_preview_runtime_checks(shipyard, editor)
 	_run_shipyard_foundation_runtime_checks(shipyard, editor)
+	_run_shipbuilder_workflow_runtime_checks(shipyard, editor)
 
 	shipyard._design.fatigue[e1_id] = 0.125
 	shipyard._refresh_calculations()
@@ -2886,6 +2887,7 @@ func _run_dry_dock_runtime_checks(shipyard, editor: ShipyardEditor) -> void:
 	var kestrel_count := int(kestrel_plan.get("counts", {}).get("cradle", 0))
 	var kestrel_span := _end_stop_span(kestrel_plan)
 	var kestrel_clamp_span := _clamp_x_span(kestrel_plan)
+	var kestrel_arms_clear := _clamp_arms_geometry_ok(kestrel_plan)
 	var kestrel_signature := str(kestrel_plan.get("signature", ""))
 	var kestrel_model := str(kestrel_plan.get("model_id", ""))
 	var kestrel_rig: AABB = kestrel_plan.get("rig_bounds", AABB())
@@ -2910,6 +2912,7 @@ func _run_dry_dock_runtime_checks(shipyard, editor: ShipyardEditor) -> void:
 	var leviathan_count := int(leviathan_plan.get("counts", {}).get("cradle", 0))
 	var leviathan_span := _end_stop_span(leviathan_plan)
 	var leviathan_clamp_span := _clamp_x_span(leviathan_plan)
+	var leviathan_arms_clear := _clamp_arms_geometry_ok(leviathan_plan)
 	var leviathan_rig: AABB = leviathan_plan.get("rig_bounds", AABB())
 	var leviathan_model := str(leviathan_plan.get("model_id", ""))
 	var leviathan_same_instance: bool = editor.get_dry_dock_instance() != null \
@@ -2956,6 +2959,12 @@ func _run_dry_dock_runtime_checks(shipyard, editor: ShipyardEditor) -> void:
 		and leviathan_clamp_span > kestrel_clamp_span + 0.5
 		and leviathan_count > kestrel_count,
 		"Leviathan extends the clamps, end stops, and cradle count beyond Kestrel under the same rig."
+	)
+	_check(
+		kestrel_arms_clear and leviathan_arms_clear
+		and int(kestrel_plan.get("geometry_box_count", 0)) > 0
+		and int(leviathan_plan.get("geometry_box_count", 0)) > 0,
+		"Clamp arms use each ship's real cross-section geometry and stay outside the hull through their full shoulder-elbow-jaw path."
 	)
 	_check(
 		return_signature == kestrel_signature
@@ -3463,6 +3472,184 @@ func _run_shipyard_foundation_runtime_checks(shipyard, editor: ShipyardEditor) -
 		"Largest hull compiles through the shared compiler within a practical interactive budget (%d ms)." % compile_elapsed
 	)
 
+func _run_shipbuilder_workflow_runtime_checks(shipyard, editor: ShipyardEditor) -> void:
+	var original_design_id := str(shipyard._current_design_id)
+	var original_hull_id := str(shipyard._selected_hull_id)
+	var original_is_stock := bool(shipyard._is_stock_design_active())
+	var original_model: ShipDesign = editor.design.duplicate_design()
+	var workflow_blueprint := _runtime_network_source(
+		[
+			_runtime_network_node("core", 0.0, 0.0, 0.0),
+			_runtime_network_node("n1", 2.0, 0.0, 0.0),
+			_runtime_network_node("n2", 4.0, 0.0, 0.0)
+		],
+		[
+			_runtime_network_edge("e0", "core", "n1"),
+			_runtime_network_edge("e1", "n1", "n2")
+		],
+		[_runtime_network_module("m1", "n2", "capacitor_bank", [1.0, 0.0, 0.0])]
+	)
+	workflow_blueprint["panels"] = [
+		{"id": "p0", "edge": "e0", "face": "+z", "material": "steel", "thickness": 0.1}
+	]
+	var workflow_record: Dictionary = RosterStore.create_design("bastion_frigate", "Workflow Verification", workflow_blueprint)
+	shipyard.open_design(str(workflow_record.get("id", "")))
+	editor.set_tool(ShipyardEditor.TOOL_SELECT)
+	editor.clear_selection()
+
+	var full_catalog_count := Catalog.get_part_definitions(false).size()
+	shipyard._part_search_edit.text = "pulse laser"
+	shipyard._on_part_search_changed("pulse laser")
+	var search_ok: bool = (
+		shipyard._parts_tray_buttons.size() == 1
+		and shipyard._parts_tray_buttons.has("module:pulse_laser")
+		and shipyard._parts_tray_summary_label.text.contains("1 of %d" % full_catalog_count)
+	)
+	shipyard._part_search_edit.text = ""
+	var weapon_index := _option_index_by_metadata(shipyard._part_filter_option, "weapon")
+	shipyard._part_filter_option.select(weapon_index)
+	shipyard._on_part_filter_selected(weapon_index)
+	var expected_weapon_count := Catalog.get_parts_for_category("weapon").size()
+	var filter_ok: bool = (
+		shipyard._parts_tray_buttons.size() == expected_weapon_count
+		and expected_weapon_count > 0
+		and shipyard._parts_tray_summary_label.text.contains("of %d" % full_catalog_count)
+	)
+	shipyard._part_filter_option.select(0)
+	shipyard._on_part_filter_selected(0)
+	_check(
+		search_ok and filter_ok and shipyard._parts_tray_buttons.size() == full_catalog_count,
+		"Parts catalog search and category filters hide non-matches, report match counts, and restore the full catalog."
+	)
+
+	editor.select_object("node", "n2")
+	shipyard._update_contextual_controls()
+	var node_actions_ok: bool = (
+		shipyard._selection_controls.is_visible_in_tree()
+		and shipyard._selection_add_button.visible
+		and shipyard._selection_add_button.text == "ADD GIRDER"
+		and shipyard._selection_secondary_button.visible
+		and shipyard._selection_secondary_button.text == "MOUNT"
+	)
+	shipyard._on_selection_add_pressed()
+	var anchored_ok: bool = editor.active_tool == ShipyardEditor.TOOL_EDGE and editor._edge_start_node == "n2"
+	shipyard._on_cancel_placement_pressed()
+
+	editor.select_object("edge", "e1")
+	shipyard._update_contextual_controls()
+	var panels_before_add := editor.design.panels.size()
+	var edge_actions_ok: bool = (
+		shipyard._selection_add_button.visible
+		and shipyard._selection_add_button.text == "PLATE EDGE"
+		and shipyard._selection_secondary_button.text == "EXTEND"
+	)
+	shipyard._on_selection_add_pressed()
+	var plate_from_selection_ok: bool = (
+		editor.design.panels.size() == panels_before_add + 1
+		and editor.selection_type == "panel"
+	)
+	editor.undo()
+	editor.select_object("edge", "e1")
+	shipyard._on_selection_secondary_pressed()
+	var extend_from_edge_ok: bool = editor.active_tool == ShipyardEditor.TOOL_EDGE and not editor._edge_start_node.is_empty()
+	shipyard._on_cancel_placement_pressed()
+	_check(
+		node_actions_ok and anchored_ok and edge_actions_ok and plate_from_selection_ok and extend_from_edge_ok,
+		"Selection bar exposes context add actions that anchor girders, plate edges, and extend from a girder end."
+	)
+
+	editor.select_object("panel", "p0")
+	var panels_before_duplicate := editor.design.panels.size()
+	var panel_duplicate: Dictionary = editor.duplicate_selection()
+	var panel_duplicate_ok: bool = bool(panel_duplicate.get("ok", false)) and editor.design.panels.size() == panels_before_duplicate + 1
+	if panel_duplicate_ok:
+		editor.undo()
+	editor.select_object("module", "m1")
+	var modules_before_duplicate := editor.design.modules.size()
+	var module_duplicate: Dictionary = editor.duplicate_selection()
+	var module_duplicate_ok: bool = bool(module_duplicate.get("ok", false)) and editor.design.modules.size() == modules_before_duplicate + 1
+	if module_duplicate_ok:
+		editor.undo()
+	_check(
+		panel_duplicate_ok and module_duplicate_ok,
+		"Duplicate finds the next valid panel face or module mounting face instead of failing on the occupied face."
+	)
+
+	var counts_before_delete := {
+		"nodes": editor.design.nodes.size(),
+		"edges": editor.design.edges.size(),
+		"modules": editor.design.modules.size()
+	}
+	editor.select_object("node", "n2")
+	shipyard._update_contextual_controls()
+	var impact: Dictionary = editor.get_delete_impact()
+	var impact_ok: bool = (
+		bool(impact.get("ok", false))
+		and int(impact.get("counts", {}).get("node", 0)) == 1
+		and int(impact.get("counts", {}).get("edge", 0)) == 1
+		and int(impact.get("counts", {}).get("module", 0)) == 1
+		and int(impact.get("dependent_count", 0)) == 2
+		and shipyard._selection_impact_label.visible
+		and shipyard._selection_impact_label.text.contains("2")
+	)
+	shipyard._on_selection_delete_pressed()
+	var delete_ok: bool = (
+		editor.design.nodes.size() == int(counts_before_delete["nodes"]) - 1
+		and editor.design.edges.size() == int(counts_before_delete["edges"]) - 1
+		and editor.design.modules.size() == int(counts_before_delete["modules"]) - 1
+		and editor.selection_type.is_empty()
+		and shipyard._status_label.text.contains("+2")
+		and shipyard._placement_feedback_label.text.contains("2 dependent")
+		and shipyard._undo_button.tooltip_text.contains("Delete joint n2")
+	)
+	shipyard._on_undo_pressed()
+	var undo_delete_ok: bool = (
+		editor.design.nodes.size() == int(counts_before_delete["nodes"])
+		and editor.design.edges.size() == int(counts_before_delete["edges"])
+		and editor.design.modules.size() == int(counts_before_delete["modules"])
+		and editor.selection_type == "node"
+		and editor.selection_id == "n2"
+		and shipyard._status_label.text.contains("Delete joint n2")
+	)
+	shipyard._on_redo_pressed()
+	var redo_delete_ok: bool = (
+		editor.design.nodes.size() == int(counts_before_delete["nodes"]) - 1
+		and editor.design.edges.size() == int(counts_before_delete["edges"]) - 1
+		and editor.design.modules.size() == int(counts_before_delete["modules"]) - 1
+		and editor.selection_type.is_empty()
+		and editor.selection_id.is_empty()
+		and shipyard._status_label.text.contains("Redo: Delete joint n2")
+	)
+	editor.select_object("node", MaterialLibrary.get_core_node_id(Catalog.shipbuilding))
+	shipyard._update_contextual_controls()
+	var core_protected: Dictionary = editor.get_delete_impact()
+	var protected_ok: bool = (
+		bool(core_protected.get("protected", false))
+		and shipyard._selection_delete_button.disabled
+		and shipyard._selection_impact_label.text == "CORE PROTECTED"
+	)
+	_check(
+		impact_ok and delete_ok and undo_delete_ok and redo_delete_ok and protected_ok,
+		"Deletion reports cascading dependents, restores the removed part on Undo, clears stale selection on Redo, and keeps the core joint protected."
+	)
+
+	var hotkey_event := InputEventKey.new()
+	hotkey_event.keycode = KEY_3
+	hotkey_event.pressed = true
+	shipyard._unhandled_key_input(hotkey_event)
+	var tool_hotkey_ok: bool = editor.active_tool == ShipyardEditor.TOOL_EDGE
+	shipyard._on_cancel_placement_pressed()
+	_check(tool_hotkey_ok, "Number keys switch construction tools directly without mutating the design.")
+
+	shipyard._part_search_edit.text = ""
+	shipyard._part_filter_option.select(0)
+	shipyard._on_part_filter_selected(0)
+	editor.cancel_placement()
+	if original_model != null:
+		shipyard._apply_design_model(original_model, original_is_stock, original_design_id, original_hull_id)
+		editor.set_tool(ShipyardEditor.TOOL_SELECT)
+		editor.clear_selection()
+
 func _option_index_by_metadata(option: OptionButton, value: String) -> int:
 	if option == null:
 		return -1
@@ -3548,6 +3735,27 @@ func _clamp_x_span(plan: Dictionary) -> float:
 	if minimum == INF:
 		return 0.0
 	return maximum - minimum
+
+func _clamp_arms_geometry_ok(plan: Dictionary) -> bool:
+	var rig: AABB = plan.get("rig_bounds", AABB())
+	for raw_fixture in plan.get("fixtures", []):
+		if not (raw_fixture is Dictionary):
+			continue
+		var fixture: Dictionary = raw_fixture
+		if str(fixture.get("kind", "")) != "clamp":
+			continue
+		if not bool(fixture.get("clamped_path_clear", false)):
+			return false
+		var pose: Dictionary = fixture.get("clamped", {})
+		var base: Vector3 = pose.get("base", Vector3.ZERO)
+		var elbow: Vector3 = pose.get("elbow", Vector3.ZERO)
+		var grip: Vector3 = pose.get("grip", Vector3.ZERO)
+		var side := float(fixture.get("side", 1.0))
+		if (base.z - elbow.z) * side < -0.001 or (elbow.z - grip.z) * side < -0.001:
+			return false
+		if not rig.has_point(base) or not rig.has_point(elbow) or not rig.has_point(grip):
+			return false
+	return true
 
 func _run_command_card_runtime_checks(battle, session_path: String) -> void:
 	var panel: FloatingPanel = battle._command_panel

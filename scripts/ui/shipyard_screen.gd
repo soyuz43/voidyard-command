@@ -49,6 +49,39 @@ const WORK_PLANE_ORDER := [
 	ShipyardEditor.WORK_PLANE_FLOOR,
 	ShipyardEditor.WORK_PLANE_SIDE
 ]
+const PART_FILTER_ALL := ""
+const PART_FILTER_STRUCTURE := "structure"
+const PART_CATEGORY_FILTER_LABELS := {
+	"reactor": "Reactors",
+	"engine": "Engines",
+	"fuel_tank": "Fuel Tanks",
+	"shield": "Shields",
+	"weapon": "Weapons",
+	"armor": "Armor",
+	"crew": "Crew",
+	"bridge": "Bridges",
+	"utility": "Utilities",
+	"conduit": "Conduits",
+	"hardpoint": "Hardpoints"
+}
+const TOOL_SHORTCUTS := {
+	ShipyardEditor.TOOL_SELECT: "1",
+	ShipyardEditor.TOOL_NODE: "2",
+	ShipyardEditor.TOOL_EDGE: "3",
+	ShipyardEditor.TOOL_PANEL: "4",
+	ShipyardEditor.TOOL_MODULE: "5",
+	ShipyardEditor.TOOL_LINK: "6",
+	ShipyardEditor.TOOL_DELETE: "7"
+}
+const TOOL_KEYCODES := {
+	KEY_1: ShipyardEditor.TOOL_SELECT,
+	KEY_2: ShipyardEditor.TOOL_NODE,
+	KEY_3: ShipyardEditor.TOOL_EDGE,
+	KEY_4: ShipyardEditor.TOOL_PANEL,
+	KEY_5: ShipyardEditor.TOOL_MODULE,
+	KEY_6: ShipyardEditor.TOOL_LINK,
+	KEY_7: ShipyardEditor.TOOL_DELETE
+}
 
 var _selected_hull_id: String = ""
 var _design: ShipDesign = null
@@ -86,9 +119,12 @@ var _work_plane_controls: VBoxContainer
 var _girder_controls: VBoxContainer
 var _panel_controls: VBoxContainer
 var _module_controls: VBoxContainer
-var _selection_controls: VBoxContainer
+var _selection_controls: HBoxContainer
+var _selection_add_button: Button
+var _selection_secondary_button: Button
 var _selection_duplicate_button: Button
 var _selection_delete_button: Button
+var _selection_impact_label: Label
 var _debug_button: Button
 var _network_button: Button
 var _port_button: Button
@@ -127,6 +163,9 @@ var _metadata_label: Label
 var _parts_tray: VBoxContainer
 var _parts_tray_buttons: Dictionary = {}
 var _parts_tray_groups: Dictionary = {}
+var _part_search_edit: LineEdit
+var _part_filter_option: OptionButton
+var _parts_tray_summary_label: Label
 var _part_info_label: Label
 var _subsystem_labels: Dictionary = {}
 var _stat_preview_panel: PanelContainer
@@ -137,6 +176,7 @@ var _stat_preview_power_warning: bool = false
 var _last_validation_valid: bool = true
 var _has_validation_state: bool = false
 var _sound_button: Button
+var _cancel_placement_button: Button
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -223,10 +263,12 @@ func _build_header(page: VBoxContainer) -> void:
 	_save_as_button = _make_small_button("SAVE AS", _on_save_as_pressed)
 	header.add_child(_save_as_button)
 	_duplicate_button = _make_small_button("DUPLICATE", _on_duplicate_pressed)
+	_duplicate_button.tooltip_text = "Duplicate the entire design (Ctrl+Shift+D). With a selected part in Select mode, Ctrl+D duplicates the part instead."
 	header.add_child(_duplicate_button)
 	_rename_button = _make_small_button("RENAME", _on_rename_pressed)
 	header.add_child(_rename_button)
 	_delete_button = _make_small_button("DELETE", _on_delete_pressed)
+	_delete_button.tooltip_text = "Delete this saved design from the library. To remove a selected ship part, use the Delete key or the selection bar."
 	header.add_child(_delete_button)
 	_favorite_button = _make_small_button("☆", _on_favorite_pressed)
 	_favorite_button.custom_minimum_size.x = 36
@@ -270,13 +312,33 @@ func _build_left_panel(body: HBoxContainer) -> void:
 	scroll.add_child(controls)
 	controls.add_child(_make_section_label("PARTS CATALOG"))
 	controls.add_child(_make_wrapped_label(
-		"Choose a part to begin guided placement. A valid action stays active for repeated placement; Escape returns to selection.",
+		"Search or filter the catalog, then choose a part for guided placement. Placement stays active for repeats; Escape cancels.",
 		11, UiKit.COL_MUTED
 	))
+	_part_search_edit = LineEdit.new()
+	_part_search_edit.placeholder_text = "Search parts by name, type, or role..."
+	_part_search_edit.clear_button_enabled = true
+	_part_search_edit.tooltip_text = "Filter the parts catalog. Ctrl+F focuses search; Escape clears and returns focus to the editor."
+	_part_search_edit.text_changed.connect(_on_part_search_changed)
+	controls.add_child(_part_search_edit)
+	_part_filter_option = OptionButton.new()
+	_part_filter_option.fit_to_longest_item = false
+	_part_filter_option.clip_text = true
+	_part_filter_option.tooltip_text = "Show all parts, structure, or one subsystem category."
+	_part_filter_option.item_selected.connect(_on_part_filter_selected)
+	controls.add_child(_part_filter_option)
+	_parts_tray_summary_label = _make_label("", 11, UiKit.COL_MUTED)
+	controls.add_child(_parts_tray_summary_label)
+	var catalog_scroll := ScrollContainer.new()
+	catalog_scroll.custom_minimum_size.y = 170.0
+	catalog_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	catalog_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	catalog_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	controls.add_child(catalog_scroll)
 	_parts_tray = VBoxContainer.new()
 	_parts_tray.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_parts_tray.add_theme_constant_override("separation", 4)
-	controls.add_child(_parts_tray)
+	catalog_scroll.add_child(_parts_tray)
 	_part_info_label = _make_wrapped_label("", 11, UiKit.COL_ACCENT)
 	controls.add_child(_part_info_label)
 	controls.add_child(HSeparator.new())
@@ -337,26 +399,26 @@ func _build_left_panel(body: HBoxContainer) -> void:
 	_normal_option = OptionButton.new()
 	_module_controls.add_child(_make_field_label("Mount Normal"))
 	_module_controls.add_child(_normal_option)
-	_selection_controls = VBoxContainer.new()
-	_selection_controls.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_selection_controls.add_theme_constant_override("separation", 4)
-	controls.add_child(_selection_controls)
-	_selection_controls.add_child(_make_field_label("Selection Actions"))
-	var selection_actions := HBoxContainer.new()
-	selection_actions.add_theme_constant_override("separation", 6)
-	_selection_controls.add_child(selection_actions)
-	_selection_duplicate_button = _make_small_button("DUPLICATE", _on_selection_duplicate_pressed)
-	_selection_duplicate_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	selection_actions.add_child(_selection_duplicate_button)
-	_selection_delete_button = _make_small_button("DELETE", _on_selection_delete_pressed)
-	_selection_delete_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	selection_actions.add_child(_selection_delete_button)
-	var hint := _make_wrapped_label("Orbit: RMB / MMB drag\nPan: Shift+drag or Alt+LMB\nZoom: Wheel\nPlacement depth: RMB + Wheel\nFit: F  |  Dry Dock: D\nUndo: Ctrl+Z / Redo: Ctrl+Y", 11, UiKit.COL_MUTED)
+	var hint := _make_wrapped_label(
+		"Tools: 1 Select, 2 Joint, 3 Girder, 4 Plate, 5 Mount, 6 Link, 7 Delete\nOrbit: RMB / MMB drag  |  Pan: Shift+drag or Alt+LMB\nDepth: RMB + Wheel or [ / ]  |  Fit: F  |  Dry Dock: D\nFind part: Ctrl+F  |  Undo: Ctrl+Z  |  Redo: Ctrl+Y",
+		11, UiKit.COL_MUTED
+	)
 	controls.add_child(hint)
 	_populate_builder_options()
 
 func _populate_builder_options() -> void:
 	var config: Dictionary = Catalog.shipbuilding
+	_part_filter_option.add_item("All buildable parts")
+	_part_filter_option.set_item_metadata(0, PART_FILTER_ALL)
+	_part_filter_option.add_item("Structure (girders + panels)")
+	_part_filter_option.set_item_metadata(1, PART_FILTER_STRUCTURE)
+	for category in PartCatalog.category_order(config):
+		if category == "girder" or category == "panel" or category == "node":
+			continue
+		var filter_label := str(PART_CATEGORY_FILTER_LABELS.get(category, category.replace("_", " ").capitalize()))
+		var filter_index := _part_filter_option.item_count
+		_part_filter_option.add_item(filter_label)
+		_part_filter_option.set_item_metadata(filter_index, category)
 	for plane_name in WORK_PLANE_ORDER:
 		var plane_index := _work_plane_option.item_count
 		_work_plane_option.add_item(str(ShipyardEditor.WORK_PLANE_LABELS.get(plane_name, plane_name)))
@@ -408,6 +470,7 @@ func _populate_builder_options() -> void:
 	_sync_option_by_metadata(_girder_option, "i_beam")
 	_sync_option_by_metadata(_panel_face_option, "+z")
 	_sync_option_by_metadata(_normal_option, "+x")
+	_sync_option_by_metadata(_part_filter_option, PART_FILTER_ALL)
 	if _module_option.item_count > 0:
 		_module_option.select(0)
 	_populate_parts_tray()
@@ -421,21 +484,72 @@ func _populate_parts_tray() -> void:
 		child.queue_free()
 	_parts_tray_buttons.clear()
 	_parts_tray_groups.clear()
+	var all_definitions := Catalog.get_part_definitions(false)
+	var filter_id := str(_part_filter_option.get_item_metadata(_part_filter_option.selected)) if _part_filter_option != null and _part_filter_option.selected >= 0 else PART_FILTER_ALL
+	var query := _part_search_edit.text.strip_edges().to_lower() if _part_search_edit != null else ""
 	var girder_definitions: Array[PartDefinition] = []
 	var panel_definitions: Array[PartDefinition] = []
 	var module_definitions: Array[PartDefinition] = []
-	for definition in Catalog.get_part_definitions(false):
-		if definition == null:
+	var matched_count := 0
+	for definition in all_definitions:
+		if definition == null or not _part_matches_filter(definition, filter_id, query):
 			continue
+		matched_count += 1
 		if definition.category == "girder":
 			girder_definitions.append(definition)
 		elif definition.category == "panel":
 			panel_definitions.append(definition)
 		else:
 			module_definitions.append(definition)
-	_add_parts_tray_group("girder", "GIRDERS", girder_definitions)
-	_add_parts_tray_group("material", "PANELS", panel_definitions)
-	_add_module_tray_groups(module_definitions)
+	if not girder_definitions.is_empty():
+		_add_parts_tray_group("girder", "GIRDERS", girder_definitions)
+	if not panel_definitions.is_empty():
+		_add_parts_tray_group("material", "PANELS", panel_definitions)
+	if not module_definitions.is_empty():
+		_add_module_tray_groups(module_definitions)
+	if matched_count == 0:
+		var empty_message := _make_wrapped_label(
+			"No parts match this search and filter. Clear the search or choose All buildable parts.",
+			11, UiKit.COL_WARN
+		)
+		_parts_tray.add_child(empty_message)
+	if _parts_tray_summary_label != null:
+		if matched_count == 0:
+			_parts_tray_summary_label.text = "0 of %d parts shown" % all_definitions.size()
+			_parts_tray_summary_label.add_theme_color_override("font_color", UiKit.COL_WARN)
+		elif query.is_empty() and filter_id.is_empty():
+			_parts_tray_summary_label.text = "%d buildable parts - click one to place" % all_definitions.size()
+			_parts_tray_summary_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
+		else:
+			_parts_tray_summary_label.text = "%d of %d parts shown" % [matched_count, all_definitions.size()]
+			_parts_tray_summary_label.add_theme_color_override("font_color", UiKit.COL_ACCENT)
+
+func _part_matches_filter(definition: PartDefinition, filter_id: String, query: String) -> bool:
+	if filter_id == PART_FILTER_STRUCTURE:
+		if definition.category != "girder" and definition.category != "panel":
+			return false
+	elif not filter_id.is_empty() and definition.category != filter_id:
+		return false
+	if query.is_empty():
+		return true
+	var category_label := str(PART_CATEGORY_FILTER_LABELS.get(definition.category, definition.category.replace("_", " ")))
+	var haystack := " ".join([
+		definition.display_name(),
+		definition.source_id,
+		definition.category.replace("_", " "),
+		category_label,
+		definition.description,
+		definition.constraint_summary()
+	]).to_lower()
+	return haystack.contains(query)
+
+func _on_part_search_changed(_new_text: String) -> void:
+	_populate_parts_tray()
+	_sync_parts_tray_selection()
+
+func _on_part_filter_selected(_index: int) -> void:
+	_populate_parts_tray()
+	_sync_parts_tray_selection()
 
 func _add_parts_tray_group(
 	group_key: String,
@@ -444,7 +558,7 @@ func _add_parts_tray_group(
 ) -> void:
 	var group := ButtonGroup.new()
 	_parts_tray_groups[group_key] = group
-	_parts_tray.add_child(_make_field_label(label_text))
+	_parts_tray.add_child(_make_field_label("%s  |  %d" % [label_text, definitions.size()]))
 	var flow := HFlowContainer.new()
 	flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	flow.add_theme_constant_override("h_separation", 4)
@@ -456,7 +570,7 @@ func _add_parts_tray_group(
 func _add_module_tray_groups(definitions: Array[PartDefinition]) -> void:
 	var group := ButtonGroup.new()
 	_parts_tray_groups["module"] = group
-	_parts_tray.add_child(_make_field_label("MODULES"))
+	_parts_tray.add_child(_make_field_label("MODULES  |  %d" % definitions.size()))
 	for category in PartCatalog.category_order():
 		if category == "girder" or category == "panel":
 			continue
@@ -466,7 +580,7 @@ func _add_module_tray_groups(definitions: Array[PartDefinition]) -> void:
 				category_definitions.append(definition)
 		if category_definitions.is_empty():
 			continue
-		_parts_tray.add_child(_make_field_label("  %s" % category.to_upper()))
+		_parts_tray.add_child(_make_field_label("  %s  |  %d" % [category.to_upper(), category_definitions.size()]))
 		var flow := HFlowContainer.new()
 		flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		flow.add_theme_constant_override("h_separation", 4)
@@ -642,6 +756,9 @@ func _build_center_panel(body: HBoxContainer) -> void:
 		button.button_group = group
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		button.add_theme_font_size_override("font_size", 12)
+		button.tooltip_text = "%s [%s] - click or use the number key. Escape returns to Select." % [
+			str(ShipyardEditor.TOOL_LABELS[tool]), str(TOOL_SHORTCUTS.get(tool, ""))
+		]
 		button.pressed.connect(_on_tool_pressed.bind(str(tool)))
 		toolbar.add_child(button)
 		_tool_buttons[str(tool)] = button
@@ -727,6 +844,10 @@ func _build_center_panel(body: HBoxContainer) -> void:
 	_placement_feedback_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_placement_feedback_label.custom_minimum_size.y = 34
 	status_row.add_child(_placement_feedback_label)
+	_cancel_placement_button = _make_small_button("CANCEL [ESC]", _on_cancel_placement_pressed)
+	_cancel_placement_button.tooltip_text = "Leave the active tool and return to Select mode (Escape)."
+	_cancel_placement_button.visible = false
+	status_row.add_child(_cancel_placement_button)
 	var editor_panel := PanelContainer.new()
 	editor_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	editor_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -751,7 +872,28 @@ func _build_center_panel(body: HBoxContainer) -> void:
 	_hover_label.clip_text = true
 	footer.add_child(_hover_label)
 	_selection_label = _make_label("No selection", 12, UiKit.COL_ACCENT)
+	_selection_label.custom_minimum_size.x = 140.0
+	_selection_label.clip_text = true
 	footer.add_child(_selection_label)
+	_selection_impact_label = _make_label("", 11, UiKit.COL_WARN)
+	_selection_impact_label.visible = false
+	footer.add_child(_selection_impact_label)
+	_selection_controls = HBoxContainer.new()
+	_selection_controls.add_theme_constant_override("separation", 5)
+	_selection_controls.visible = false
+	footer.add_child(_selection_controls)
+	_selection_add_button = _make_small_button("ADD", _on_selection_add_pressed)
+	_selection_add_button.tooltip_text = "Add a connected part using the current catalog settings."
+	_selection_controls.add_child(_selection_add_button)
+	_selection_secondary_button = _make_small_button("MOUNT", _on_selection_secondary_pressed)
+	_selection_secondary_button.tooltip_text = "Add from the current catalog selection."
+	_selection_controls.add_child(_selection_secondary_button)
+	_selection_duplicate_button = _make_small_button("DUPLICATE", _on_selection_duplicate_pressed)
+	_selection_duplicate_button.tooltip_text = "Duplicate the selected part (Ctrl+D while selected)."
+	_selection_controls.add_child(_selection_duplicate_button)
+	_selection_delete_button = _make_small_button("DELETE", _on_selection_delete_pressed)
+	_selection_delete_button.tooltip_text = "Delete the selected part (Delete). Ctrl+Z restores it."
+	_selection_controls.add_child(_selection_delete_button)
 	_tool_buttons[ShipyardEditor.TOOL_SELECT].button_pressed = true
 	_sync_overlay_buttons()
 	_update_contextual_controls()
@@ -1030,6 +1172,10 @@ func _apply_read_only_ui(is_stock: bool) -> void:
 	for raw_button in _parts_tray_buttons.values():
 		if raw_button is Button:
 			(raw_button as Button).disabled = ui_read_only
+	if _part_search_edit != null:
+		_part_search_edit.editable = not ui_read_only
+	if _part_filter_option != null:
+		_part_filter_option.disabled = ui_read_only
 	if _work_plane_option != null:
 		_work_plane_option.disabled = ui_read_only
 	if _depth_spin != null:
@@ -1079,8 +1225,7 @@ func _refresh_calculations() -> void:
 	_time_label.text = "%.0f s" % float(_stats.get("build_time", 0.0))
 	_test_button.disabled = not bool(_validation.get("valid", false))
 	_test_button.tooltip_text = "Resolve blueprint errors before Test Sortie." if _test_button.disabled else "Launch a 1v1 Test Sortie with this design and choose a stock enemy on the next screen."
-	_undo_button.disabled = _editor.read_only or not _editor.can_undo()
-	_redo_button.disabled = _editor.read_only or not _editor.can_redo()
+	_sync_history_controls()
 	var validation_valid := bool(_validation.get("valid", false))
 	if _has_validation_state and validation_valid != _last_validation_valid:
 		UiSfx.play_validation_changed(not validation_valid)
@@ -1272,7 +1417,7 @@ func _on_selection_changed(object_type: String, object_id: String) -> void:
 		_update_selection_action_buttons()
 		_update_contextual_controls()
 		return
-	_selection_label.text = "%s %s" % [object_type.to_upper(), object_id]
+	_selection_label.text = _selection_display_text(object_type, object_id)
 	_syncing_ui = true
 	if object_type == "edge":
 		for edge in _design.edges:
@@ -1316,6 +1461,37 @@ func _on_selection_changed(object_type: String, object_id: String) -> void:
 	_syncing_ui = false
 	_update_selection_action_buttons()
 	_update_contextual_controls()
+
+func _selection_display_text(object_type: String, object_id: String) -> String:
+	match object_type:
+		"node":
+			return "JOINT %s" % object_id
+		"edge":
+			for edge in _design.edges:
+				if str(edge.get("id", "")) == object_id:
+					return "GIRDER %s | %s / %s" % [
+						object_id,
+						str(edge.get("girder_type", "i_beam")).replace("_", " ").to_upper(),
+						str(edge.get("material", "steel")).to_upper()
+					]
+			return "GIRDER %s" % object_id
+		"panel":
+			for panel in _design.panels:
+				if str(panel.get("id", "")) == object_id:
+					return "PANEL %s | %s %s" % [
+						object_id,
+						str(panel.get("material", "steel")).to_upper(),
+						str(panel.get("face", "+z")).to_upper()
+					]
+			return "PANEL %s" % object_id
+		"module":
+			for module in _design.modules:
+				if str(module.get("id", "")) == object_id:
+					var component_id := str(module.get("type", ""))
+					var component: Dictionary = Catalog.get_component(component_id)
+					return "MODULE %s | %s" % [object_id, str(component.get("name", component_id)).to_upper()]
+			return "MODULE %s" % object_id
+	return "%s %s" % [object_type.to_upper(), object_id]
 
 func _on_hover_changed(text: String) -> void:
 	_hover_label.text = text if not text.is_empty() else "Hover a girder for material, load, stress, and fatigue data."
@@ -1424,27 +1600,100 @@ func _update_work_plane_label() -> void:
 func _on_selection_duplicate_pressed() -> void:
 	if _editor == null:
 		return
+	var selected_text := _selection_display_text(_editor.selection_type, _editor.selection_id)
 	var result: Dictionary = _editor.duplicate_selection()
 	if not bool(result.get("ok", false)):
-		_status_label.text = str(result.get("message", "Nothing selected to duplicate."))
-		_status_label.add_theme_color_override("font_color", UiKit.COL_DANGER)
+		var message := str(result.get("message", "Nothing selected to duplicate."))
+		_show_action_feedback("Duplicate blocked.", message, UiKit.COL_DANGER)
+	else:
+		_show_action_feedback(
+			"Duplicated %s." % selected_text,
+			"Duplicated %s. Ctrl+Z restores the prior layout." % selected_text,
+			UiKit.COL_GOOD
+		)
 
 func _on_selection_delete_pressed() -> void:
 	if _editor == null:
 		return
+	if _editor.active_tool != ShipyardEditor.TOOL_SELECT:
+		return
+	var impact: Dictionary = _editor.get_delete_impact()
+	var selected_text := _selection_display_text(_editor.selection_type, _editor.selection_id)
 	if _editor.delete_selection():
-		_status_label.text = "Selected part deleted."
-		_status_label.add_theme_color_override("font_color", UiKit.COL_GOOD)
+		var dependent_count := int(impact.get("dependent_count", 0))
+		var detail := "Deleted %s. Ctrl+Z restores it." % selected_text if dependent_count <= 0 else "Deleted %s and %d dependent part%s. Ctrl+Z restores the full structure." % [selected_text, dependent_count, "" if dependent_count == 1 else "s"]
+		_show_action_feedback("Deleted %s%s." % [selected_text, "" if dependent_count <= 0 else " +%d" % dependent_count], detail, UiKit.COL_GOOD)
+	else:
+		var blocked_reason := str(impact.get("blocked_reason", "The selected part could not be deleted."))
+		_show_action_feedback("Delete blocked.", blocked_reason, UiKit.COL_DANGER)
+		_sync_history_controls()
+
+func _on_selection_add_pressed() -> void:
+	if _editor == null or _editor.read_only or _editor.selection_type.is_empty():
+		return
+	match _editor.selection_type:
+		"node":
+			if _editor.begin_girder_from_selection():
+				_sync_tool_buttons()
+				_update_contextual_controls()
+		"edge":
+			var face := _selected_metadata(_panel_face_option, _editor.selected_panel_face)
+			var material_id := _selected_metadata(_panel_material_option, _editor.selected_panel_material)
+			var thickness := float(_panel_thickness_spin.value)
+			_editor.plate_edge(_editor.selection_id, face, material_id, thickness)
+		"module":
+			if _editor.start_linking_from_selection():
+				_sync_tool_buttons()
+				_update_contextual_controls()
+
+func _on_selection_secondary_pressed() -> void:
+	if _editor == null or _editor.read_only or _editor.selection_type.is_empty():
+		return
+	match _editor.selection_type:
+		"node":
+			var component_id := _selected_metadata(_module_option, _editor.selected_module_type)
+			var normal_face := _selected_metadata(_normal_option, _editor.selected_mount_normal)
+			var result := _editor.mount_module(_editor.selection_id, component_id, normal_face)
+			if result.is_empty():
+				_status_label.text = "Could not mount %s on this joint." % component_id
+				_status_label.add_theme_color_override("font_color", UiKit.COL_DANGER)
+		"edge":
+			if _editor.begin_girder_from_selection():
+				_sync_tool_buttons()
+				_update_contextual_controls()
+
+func _on_cancel_placement_pressed() -> void:
+	if _editor == null or not _editor.cancel_placement():
+		return
+	_sync_tool_buttons()
+	_update_contextual_controls()
+	_status_label.text = "Placement cancelled. Select mode restored."
+	_status_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
 
 func _on_undo_pressed() -> void:
-	if _editor != null and _editor.undo():
-		_status_label.text = "Undo."
+	if _editor != null and _editor.can_undo():
+		var label := _editor.get_undo_label()
+		if _editor.undo():
+			_show_action_feedback("Undo: %s." % label, "Undid %s. Any restorable selection was reselected." % label, UiKit.COL_ACCENT)
+			_sync_history_controls()
 		_update_dirty_state()
 
 func _on_redo_pressed() -> void:
-	if _editor != null and _editor.redo():
-		_status_label.text = "Redo."
+	if _editor != null and _editor.can_redo():
+		var label := _editor.get_redo_label()
+		if _editor.redo():
+			_show_action_feedback("Redo: %s." % label, "Reapplied %s." % label, UiKit.COL_ACCENT)
+			_sync_history_controls()
 		_update_dirty_state()
+
+func _show_action_feedback(short_text: String, detail: String, color: Color) -> void:
+	if _status_label != null:
+		_status_label.text = short_text
+		_status_label.tooltip_text = detail
+		_status_label.add_theme_color_override("font_color", color)
+	if _placement_feedback_label != null:
+		_placement_feedback_label.text = detail
+		_placement_feedback_label.add_theme_color_override("font_color", color)
 
 func _on_debug_pressed() -> void:
 	if _editor == null:
@@ -1965,18 +2214,80 @@ func _update_dirty_state() -> void:
 	_update_design_action_buttons()
 
 func _update_selection_action_buttons() -> void:
-	if _selection_duplicate_button == null or _selection_delete_button == null or _editor == null:
+	if _selection_duplicate_button == null or _selection_delete_button == null or _selection_add_button == null or _selection_secondary_button == null or _editor == null:
 		return
-	var enabled := (
+	var has_selection := not _editor.selection_type.is_empty() and not _editor.selection_id.is_empty()
+	var select_mode := _editor.active_tool == ShipyardEditor.TOOL_SELECT
+	var editable := (
 		not _editor.read_only
 		and not _is_stock_design_active()
 		and not _load_error_active
-		and _editor.active_tool == ShipyardEditor.TOOL_SELECT
-		and not _editor.selection_type.is_empty()
-		and not _editor.selection_id.is_empty()
 	)
-	_selection_duplicate_button.disabled = not enabled
-	_selection_delete_button.disabled = not enabled
+	var enabled := editable and select_mode and has_selection
+	var impact: Dictionary = _editor.get_delete_impact() if has_selection else {}
+	var protected := bool(impact.get("protected", false))
+	_selection_controls.visible = select_mode and has_selection
+	_selection_add_button.visible = false
+	_selection_secondary_button.visible = false
+	if _selection_controls.visible:
+		match _editor.selection_type:
+			"node":
+				_selection_add_button.visible = true
+				_selection_add_button.text = "ADD GIRDER"
+				_selection_add_button.tooltip_text = "Lock this joint as the anchor and choose a new endpoint on the work plane."
+				_selection_secondary_button.visible = true
+				_selection_secondary_button.text = "MOUNT"
+				var component_id := _selected_metadata(_module_option, _editor.selected_module_type)
+				var component: Dictionary = Catalog.get_component(component_id)
+				_selection_secondary_button.tooltip_text = "Mount %s on this joint using normal %s." % [
+					str(component.get("name", component_id)),
+					_selected_metadata(_normal_option, _editor.selected_mount_normal)
+				]
+			"edge":
+				_selection_add_button.visible = true
+				_selection_add_button.text = "PLATE EDGE"
+				_selection_add_button.tooltip_text = "Plate this girder with %s on face %s." % [
+					_selected_metadata(_panel_material_option, _editor.selected_panel_material),
+					_selected_metadata(_panel_face_option, _editor.selected_panel_face)
+				]
+				_selection_secondary_button.visible = true
+				_selection_secondary_button.text = "EXTEND"
+				_selection_secondary_button.tooltip_text = "Use the nearest girder endpoint as the anchor for a connected girder."
+			"module":
+				_selection_add_button.visible = true
+				_selection_add_button.text = "LINK PORTS"
+				_selection_add_button.tooltip_text = "Open Link Ports and highlight this module's power and fuel ports."
+	_selection_add_button.disabled = not enabled
+	_selection_secondary_button.disabled = not enabled
+	_selection_duplicate_button.disabled = not enabled or _editor.selection_type == "link"
+	_selection_duplicate_button.tooltip_text = "Duplicate the selected part (Ctrl+D while selected). Ctrl+Z restores the prior layout."
+	_selection_delete_button.disabled = not enabled or protected
+	var impact_summary := str(impact.get("summary", ""))
+	if protected:
+		_selection_delete_button.tooltip_text = impact_summary
+	elif not impact_summary.is_empty():
+		_selection_delete_button.tooltip_text = "Delete the selected part (Delete). %s Ctrl+Z restores it." % impact_summary
+	else:
+		_selection_delete_button.tooltip_text = "Delete the selected part (Delete). Ctrl+Z restores it."
+	if _selection_impact_label != null:
+		var dependent_count := int(impact.get("dependent_count", 0))
+		_selection_impact_label.visible = _selection_controls.visible and (protected or dependent_count > 0)
+		if protected:
+			_selection_impact_label.text = "CORE PROTECTED"
+			_selection_impact_label.add_theme_color_override("font_color", UiKit.COL_DANGER)
+		elif dependent_count > 0:
+			_selection_impact_label.text = "%d DEPENDENT%s" % [dependent_count, "" if dependent_count == 1 else "S"]
+			_selection_impact_label.add_theme_color_override("font_color", UiKit.COL_WARN)
+
+func _sync_history_controls() -> void:
+	if _undo_button == null or _redo_button == null or _editor == null:
+		return
+	var undo_available := not _editor.read_only and _editor.can_undo()
+	var redo_available := not _editor.read_only and _editor.can_redo()
+	_undo_button.disabled = not undo_available
+	_redo_button.disabled = not redo_available
+	_undo_button.tooltip_text = "Undo %s (Ctrl+Z)." % _editor.get_undo_label() if undo_available else "Nothing to undo (Ctrl+Z)."
+	_redo_button.tooltip_text = "Redo %s (Ctrl+Y or Ctrl+Shift+Z)." % _editor.get_redo_label() if redo_available else "Nothing to redo (Ctrl+Y)."
 
 func _update_contextual_controls() -> void:
 	if _editor == null:
@@ -1993,6 +2304,8 @@ func _update_contextual_controls() -> void:
 		_module_controls.visible = tool == ShipyardEditor.TOOL_MODULE or _editor.selection_type == "module"
 	if _selection_controls != null:
 		_selection_controls.visible = tool == ShipyardEditor.TOOL_SELECT and not _editor.selection_type.is_empty()
+	if _cancel_placement_button != null:
+		_cancel_placement_button.visible = not _editor.read_only and not _load_error_active and tool != ShipyardEditor.TOOL_SELECT
 	if _work_plane_option != null:
 		_sync_option_by_metadata(_work_plane_option, _editor.work_plane)
 	_update_work_plane_label()
@@ -2033,7 +2346,7 @@ func _update_placement_summary() -> void:
 			if _editor.selection_type.is_empty():
 				_placement_summary_label.text = "SELECT MODE"
 			else:
-				_placement_summary_label.text = "SELECTED | %s %s" % [_editor.selection_type.to_upper(), _editor.selection_id]
+				_placement_summary_label.text = "SELECTED | %s" % _selection_display_text(_editor.selection_type, _editor.selection_id)
 
 func _on_placement_feedback(message: String, valid: bool) -> void:
 	if _placement_feedback_label == null:
@@ -2060,24 +2373,47 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		return
 	if _starter_modal != null and _starter_modal.is_open():
 		return
-	if _name_edit != null and _name_edit.has_focus():
-		return
 	if not (event is InputEventKey) or not event.pressed or event.echo:
 		return
 	var key_event: InputEventKey = event
+	if _name_edit != null and _name_edit.has_focus():
+		if key_event.keycode == KEY_ESCAPE:
+			_name_edit.release_focus()
+			get_viewport().set_input_as_handled()
+		return
+	if _part_search_edit != null and _part_search_edit.has_focus():
+		if key_event.keycode == KEY_ESCAPE:
+			_part_search_edit.text = ""
+			_part_search_edit.release_focus()
+			_populate_parts_tray()
+			_sync_parts_tray_selection()
+			get_viewport().set_input_as_handled()
+		return
 	if key_event.keycode == KEY_ESCAPE:
 		if _editor != null and _editor.active_tool != ShipyardEditor.TOOL_SELECT:
 			_editor.cancel_placement()
 			_sync_tool_buttons()
 			_update_contextual_controls()
+			_status_label.text = "Placement cancelled. Select mode restored."
+			_status_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
 		else:
 			_on_menu_pressed()
 		get_viewport().set_input_as_handled()
 	elif key_event.ctrl_pressed and key_event.keycode == KEY_S:
 		_on_save_pressed()
 		get_viewport().set_input_as_handled()
+	elif key_event.ctrl_pressed and key_event.keycode == KEY_F:
+		if _part_search_edit != null:
+			_part_search_edit.grab_focus()
+			_part_search_edit.select_all()
+		get_viewport().set_input_as_handled()
 	elif key_event.ctrl_pressed and key_event.keycode == KEY_D:
-		_on_duplicate_pressed()
+		if key_event.shift_pressed:
+			_on_duplicate_pressed()
+		elif _editor != null and _editor.active_tool == ShipyardEditor.TOOL_SELECT and not _editor.selection_type.is_empty():
+			_on_selection_duplicate_pressed()
+		else:
+			_on_duplicate_pressed()
 		get_viewport().set_input_as_handled()
 	elif key_event.keycode == KEY_F2:
 		_on_rename_pressed()
@@ -2116,6 +2452,13 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	elif key_event.keycode == KEY_D:
 		_on_dry_dock_pressed()
 		get_viewport().set_input_as_handled()
+	elif not key_event.ctrl_pressed and not key_event.alt_pressed and TOOL_KEYCODES.has(key_event.keycode):
+		_on_tool_pressed(str(TOOL_KEYCODES[key_event.keycode]))
+		get_viewport().set_input_as_handled()
+	elif key_event.keycode == KEY_BRACKETLEFT or key_event.keycode == KEY_BRACKETRIGHT:
+		if _editor != null and _editor.adjust_placement_depth(-1 if key_event.keycode == KEY_BRACKETLEFT else 1):
+			_update_placement_summary()
+			get_viewport().set_input_as_handled()
 
 func _update_module_summary() -> void:
 	if _module_summary_label == null:

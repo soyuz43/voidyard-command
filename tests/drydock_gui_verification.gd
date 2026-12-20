@@ -318,9 +318,9 @@ func _flow_shipyard() -> bool:
 
 	if not _click_design_card(shipyard._design_list, "stock_kestrel_corvette", "shipyard design picker"):
 		return false
-	await _frames(8)
 	var kestrel_animated_on_switch: bool = editor.get_dry_dock_instance() != null \
 		and editor.get_dry_dock_instance().is_animating()
+	await _frames(8)
 	await _wait_seconds(0.55)
 	await _frames(4)
 	if not _press_button(shipyard, "FIT [F]", "shipyard toolbar", true):
@@ -359,9 +359,9 @@ func _flow_shipyard() -> bool:
 
 	if not _click_design_card(shipyard._design_list, "stock_leviathan_destroyer", "shipyard design picker"):
 		return false
-	await _frames(8)
 	var leviathan_animated_on_switch: bool = editor.get_dry_dock_instance() != null \
 		and editor.get_dry_dock_instance().is_animating()
+	await _frames(8)
 	await _wait_seconds(0.55)
 	await _frames(4)
 	var leviathan_camera: ShipyardCamera = editor._camera
@@ -429,13 +429,6 @@ func _flow_shipyard() -> bool:
 		"tool=%s module=%s" % [editor.active_tool, editor.selected_module_type]
 	)
 
-	var work := _find_work_node_and_fixture(editor)
-	var work_node_id := str(work.get("node_id", ""))
-	var work_node_pos: Vector3 = work.get("node_pos", Vector3.ZERO)
-	var work_fixture_id := str(work.get("fixture_id", ""))
-	if work_node_id.is_empty() or work_fixture_id.is_empty():
-		_record_check("A fixture and editable node are available for placement retraction", false, str(work))
-		return false
 	var current_module_count := int(shipyard._stats.get("module_count", 0))
 	var module_limit := int(shipyard._stats.get("slots_total", 0))
 	if module_limit > 0 and current_module_count >= module_limit and not editor.design.modules.is_empty():
@@ -445,6 +438,17 @@ func _flow_shipyard() -> bool:
 			_record_check("Placement scenario can free one module slot", false, "Could not delete module %s." % freed_module_id)
 			return false
 		await _frames(4)
+	tray_button.pressed.emit()
+	await _frames(2)
+	var work := _find_work_node_and_fixture(editor)
+	var work_node_id := str(work.get("node_id", ""))
+	var work_node_pos: Vector3 = work.get("node_pos", Vector3.ZERO)
+	var work_fixture_id := str(work.get("fixture_id", ""))
+	if work_node_id.is_empty() or work_fixture_id.is_empty():
+		_record_check("A fixture and editable node are available for placement retraction", false, str(work))
+		return false
+	editor.set_depth_offset(work_node_pos.z)
+	await _frames(2)
 	var module_count_before := int(shipyard._stats.get("module_count", 0))
 	var mount_preview: Dictionary = editor.preview_at_world_position(
 		work_node_pos, {"type": "node", "id": work_node_id}
@@ -482,12 +486,12 @@ func _flow_shipyard() -> bool:
 	_record_step("Observed placement preview", "Valid green ghost and four snap dots sit on the node while the nearest cradle/clamp slides clear of the work area.")
 	await _capture("drydock_08_shipyard_placement_preview.png")
 
-	var node_screen := editor._camera.unproject_position(work_node_pos)
+	var node_screen := _find_valid_node_click_screen(editor, work_node_pos, work_node_id)
 	_record_step("Clicked the previewed node", "Mounted the pulse laser through the normal viewport click path.")
 	editor._handle_left_click(node_screen)
-	await _frames(4)
 	var re_clamp_animating: bool = editor.get_dry_dock_instance().is_animating()
 	var preview_cleared: bool = editor.get_placement_preview_state().is_empty() and not editor.is_placement_work_active()
+	await _frames(4)
 	await _wait_seconds(0.55)
 	await _frames(3)
 	var re_clamped_live_pose: Dictionary = editor.get_fixture_pose(work_fixture_id, false)
@@ -612,6 +616,11 @@ func _find_work_node_and_fixture(editor: ShipyardEditor) -> Dictionary:
 		var node: Dictionary = raw_node
 		var candidate_id := str(node.get("id", ""))
 		var candidate_pos := SkeletonGraph.array_to_vector(node.get("pos", []))
+		var candidate := editor._evaluate_placement_from(
+			candidate_pos, {"type": "node", "id": candidate_id}
+		)
+		if candidate == null or not candidate.valid:
+			continue
 		for raw_fixture in plan.get("fixtures", []):
 			var fixture: Dictionary = raw_fixture
 			var kind := str(fixture.get("kind", ""))
@@ -632,6 +641,52 @@ func _find_work_node_and_fixture(editor: ShipyardEditor) -> Dictionary:
 				node_pos = candidate_pos
 				fixture_id = str(fixture.get("id", ""))
 	return {"node_id": node_id, "node_pos": node_pos, "fixture_id": fixture_id, "distance": best_distance}
+
+func _find_valid_node_click_screen(
+	editor: ShipyardEditor,
+	work_node_pos: Vector3,
+	work_node_id: String
+) -> Vector2:
+	var center := editor._camera.unproject_position(work_node_pos)
+	for target in editor._port_targets:
+		if str(target.get("host_type", "")) != "node" \
+				or str(target.get("host_id", "")) != work_node_id:
+			continue
+		var marker = target.get("marker", null)
+		if marker is MeshInstance3D and not (marker as MeshInstance3D).visible:
+			continue
+		var port_screen := editor._camera.unproject_position(target.get("position", Vector3.ZERO))
+		var port_hit := editor.hit_test(port_screen)
+		if port_hit.is_empty():
+			continue
+		var port_candidate := editor.evaluate_placement_at_screen(port_screen, port_hit)
+		if port_candidate == null or not port_candidate.valid:
+			continue
+		var port_target: Dictionary = port_candidate.target
+		var port_host := str(port_target.get("host_id", port_target.get("node_id", "")))
+		if port_host == work_node_id:
+			return port_screen
+	var best := center
+	for radius in [0.0, 4.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0]:
+		var sample_count := 1 if radius <= 0.0 else 12
+		for index in range(sample_count):
+			var angle := TAU * float(index) / float(sample_count)
+			var screen_point := center + Vector2(cos(angle), sin(angle)) * float(radius)
+			var hit := editor.hit_test(screen_point)
+			if hit.is_empty():
+				continue
+			var candidate := editor.evaluate_placement_at_screen(screen_point, hit)
+			if candidate == null or not candidate.valid:
+				continue
+			var target: Dictionary = candidate.target
+			var host_id := str(target.get("host_id", target.get("node_id", "")))
+			var target_id := str(target.get("id", ""))
+			if host_id != work_node_id and not target_id.begins_with("%s:" % work_node_id):
+				continue
+			if str(hit.get("type", "")) == "node":
+				return screen_point
+			best = screen_point
+	return best
 
 func _dock_metrics(editor: ShipyardEditor) -> Dictionary:
 	var plan: Dictionary = editor.get_dry_dock_result()

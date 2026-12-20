@@ -69,7 +69,9 @@ Or open `project.godot` in the Godot editor and press F5.
 - Select a hull on the left to open its read-only stock design preview. Press `Duplicate to edit` to create an editable copy with a fresh ID, or press `NEW DESIGN` to open the Start From modal (Class Skeleton, Stock Ship, Your Design, or Empty).
 - Choose a tool, material, girder type, panel face/thickness, module type, mount normal, and build-plane depth before clicking in the 3D viewport.
 - While a placement tool is active, hold the right mouse button and use the wheel to step the active build plane along its depth axis without changing camera zoom; the ghost, grid, status banner, and sidebar depth control update immediately. A plain wheel still zooms the camera.
-- Use the **parts tray** to pick a girder type, material, or module: click a tray part to select it and activate the matching tool, then click in the shipyard to place it. Module parts switch to `Mount Module`. Click-to-select-then-click-to-place is the supported flow; drag-and-drop from the tray is not implemented.
+- Use the **parts tray** to pick a girder type, material, or module. Search by name/type/role or narrow the catalog to Structure or one subsystem category; the tray reports live match counts, keeps selected-item highlighting, and restores all 37 buildable parts when filters are cleared. Click a tray part to activate the matching tool, then click in the shipyard to place it. Click-to-select-then-click-to-place is the supported flow; drag-and-drop from the tray is not implemented.
+- Selecting a joint, girder, panel, or module opens the persistent **selection bar** under the viewport. It exposes context actions without leaving Select mode: `ADD GIRDER` / `MOUNT` on joints, `PLATE EDGE` / `EXTEND` on girders, and `LINK PORTS` on modules, plus `DUPLICATE` and `DELETE`. The bar shows cascade impact before deletion, disables deletion on the protected core joint, and a visible `CANCEL [ESC]` button exits any active tool.
+- Delete operations report the complete cascade (for example, removing a joint plus its connected girders and modules) in the center status strip. `Undo` restores the full structure; when a deletion left no selection, Undo also reselects the restored part. Undo/redo buttons show the exact action name in their tooltips, and duplicate finds the next valid panel face or module mounting face rather than failing on an occupied one.
 - While a placement tool is active, a translucent ghost at the snapped position and four snap dots preview the result. Green is valid, amber is a warning, and red is invalid. Dock fixtures near the work point retract clear during placement and re-clamp once placement ends or is cancelled.
 - While a valid placement candidate is live, the right-hand `PLACEMENT PREVIEW` panel shows read-only current -> new deltas for Mass, Cost, Power Margin, Delta-v, DPS, and Crew using the compare screen's green/red direction-aware styling. An invalid candidate hides the deltas and leaves the rejection message; committing clears the delta and makes the committed placement the new baseline.
 - Build actions provide restrained tactile feedback: heavier placement cues for joints/keel beams, lighter cues for cross-braces/panels, a distinct connect cue plus green flash for auto-routed links, a soft deny cue for rejected commits, distinct validation error/clear cues, and a quiet throttled hover tick. Placed and connected parts receive a brief 0.16 s per-part flash; there is no screen shake, camera nudge, or build particle effect. Use `SFX ON/OFF` or the main-menu `BUILD SFX` controls to mute, and adjust the UI-bus master volume from the main menu.
@@ -78,18 +80,21 @@ Or open `project.godot` in the Godot editor and press F5.
 
 | Input / control | Action |
 | --- | --- |
-| `Select` | Select a node, edge, panel, or module |
-| `Place Node` | Click the active build plane to place a grid-snapped node |
-| `Draw Edge` | Click two nodes to create a girder with the selected material and girder type |
-| `Plate Edge` | Click an edge to add a panel on the selected face, material, and thickness |
-| `Mount Module` | Click a node to mount the selected module at the selected normal |
-| `Link Ports` | Click a resource source port, then a compatible target port, to create a manual routed link (`manual: true`) |
-| `Delete` | Remove the selected object; the core node is protected |
-| Delete / Backspace | Delete the selected object from the keyboard |
+| `Select` / `1` | Select a node, edge, panel, or module |
+| `Place Node` / `2` | Click the active build plane to place a grid-snapped node |
+| `Draw Edge` / `3` | Click two nodes to create a girder with the selected material and girder type |
+| `Plate Edge` / `4` | Click an edge to add a panel on the selected face, material, and thickness |
+| `Mount Module` / `5` | Click a node to mount the selected module at the selected normal |
+| `Link Ports` / `6` | Click a resource source port, then a compatible target port, to create a manual routed link (`manual: true`) |
+| `Delete` / `7` | Enter repeated delete mode; click parts to remove them, or delete the selected part in Select mode. The core joint is protected |
+| Delete / Backspace | Delete the selected object from the keyboard while in Select mode |
+| Ctrl + F | Focus the parts catalog search; Escape clears it and returns focus to the editor |
+| Ctrl + D | Duplicate the selected ship part in Select mode, otherwise duplicate the whole design |
+| Ctrl + Shift + D | Duplicate the whole design even when a part is selected |
 | Right-mouse drag or middle-mouse drag | Orbit camera |
 | Shift + drag (or Alt + left drag) | Pan camera |
 | Mouse wheel | Zoom |
-| Right mouse held + mouse wheel (placement active) | Step placement depth along the active work-plane axis |
+| Right mouse held + mouse wheel (placement active), or `[` / `]` | Step placement depth along the active work-plane axis |
 | `HERO` / `TOP` / `SIDE` / `FRONT` buttons | Perspective hero or orthographic top/side/front presets |
 | `F` or `FIT [F]` | Home/fit the camera on the current ship and fixed dry-dock rig together |
 | `D` or `DRY DOCK ON/OFF [D]` | Toggle the fixed orbital dry-dock presentation |
