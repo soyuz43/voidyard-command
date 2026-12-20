@@ -49,6 +49,7 @@ func setup(stats: Dictionary, combat_config: Dictionary) -> void:
 			"shield_hp": capacity,
 			"shield_max": capacity,
 			"shield_regen": shield_regen * share,
+			"online": capacity > 0.001,
 			"regen_delay": 0.0,
 			"armor_multiplier": float(arc_def.get("armor_multiplier", 0.0)),
 			"armor": arc_armor,
@@ -61,6 +62,9 @@ func tick(delta: float) -> void:
 		if flash_timer <= 0.0:
 			flash_arc_id = ""
 	for arc in arcs:
+		if not bool(arc.get("online", true)):
+			arc["shield_hp"] = minf(float(arc.get("shield_hp", 0.0)), maxf(float(arc.get("shield_max", 0.0)), 0.0))
+			continue
 		if float(arc["shield_hp"]) >= float(arc["shield_max"]):
 			arc["shield_hp"] = float(arc["shield_max"])
 			arc["regen_delay"] = 0.0
@@ -72,20 +76,31 @@ func tick(delta: float) -> void:
 			arc["shield_hp"] = minf(float(arc["shield_max"]), float(arc["shield_hp"]) + float(arc.get("shield_regen", 0.0)) * delta)
 
 func reconfigure(stats: Dictionary, combat_config: Dictionary) -> void:
-	var old_ratios: Dictionary = {}
+	var old_hp: Dictionary = {}
 	var old_delays: Dictionary = {}
+	var old_online: Dictionary = {}
 	for arc in arcs:
 		var arc_id := str(arc.get("id", ""))
-		var capacity := maxf(float(arc.get("shield_max", 0.0)), 0.0)
-		old_ratios[arc_id] = clampf(float(arc.get("shield_hp", 0.0)) / capacity, 0.0, 1.0) if capacity > 0.0 else 0.0
+		old_hp[arc_id] = float(arc.get("shield_hp", 0.0))
 		old_delays[arc_id] = float(arc.get("regen_delay", 0.0))
+		old_online[arc_id] = bool(arc.get("online", true))
 	setup(stats, combat_config)
 	for index in range(arcs.size()):
 		var arc: Dictionary = arcs[index]
 		var arc_id := str(arc.get("id", ""))
-		var capacity := float(arc.get("shield_max", 0.0))
-		arc["shield_hp"] = capacity * float(old_ratios.get(arc_id, 1.0))
-		arc["regen_delay"] = float(old_delays.get(arc_id, 0.0))
+		var capacity := maxf(float(arc.get("shield_max", 0.0)), 0.0)
+		var now_online := bool(arc.get("online", true)) and capacity > 0.001
+		arc["online"] = now_online
+		var new_hp := minf(maxf(float(old_hp.get(arc_id, 0.0)), 0.0), capacity)
+		if not now_online:
+			new_hp = 0.0
+		arc["shield_hp"] = new_hp
+		var delay := float(old_delays.get(arc_id, 0.0))
+		if now_online and not bool(old_online.get(arc_id, true)):
+			delay = maxf(delay, shield_regen_delay)
+		elif not now_online:
+			delay = maxf(delay, shield_regen_delay)
+		arc["regen_delay"] = delay
 		arcs[index] = arc
 
 func resolve_hit(amount: float, impact_direction: Vector3, ship_basis: Basis, damage_profile: Dictionary) -> Dictionary:

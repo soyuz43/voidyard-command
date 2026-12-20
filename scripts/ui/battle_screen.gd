@@ -66,6 +66,9 @@ var _hud_refresh_timer: float = 0.0
 var _allies_label: Label
 var _hostiles_label: Label
 var _selection_label: Label
+var _offline_badge_label: Label
+var _system_events: Array[Dictionary] = []
+var _systems_config: Dictionary = {}
 var _pause_button: Button
 var _pause_overlay: PanelContainer
 var _result_overlay: ColorRect
@@ -116,6 +119,7 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_combat_config = Catalog.get_combat_config().duplicate(true)
+	_systems_config = _combat_config.get("systems", {}) if _combat_config.get("systems", {}) is Dictionary else {}
 	_simulation_config = _combat_config.get("simulation", {})
 	_tick_rate = maxi(int(_simulation_config.get("tick_rate", 0)), 1)
 	_tick_delta = 1.0 / float(_tick_rate)
@@ -533,6 +537,10 @@ func _build_bottom_bar() -> void:
 	_selection_label.clip_text = true
 	_selection_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	row.add_child(_selection_label)
+	_offline_badge_label = _make_label("", 12, PaletteData.color("ui.badge.offline"))
+	_offline_badge_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_offline_badge_label.visible = false
+	row.add_child(_offline_badge_label)
 	var help_label := _make_label("RMB Move  |  Ctrl+RMB Attack-Move  |  Shift Queue  |  1-5 ROE  |  G Guard  |  H Hold  |  X Stop  |  C Card  |  F3 Debug", 11, UiKit.COL_MUTED)
 	help_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	row.add_child(help_label)
@@ -1167,6 +1175,11 @@ func _telemetry_hud_text() -> String:
 			int(record.get("sections_detached", 0)), int(record.get("heavy_keel_hits", 0)),
 			int(record.get("heavy_keel_hits_before_first_sever", 0)),
 			telemetry.concentration_at_first_sever(target_id) * 100.0])
+	var systems_report: Dictionary = report.get("systems", {}) if report.get("systems", {}) is Dictionary else {}
+	lines.append("SYS offline %d | first %s | reroutes %d/%d" % [
+		int(systems_report.get("offline_count", 0)),
+		("%.1fs" % float(systems_report.get("time_to_first_offline", 0.0))) if float(systems_report.get("time_to_first_offline", -1.0)) >= 0.0 else "never",
+		int(systems_report.get("reroute_attempts", 0)), int(systems_report.get("reroute_successes", 0))])
 	var fx_report: Dictionary = report.get("fx", {}) if report.get("fx", {}) is Dictionary else {}
 	lines.append("FX spawned %d | live %d | peak %d | despawned %d | evicted %d" % [
 		int(fx_report.get("spawned", 0)), int(fx_report.get("live", 0)),
@@ -1234,6 +1247,37 @@ func _update_battle_log_label() -> void:
 	else:
 		_battle_log_label.text = "\n".join(_battle_log)
 		_battle_log_label.add_theme_color_override("font_color", UiKit.COL_TEXT)
+
+func get_system_events() -> Array[Dictionary]:
+	return _system_events.duplicate(true)
+
+func on_system_events(ship, events: Array, log_lines: Array = []) -> void:
+	if not bool(_systems_config.get("enabled", true)):
+		return
+	var target_id := ""
+	if ship != null and is_instance_valid(ship) and ship.has_method("_telemetry_id"):
+		target_id = str(ship.call("_telemetry_id"))
+	for raw_event in events:
+		if not (raw_event is Dictionary):
+			continue
+		var event: Dictionary = (raw_event as Dictionary).duplicate(true)
+		_system_events.append(event)
+		if telemetry != null and not target_id.is_empty():
+			var time := float(int(event.get("tick", _simulation_tick))) / float(maxi(_tick_rate, 1))
+			telemetry.record_system_event(target_id, event, time)
+	if bool(_systems_config.get("log_transitions", true)) and not log_lines.is_empty():
+		add_battle_log_lines(log_lines)
+	if _impact_effects != null and is_instance_valid(_impact_effects) and ship != null and is_instance_valid(ship):
+		_impact_effects.handle_system_events(events, ship)
+		_sync_impact_telemetry()
+	_refresh_hud()
+
+func on_reroute_attempt(ship, attempts: int, successes: int, time: float) -> void:
+	if telemetry == null or ship == null or not is_instance_valid(ship):
+		return
+	var target_id := str(ship.call("_telemetry_id")) if ship.has_method("_telemetry_id") else ""
+	if not target_id.is_empty():
+		telemetry.record_reroute(target_id, attempts, successes, time)
 
 func get_battle_log() -> Array[String]:
 	return _battle_log.duplicate()
@@ -1486,6 +1530,9 @@ func _refresh_hud() -> void:
 	if _selected_ships.is_empty():
 		_selection_label.text = "NO SHIPS SELECTED  |  DRAG TO BOX-SELECT OR CTRL+A TO SELECT ALL"
 		_selection_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
+		if _offline_badge_label != null:
+			_offline_badge_label.visible = false
+			_offline_badge_label.text = ""
 		_update_command_card()
 		return
 	var total_shield := 0.0
@@ -1503,12 +1550,22 @@ func _refresh_hud() -> void:
 		label = _selected_ships[0].display_name
 	else:
 		label = "%d SHIPS" % count
-	_selection_label.text = "SELECTED: %s  |  SHIELD %d/%d  |  HULL %d/%d" % [
+	var offline_count := 0
+	for ship in _selected_ships:
+		offline_count += int(ship.stats.get("offline_module_count", 0))
+	var status_text := "SELECTED: %s  |  SHIELD %d/%d  |  HULL %d/%d" % [
 		label,
 		roundi(total_shield), roundi(total_shield_max),
 		roundi(total_hull), roundi(total_hull_max)
 	]
+	if offline_count > 0 and bool(_systems_config.get("enabled", true)):
+		status_text += "  |  SYSTEMS OFFLINE %d" % offline_count
+	_selection_label.text = status_text
 	_selection_label.add_theme_color_override("font_color", UiKit.COL_TEXT)
+	if _offline_badge_label != null:
+		var show_badge := offline_count > 0 and bool(_systems_config.get("enabled", true)) and bool((_systems_config.get("hud", {}) as Dictionary).get("offline_badge", true))
+		_offline_badge_label.visible = show_badge
+		_offline_badge_label.text = "OFFLINE %d" % offline_count if show_badge else ""
 	_update_command_card()
 
 func _update_command_card() -> void:
@@ -1550,6 +1607,8 @@ func _update_command_card() -> void:
 
 func _simulation_step(delta: float) -> void:
 	_simulation_tick += 1
+	if telemetry != null:
+		telemetry.record_time(float(_simulation_tick) / maxf(float(_tick_rate), 1.0))
 	_tick_formations(delta)
 	_step_impact_fx(delta)
 	var ships: Array[ShipController] = []

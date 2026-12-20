@@ -12,6 +12,7 @@ const BlueprintCompilerScript = preload("res://scripts/shipbuilding/blueprint_co
 const ModuleMountSystemScript = preload("res://scripts/shipbuilding/module_mount_system.gd")
 const PanelSystemScript = preload("res://scripts/shipbuilding/panel_system.gd")
 const StatChangePreviewScript = preload("res://scripts/shipbuilding/stat_change_preview.gd")
+const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_network.gd")
 
 var _checks: int = 0
 var _failures: Array[String] = []
@@ -196,12 +197,13 @@ func _run() -> void:
 	editor.mount_module(n4_id, "deflector_mk1", "-y")
 	editor.mount_module(n3_id, "pulse_laser", "+x")
 	editor.mount_module(n3_id, "pulse_laser", "+x")
+	editor.mount_module(core_id, "fuel_tank_small", "+z")
 	var engine_a_id := str(engine_a.get("id", ""))
 	var engine_b_id := str(engine_b.get("id", ""))
 	var stored_engine_a := _entry_by_id(shipyard._design.modules, engine_a_id)
 	var stored_engine_b := _entry_by_id(shipyard._design.modules, engine_b_id)
 	_check(
-		not reactor_a.is_empty() and not engine_a.is_empty() and int(shipyard._stats.get("module_count", 0)) == 7,
+		not reactor_a.is_empty() and not engine_a.is_empty() and int(shipyard._stats.get("module_count", 0)) == 8,
 		"Mounting reactor, engine, shield, and weapon modules updates the graph module count."
 	)
 	_check(
@@ -444,7 +446,7 @@ func _run() -> void:
 	)
 	_check(
 		int(battle._player_design.nodes.size()) == 5 and int(battle._player_design.edges.size()) == 8
-		and int(battle._player_design.panels.size()) == 4 and int(battle._player_design.modules.size()) == 7,
+		and int(battle._player_design.panels.size()) == 4 and int(battle._player_design.modules.size()) == 8,
 		"Battle trial consumes the graph-built blueprint through the same pipeline."
 	)
 	_check(
@@ -2018,18 +2020,21 @@ func _run_stat_preview_runtime_checks(main) -> void:
 	var dps_value: Label = dps_info.get("value", null)
 	var text_colors_ok := false
 	if mass_value != null and dps_value != null:
+		var after_stats: Dictionary = expected_preview.get("after_stats", {}) if expected_preview.get("after_stats", {}) is Dictionary else {}
+		var before_stats: Dictionary = expected_preview.get("before_stats", {}) if expected_preview.get("before_stats", {}) is Dictionary else {}
 		text_colors_ok = (
 			str(mass_value.text) == str(mass_entry.get("display_text", ""))
 			and str(mass_value.text).contains("\u2192") and str(mass_value.text).contains("(+")
 			and str(dps_value.text) == str(dps_entry.get("display_text", ""))
-			and float(dps_entry.get("delta", 0.0)) > 0.0
+			and is_zero_approx(float(dps_entry.get("delta", 0.0)))
+			and float(after_stats.get("installed_weapon_dps", 0.0)) > float(before_stats.get("installed_weapon_dps", 0.0))
 			and mass_value.get_theme_color("font_color").is_equal_approx(UiKit.COL_DANGER)
-			and dps_value.get_theme_color("font_color").is_equal_approx(UiKit.COL_GOOD)
+			and dps_value.get_theme_color("font_color").is_equal_approx(UiKit.COL_MUTED)
 		)
 	_check(
 		text_colors_ok
 		and is_equal_approx(float(mass_entry.get("delta", 0.0)), float(mass_entry.get("after_value", 0.0)) - float(mass_entry.get("before_value", 0.0))),
-		"Placement preview delta text and green/red colors match direction-aware compare semantics."
+		"Placement preview keeps mass online-delta formatting and shows zero online DPS for an unrouted weapon while installed DPS rises."
 	)
 	var blueprint_after_preview := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) if editor != null else ""
 	_check(
@@ -4435,6 +4440,8 @@ func _run_tactical_scenarios(main, trial_design: ShipDesign) -> void:
 	await _scenario_cancel_last_order(main, trial_design)
 	await _scenario_attack_move_los(main, trial_design)
 	await _scenario_move_to_obstacle(main, trial_design)
+	await _scenario_live_systems_cascade(main)
+	await _scenario_live_systems_reroute(main)
 	await _scenario_structural_severing_detachment(main)
 	await _scenario_structural_subsystem_loss(main)
 	await _scenario_spaced_armor_penetration(main)
@@ -4833,8 +4840,364 @@ func _scenario_move_to_obstacle(main, trial_design: ShipDesign) -> void:
 	_check(player.get_order_preview().is_empty(), "Move to an obstacle-projected destination completes.")
 	_check(player.global_position.distance_to(obstacle_position) >= obstacle_radius, "Ship remains outside obstacle geometry after arrival.")
 
+func _make_live_system_test_design(with_damage_control: bool, manual_weapon_link: bool = false) -> ShipDesign:
+	var modules: Array = [
+		{"id": "m000", "node": "core", "type": "fusion_core", "normal": [0.0, 1.0, 0.0]},
+		{"id": "m001", "node": "n2", "type": "pulse_laser", "normal": [1.0, 0.0, 0.0]},
+		{"id": "m002", "node": "n1", "type": "plasma_drive", "normal": [-1.0, 0.0, 0.0]},
+		{"id": "m003", "node": "n3", "type": "fuel_tank_small", "normal": [0.0, 1.0, 0.0]}
+	]
+	if with_damage_control:
+		modules.append({"id": "m004", "node": "n2", "type": "damage_control", "normal": [0.0, 1.0, 0.0]})
+	var graph := {
+		"version": 4,
+		"hull_class": "bastion_frigate",
+		"grid_unit": 0.5,
+		"nodes": [
+			{"id": "core", "pos": [0.0, 0.0, 0.0]},
+			{"id": "n1", "pos": [2.0, 0.0, 0.0]},
+			{"id": "n2", "pos": [2.0, 0.0, 2.0]},
+			{"id": "n3", "pos": [0.0, 0.0, 2.0]}
+		],
+		"edges": [
+			{"id": "e000", "a": "core", "b": "n1", "material": "steel", "girder_type": "i_beam", "section_rating": 0.0},
+			{"id": "e001", "a": "n1", "b": "n2", "material": "steel", "girder_type": "i_beam", "section_rating": 0.0},
+			{"id": "e002", "a": "n2", "b": "n3", "material": "steel", "girder_type": "i_beam", "section_rating": 0.0},
+			{"id": "e003", "a": "n3", "b": "core", "material": "steel", "girder_type": "i_beam", "section_rating": 0.0}
+		],
+		"panels": [],
+		"modules": modules,
+		"fatigue": {}
+	}
+	var design = ShipDesign.from_dict(graph, Catalog.shipbuilding)
+	ResourceNetworkScript.auto_route_missing(design, Catalog.components, Catalog.shipbuilding)
+	if manual_weapon_link:
+		for raw_link in design.links:
+			var link: Dictionary = raw_link
+			if str(link.get("resource_type", "")) == "power" and (str(link.get("from_part", "")) == "m001" or str(link.get("to_part", "")) == "m001"):
+				link["manual"] = true
+	return design
+
+func _sever_edge_with_ray(ship: ShipController, edge_id: String, damage: float = 500.0) -> Dictionary:
+	var state: Dictionary = ship.structural_state
+	var metrics: Dictionary = state.get("edge_metrics", {})
+	var metric: Dictionary = metrics.get(edge_id, {}) if metrics.get(edge_id, {}) is Dictionary else {}
+	if metric.is_empty():
+		return {}
+	var center: Vector3 = metric.get("center", Vector3.ZERO)
+	var a: Vector3 = metric.get("a", Vector3.ZERO)
+	var b: Vector3 = metric.get("b", Vector3.ZERO)
+	var center_sum := Vector3.ZERO
+	var center_count := 0
+	for raw_metric in metrics.values():
+		if raw_metric is Dictionary:
+			center_sum += (raw_metric as Dictionary).get("center", Vector3.ZERO)
+			center_count += 1
+	var hull_center := center_sum / float(maxi(center_count, 1))
+	var outward := Vector3(center.x - hull_center.x, 0.0, center.z - hull_center.z)
+	if outward.length_squared() <= 0.0001:
+		var edge_direction := b - a
+		edge_direction.y = 0.0
+		if edge_direction.length_squared() <= 0.0001:
+			edge_direction = Vector3.RIGHT
+		edge_direction = edge_direction.normalized()
+		outward = Vector3(-edge_direction.z, 0.0, edge_direction.x)
+	if outward.length_squared() <= 0.0001:
+		outward = Vector3.RIGHT
+	outward = outward.normalized()
+	var local_origin := center + outward * 4.0
+	var local_direction := -outward
+	var world_origin := ship.to_global(local_origin)
+	var world_point := ship.to_global(center)
+	var world_direction := (ship.global_transform.basis * local_direction).normalized()
+	ship.defense.clear_shields()
+	ship._refresh_defense_mirror()
+	var profile := {
+		"shield_penetration": 0.95,
+		"armor_penetration": 1000.0,
+		"shield_damage_multiplier": 1.0,
+		"armor_damage_multiplier": 1.0,
+		"weapon_name": "Heavy Rail",
+		"weapon_id": "heavy_rail"
+	}
+	return ship.apply_damage(damage, world_point, world_direction, "kinetic", profile, null, world_origin)
+
+func _stage_live_system_battle(main, design: ShipDesign):
+	var battle = await _open_paused_battle(main, design)
+	var target: ShipController = battle._player_ships[0]
+	_stage_ship(target, Vector3.ZERO, 0.0)
+	_park_ship(battle._player_ships[1], Vector3(45.0, 0.0, 45.0))
+	_park_ship(battle._enemy_ships[0], Vector3(-45.0, 0.0, -45.0))
+	_park_ship(battle._enemy_ships[1], Vector3(45.0, 0.0, -45.0))
+	target.max_speed = 0.0
+	target.sensor_range = 0.0
+	target.set_roe_stance("hold_fire")
+	return {"battle": battle, "target": target}
+
+func _scenario_live_systems_cascade(main) -> void:
+	var staged = await _stage_live_system_battle(main, _make_live_system_test_design(false))
+	var battle = staged.get("battle")
+	var target: ShipController = staged.get("target")
+	var target_id := target._telemetry_id()
+	_check(
+		float(target.stats.get("weapon_dps", 0.0)) > 0.0
+		and float(target.stats.get("thrust", 0.0)) > 0.0
+		and int(target.stats.get("offline_module_count", -1)) == 0
+		and target.mount_components.size() == 1 and target.mount_components[0].online,
+		"Live-system fixture starts fully routed with online weapon, engine, and mounts."
+	)
+	target.mount_components[0].current_yaw = deg_to_rad(42.0)
+	target.mount_components[0].current_pitch = deg_to_rad(12.0)
+	target.set_roe_stance("aggressive")
+	target.sensor_range = 120.0
+	target.order_queue.issue(OrderQueueComponentScript.TYPE_GUARD, {"position": Vector3.ZERO}, false, 0)
+	battle.advance_simulation(1.0 / 60.0)
+	target.set_roe_stance("hold_fire")
+	target.sensor_range = 0.0
+	var mount_before: MountComponentScript = target.mount_components[0]
+	var pre_sever_yaw := mount_before.current_yaw
+	var result: Dictionary = _sever_edge_with_ray(target, "e001", 500.0)
+	var hit_edge := false
+	for raw_hit in result.get("structural", {}).get("edges_hit", []):
+		if raw_hit is Dictionary and str((raw_hit as Dictionary).get("id", "")) == "e001":
+			hit_edge = true
+	var mount_after: MountComponentScript = target.mount_components[0]
+	var events: Array = battle.get_system_events()
+	var weapon_event: Dictionary = {}
+	for raw_event in events:
+		if raw_event is Dictionary and str((raw_event as Dictionary).get("module_id", "")) == "m001" and str((raw_event as Dictionary).get("kind", "")) == "module_offline":
+			weapon_event = raw_event
+	_check(
+		hit_edge and target.alive
+		and bool(mount_after.online) == false
+		and str(mount_after.state) == MountComponentScript.STATE_OFFLINE
+		and mount_after.target_ref == null
+		and absf(mount_after.current_yaw - pre_sever_yaw) < 0.001,
+		"Force-severing a conduit-carrying edge drops the target and puts the mount Offline at the tick boundary without snapping yaw."
+	)
+	_check(
+		not weapon_event.is_empty()
+		and str(weapon_event.get("kind", "")) == "module_offline"
+		and str(weapon_event.get("module_id", "")) == "m001"
+		and str(weapon_event.get("category", "")) == "weapon"
+		and str(weapon_event.get("cause", "")) == "route_severed"
+		and not str(weapon_event.get("link_id", "")).is_empty()
+		and weapon_event.has("tick")
+		and not target.system_events.is_empty(),
+		"Severing the route emits system_events with kind, module_id, category, cause route_severed, link_id, and tick."
+	)
+	var log_text := "\n".join(battle.get_battle_log())
+	_check(
+		log_text.contains("Battery offline") and log_text.contains("power trunk")
+		and log_text.contains("severed") and battle._battle_log_label.text.contains("Battery offline"),
+		"Battle log groups the offline transition into a readable cause line naming the severed power trunk."
+	)
+	_check(
+		float(target.stats.get("weapon_dps", -1.0)) <= 0.001
+		and float(target.stats.get("installed_weapon_dps", 0.0)) > 0.0
+		and float(target.stats.get("max_weapon_range", -1.0)) <= 0.001
+		and int(target.stats.get("offline_module_count", 0)) >= 1,
+		"Online DPS and weapon range drop to zero while installed weapon totals remain recorded."
+	)
+	battle.advance_simulation(0.6)
+	_check(
+		str(mount_after.state) == MountComponentScript.STATE_OFFLINE
+		and absf(mount_after.current_yaw - mount_after.rest_yaw) < 0.001
+		and absf(mount_after.current_pitch) < 0.001
+		and mount_after.total_shots == 0,
+		"Offline mount slumps to rest_yaw over offline_mount_rest_delay and never fires while offline."
+	)
+	var selected_live: Array[ShipController] = [target]
+	battle._set_selection(selected_live)
+	battle._refresh_hud()
+	var offline_count := int(target.stats.get("offline_module_count", 0))
+	_check(
+		battle._selection_label.text.contains("SYSTEMS OFFLINE")
+		and battle._offline_badge_label != null and battle._offline_badge_label.visible
+		and battle._offline_badge_label.text == "OFFLINE %d" % offline_count,
+		"HUD ship status shows an offline badge/count when modules lose their route."
+	)
+	var engagement: Dictionary = battle.telemetry.get_engagement(target_id)
+	var systems_summary: Dictionary = battle.telemetry.report().get("systems", {})
+	_check(
+		int(engagement.get("offline_count", 0)) >= 1
+		and float(engagement.get("time_to_first_offline", -1.0)) >= 0.0
+		and float(engagement.get("module_offline_duration", {}).get("m001", 0.0)) > 0.0
+		and int(systems_summary.get("offline_count", 0)) >= 1,
+		"CombatTelemetry records offline count, time to first offline, and per-module offline duration."
+	)
+	var fx_state: Dictionary = battle._impact_effects.get_debug_state()
+	var fx_spawned: Dictionary = battle.get_impact_fx_counters()
+	_check(
+		int(fx_spawned.get("by_kind", {}).get("system_offline", 0)) >= 1
+		and int(fx_spawned.get("spawned", 0)) > 0,
+		"ImpactEffects subscribes to offline transitions for a small deterministic spark burst."
+	)
+	battle._toggle_debug_overlay()
+	var target_visual: Dictionary = target.get_visual_result()
+	var module_nodes: Dictionary = target_visual.get("module_nodes", {})
+	var link_nodes: Dictionary = target_visual.get("link_nodes", {})
+	var offline_module_color := Color(0.0, 0.0, 0.0, 0.0)
+	if module_nodes.has("m001"):
+		offline_module_color = _first_mesh_color(module_nodes["m001"])
+	var blocked_link_color := Color(0.0, 0.0, 0.0, 0.0)
+	var link_blocked_found := false
+	for raw_link_id in link_nodes.keys():
+		var link: Dictionary = target.structural_state.get("link_states", {})
+		if str(link.get(str(raw_link_id), "")) == "blocked":
+			blocked_link_color = _first_mesh_color(link_nodes[raw_link_id])
+			link_blocked_found = true
+			break
+	_check(
+		battle._debug_enabled and bool(target._debug_visual_mode)
+		and module_nodes.size() > 0 and link_nodes.size() > 0
+		and _color_difference(offline_module_color, PaletteData.color("ship.mount.offline")) < 0.05
+		and link_blocked_found and _color_difference(blocked_link_color, PaletteData.color("ship.network.blocked")) < 0.05,
+		"F3 tints offline modules with ship.mount.offline and draws severed links with the existing blocked color."
+	)
+	battle._toggle_debug_overlay()
+	# Engine loss => zero online thrust and drift with velocity preserved.
+	var drift_staged = await _stage_live_system_battle(main, _make_live_system_test_design(false))
+	var drift_battle = drift_staged.get("battle")
+	var drifter: ShipController = drift_staged.get("target")
+	var drift_result: Dictionary = _sever_edge_with_ray(drifter, "e000", 500.0)
+	var drift_hit := false
+	for raw_hit in drift_result.get("structural", {}).get("edges_hit", []):
+		if raw_hit is Dictionary and str((raw_hit as Dictionary).get("id", "")) == "e000":
+			drift_hit = true
+	drifter.velocity = Vector3(3.0, 0.0, -1.0)
+	drifter.sensor_range = 0.0
+	drifter.set_roe_stance("hold_fire")
+	var drift_start: Vector3 = drifter.global_position
+	var velocity_before: Vector3 = drifter.velocity
+	drifter.issue_move(Vector3(20.0, 0.0, 20.0))
+	drift_battle.advance_simulation(1.0)
+	_check(
+		drift_hit and int(drifter.stats.get("engine_count", 0)) == 1
+		and float(drifter.stats.get("thrust", -1.0)) <= 0.001
+		and float(drifter.stats.get("installed_thrust", 0.0)) > 0.0
+		and drifter.max_speed <= 0.001
+		and drifter.velocity.distance_to(velocity_before) < 0.001
+		and drifter.global_position.distance_to(drift_start) > 1.0
+		and not drifter.get_current_order().is_empty()
+		and drifter.get_roe_stance() == "hold_fire",
+		"Zero online thrust leaves a ship drifting with velocity and orders intact; ROE and victory rules are unchanged."
+	)
+	# Replay determinism of cascade events/log/telemetry on identical fixtures.
+	var replay_a = await _run_cascade_signature(main)
+	var replay_b = await _run_cascade_signature(main)
+	_check(
+		str(replay_a) == str(replay_b) and not replay_a.is_empty(),
+		"Same seeded fixture and orders produce byte-identical cascade system_events, battle log, and telemetry."
+	)
+
+func _run_cascade_signature(main) -> Dictionary:
+	var design: ShipDesign = _make_live_system_test_design(true)
+	main._show_battle(design.duplicate_design())
+	get_tree().paused = true
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var battle = main._current_screen
+	var target: ShipController = battle._player_ships[0]
+	_stage_ship(target, Vector3.ZERO, 0.0)
+	_park_ship(battle._player_ships[1], Vector3(45.0, 0.0, 45.0))
+	_park_ship(battle._enemy_ships[0], Vector3(-45.0, 0.0, -45.0))
+	_park_ship(battle._enemy_ships[1], Vector3(45.0, 0.0, -45.0))
+	target.max_speed = 0.0
+	target.sensor_range = 0.0
+	target.set_roe_stance("hold_fire")
+	_sever_edge_with_ray(target, "e001", 500.0)
+	battle.advance_simulation(8.5)
+	var events: Array = battle.get_system_events()
+	var log_lines: Array = battle.get_battle_log()
+	var engagement: Dictionary = battle.telemetry.get_engagement(target._telemetry_id())
+	return {
+		"events": JSON.stringify(events),
+		"log": JSON.stringify(log_lines),
+		"offline_count": int(engagement.get("offline_count", 0)),
+		"first_offline": float(engagement.get("time_to_first_offline", -1.0)),
+		"duration": JSON.stringify(engagement.get("module_offline_duration", {})),
+		"reroutes": [int(engagement.get("reroute_attempts", 0)), int(engagement.get("reroute_successes", 0))]
+	}
+
+func _scenario_live_systems_reroute(main) -> void:
+	# With an online damage-control module the blocked auto link is rerouted after delay.
+	var staged = await _stage_live_system_battle(main, _make_live_system_test_design(true))
+	var battle = staged.get("battle")
+	var target: ShipController = staged.get("target")
+	var target_id := target._telemetry_id()
+	var quick_result: Dictionary = _sever_edge_with_ray(target, "e001", 500.0)
+	battle.advance_simulation(1.0)
+	_check(
+		not target.mount_components.is_empty()
+		and not target.mount_components[0].online
+		and str(target.stats.get("module_states", {}).get("m004", {}).get("online", "")) == "true",
+		"Reroute fixture loses its weapon route while a powered damage-control module remains online."
+	)
+	battle.advance_simulation(7.5)
+	var online_event_found := false
+	var rerouted_link_id := ""
+	for raw_event in battle.get_system_events():
+		if raw_event is Dictionary and str((raw_event as Dictionary).get("kind", "")) == "module_online" \
+				and str((raw_event as Dictionary).get("module_id", "")) == "m001" \
+				and str((raw_event as Dictionary).get("cause", "")) == "rerouted":
+			online_event_found = true
+			rerouted_link_id = str((raw_event as Dictionary).get("link_id", ""))
+	var log_text := "\n".join(battle.get_battle_log())
+	var engagement: Dictionary = battle.telemetry.get_engagement(target_id)
+	_check(
+		online_event_found
+		and not target.mount_components.is_empty() and target.mount_components[0].online
+		and str(target.mount_components[0].state) == MountComponentScript.STATE_IDLE
+		and float(target.stats.get("weapon_dps", 0.0)) > 0.0
+		and log_text.contains("Battery online") and log_text.contains("damage-control reroute")
+		and int(engagement.get("reroute_attempts", 0)) == 1
+		and int(engagement.get("reroute_successes", 0)) == 1
+		and not (target.structural_state.get("link_states", {}) as Dictionary).values().has("blocked"),
+		"Powered damage-control reroutes a blocked auto link after the delay, restores the mount to Idle, and logs the transition."
+	)
+	# Without damage control the route loss is permanent for the battle.
+	var no_dc = await _stage_live_system_battle(main, _make_live_system_test_design(false))
+	var no_dc_battle = no_dc.get("battle")
+	var no_dc_ship: ShipController = no_dc.get("target")
+	_sever_edge_with_ray(no_dc_ship, "e001", 500.0)
+	no_dc_battle.advance_simulation(8.5)
+	var no_dc_online := false
+	for raw_event in no_dc_battle.get_system_events():
+		if raw_event is Dictionary and str((raw_event as Dictionary).get("kind", "")) == "module_online":
+			no_dc_online = true
+	_check(
+		not no_dc_online
+		and not no_dc_ship.mount_components[0].online
+		and int(no_dc_battle.telemetry.get_engagement(no_dc_ship._telemetry_id()).get("reroute_attempts", -1)) == 0
+		and float(no_dc_ship.stats.get("weapon_dps", -1.0)) <= 0.001,
+		"Without an online damage-control module the route loss is permanent and no reroute is attempted."
+	)
+	# Manual links are hard-wired: never auto-rerouted even with damage control.
+	var manual = await _stage_live_system_battle(main, _make_live_system_test_design(true, true))
+	var manual_battle = manual.get("battle")
+	var manual_ship: ShipController = manual.get("target")
+	_sever_edge_with_ray(manual_ship, "e001", 500.0)
+	manual_battle.advance_simulation(8.5)
+	var manual_online := false
+	for raw_event in manual_battle.get_system_events():
+		if raw_event is Dictionary and str((raw_event as Dictionary).get("kind", "")) == "module_online":
+			manual_online = true
+	var manual_blocked := false
+	for raw_link in manual_ship.structural_state.get("link_records", []):
+		if raw_link is Dictionary and bool((raw_link as Dictionary).get("manual", false)):
+			if str((manual_ship.structural_state.get("link_states", {}) as Dictionary).get(str((raw_link as Dictionary).get("id", "")), "")) == "blocked":
+				manual_blocked = true
+	_check(
+		not manual_online and manual_blocked
+		and not manual_ship.mount_components[0].online
+		and int(manual_battle.telemetry.get_engagement(manual_ship._telemetry_id()).get("reroute_attempts", -1)) == 0,
+		"Manual links stay hard-wired: a blocked manual route is never auto-rerouted even with online damage control."
+	)
+
 func _scenario_structural_severing_detachment(main) -> void:
 	var stock_design: ShipDesign = Catalog.make_default_design("bastion_frigate")
+	ResourceNetworkScript.auto_route_missing(stock_design, Catalog.components, Catalog.shipbuilding)
 	var battle = await _open_legacy_enemy_battle(main, stock_design)
 	var target: ShipController = battle._enemy_ships[0]
 	var attacker: ShipController = battle._player_ships[0]
@@ -4958,12 +5321,14 @@ func _scenario_structural_severing_detachment(main) -> void:
 	_check(focus_assist_started, "An off-screen detachment starts a brief camera focus assist when the parent ship is selected or on-screen.")
 	_check(
 		int(target.stats.get("engine_count", -1)) == 0 and float(target.stats.get("thrust", 0.0)) <= 0.001
-		and target.max_speed <= 0.001 and target.velocity.length() <= 0.001,
-		"Detaching the aft engine section stops the remaining core ship's thrust."
+		and target.max_speed <= 0.001 and target.velocity.distance_to(parent_velocity_before) < 0.001,
+		"Detaching the aft engine section leaves zero online thrust and the core ship drifting with its velocity intact."
 	)
 	_check(
-		section != null and int(section.stats.get("engine_count", 0)) > 0 and float(section.stats.get("thrust", 0.0)) > 0.0,
-		"Detached engine section retains recalculated thrust data for its rigid-body mass."
+		section != null and int(section.stats.get("engine_count", 0)) > 0
+		and float(section.stats.get("installed_thrust", 0.0)) > 0.0
+		and float(section.stats.get("thrust", -1.0)) <= 0.001,
+		"Detached engine section retains installed thrust data for its rigid-body mass while all live modules are offline."
 	)
 	# Weapon mounts have to be rebuilt from whatever island survived, and no
 	# weapon may be invented or lost in the process.
@@ -5098,9 +5463,10 @@ func _scenario_structural_subsystem_loss(main) -> void:
 	_check(
 		section != null and disabled_online_ok and disabled_ids == ["m003", "m004"]
 		and int(section.stats.get("engine_count", 0)) == 1 and int(section.stats.get("weapon_count", 0)) == 1
-		and float(section.stats.get("thrust", 0.0)) > 0.0
+		and float(section.stats.get("installed_thrust", 0.0)) > 0.0
+		and float(section.stats.get("thrust", -1.0)) <= 0.001
 		and bool(section_debug.get("offline", false)) and not bool(section_debug.get("commandable", true)),
-		"Detached engine/weapon section keeps its own stats but all modules are offline and non-commandable."
+		"Detached engine/weapon section keeps installed stats but all live modules are offline and non-commandable."
 	)
 	var expected_log := "Girder e001 (steel i_beam) severed by Heavy Rail \u2014 section detached: n002,n003"
 	_check(
@@ -5346,8 +5712,10 @@ func _scenario_impact_fx(main) -> void:
 		and int(fx_on.get("victory_tick", -1)) == int(fx_off.get("victory_tick", -1))
 		and str(fx_on.get("result_title", "")) == str(fx_off.get("result_title", ""))
 		and str(fx_on.get("hits", "")) == str(fx_off.get("hits", ""))
+		and str(fx_on.get("system_events", "")) == str(fx_off.get("system_events", ""))
+		and str(fx_on.get("systems", "")) == str(fx_off.get("systems", ""))
 		and int(fx_on.get("fx_spawned", 0)) > 0 and int(fx_off.get("fx_spawned", 0)) == 0,
-		"Same seed and orders produce byte-identical battle log, combat telemetry, and victory timing with impact_fx enabled and disabled."
+		"Same seed and orders produce byte-identical battle log, system_events, combat telemetry, and victory timing with impact_fx enabled and disabled."
 	)
 	_check(str(fx_on.get("log", "")).contains("Girder "), "Determinism battle exercises real structural loss in the battle log.")
 
@@ -5415,7 +5783,9 @@ func _run_fx_determinism_battle(main, fx_enabled: bool) -> Dictionary:
 		"hits": str(engagement_hits),
 		"victory_tick": int(battle._simulation_tick),
 		"result_title": str(battle._result_title.text) if battle._result_title != null else "",
-		"fx_spawned": int(battle.get_impact_fx_counters().get("spawned", 0))
+		"fx_spawned": int(battle.get_impact_fx_counters().get("spawned", 0)),
+		"system_events": JSON.stringify(battle.get_system_events()),
+		"systems": JSON.stringify(report.get("systems", {}))
 	}
 
 func _scenario_tuned_focus_fire(main) -> void:
@@ -5438,12 +5808,17 @@ func _scenario_tuned_focus_fire(main) -> void:
 		and str(aluminum.get("girder_type", "")) == "keel_beam"
 		and aluminum_time > 0.0 and aluminum_time < steel_time * 0.85
 		and float(aluminum.get("concentration", 0.0)) >= 0.95
-		and float(aluminum.get("concentration_at_sever", 0.0)) >= 0.95,
-		"Aluminum keel severs meaningfully faster than steel under identical focused heavy fire."
+		and float(aluminum.get("concentration_at_sever", 0.0)) >= 0.95
+		and int(steel.get("offline_count", 0)) >= 1
+		and int(aluminum.get("offline_count", 0)) >= 1
+		and float(aluminum.get("time_to_first_offline", -1.0)) >= 0.0
+		and float(steel.get("time_to_first_offline", -1.0)) >= 0.0,
+		"Aluminum keel severs meaningfully faster than steel and both keels cascade into live offline transitions under focused heavy fire."
 	)
 
 func _measure_runtime_focus_fire(main, material_id: String) -> Dictionary:
 	var base_design: ShipDesign = Catalog.make_default_design("leviathan_destroyer")
+	ResourceNetworkScript.auto_route_missing(base_design, Catalog.components, Catalog.shipbuilding)
 	var design: ShipDesign = base_design if material_id == "steel" else _retint_keel_design(base_design, material_id)
 	var battle = await _open_paused_battle(main, design)
 	var target: ShipController = battle._player_ships[0]
@@ -5519,7 +5894,9 @@ func _measure_runtime_focus_fire(main, material_id: String) -> Dictionary:
 		"heavy_before_sever": int(record.get("heavy_keel_hits_before_first_sever", 0)),
 		"shots": shots,
 		"hits": hits,
-		"team_tint_distinct": team_tint_distinct
+		"team_tint_distinct": team_tint_distinct,
+		"time_to_first_offline": float(record.get("time_to_first_offline", -1.0)),
+		"offline_count": int(record.get("offline_count", 0))
 	}
 
 func _make_subsystem_test_design() -> ShipDesign:
@@ -5543,14 +5920,17 @@ func _make_subsystem_test_design() -> ShipDesign:
 		],
 		"modules": [
 			{"id": "m000", "node": "core", "type": "fusion_core", "normal": [0.0, 1.0, 0.0]},
-			{"id": "m001", "node": "core", "type": "deflector_mk1", "normal": [0.0, 1.0, 0.0]},
+			{"id": "m001", "node": "n001", "type": "deflector_mk1", "normal": [0.0, 1.0, 0.0]},
 			{"id": "m002", "node": "n001", "type": "pulse_laser", "normal": [1.0, 0.0, 0.0]},
 			{"id": "m003", "node": "n002", "type": "plasma_drive", "normal": [-1.0, 0.0, 0.0]},
-			{"id": "m004", "node": "n003", "type": "pulse_laser", "normal": [-1.0, 0.0, 0.0]}
+			{"id": "m004", "node": "n003", "type": "pulse_laser", "normal": [-1.0, 0.0, 0.0]},
+			{"id": "m005", "node": "n001", "type": "fuel_tank_small", "normal": [0.0, 1.0, 0.0]}
 		],
 		"fatigue": {}
 	}
-	return ShipDesign.from_dict(graph, Catalog.shipbuilding)
+	var design = ShipDesign.from_dict(graph, Catalog.shipbuilding)
+	ResourceNetworkScript.auto_route_missing(design, Catalog.components, Catalog.shipbuilding)
+	return design
 
 func _make_armor_test_design(spaced: bool) -> ShipDesign:
 	var nodes: Array = [

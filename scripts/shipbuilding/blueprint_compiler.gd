@@ -42,7 +42,8 @@ static func compile(source, options: Dictionary = {}) -> Dictionary:
 		return _empty_result(issues)
 	var hull := _find_hull(normalized.hull_id, hulls)
 	_validate_parts(normalized, data, components, hulls, issues)
-	var stats := ShipCalculatorScript.calculate_design(hull, normalized, components, combat_config, data)
+	var live_evaluation: Dictionary = options.get("live_evaluation", {}) if options.get("live_evaluation", {}) is Dictionary else {}
+	var stats := ShipCalculatorScript.calculate_design(hull, normalized, components, combat_config, data, live_evaluation)
 	var base_validation := ShipCalculatorScript.validate_graph(hull, stats, normalized, data)
 	for message in base_validation.get("errors", []):
 		issues.append({"code": "VALIDATION_ERROR", "message": str(message), "blocking": true, "path": ""})
@@ -90,6 +91,8 @@ static func compile_candidate(source, candidate, options: Dictionary = {}) -> Di
 	var result := PlacementRuleEngineScript.commit(probe, candidate, config, components)
 	if not result.ok:
 		return {"ok": false, "errors": [result.message], "issues": result.reasons.duplicate(true)}
+	if str((result.operation as Dictionary).get("type", "")) == "add_module":
+		ResourceNetwork.auto_route_missing(probe, components, config)
 	return compile(probe, options)
 
 static func _normalize_document(source, data: Dictionary) -> ShipDesign:

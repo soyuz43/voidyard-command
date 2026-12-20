@@ -18,7 +18,7 @@ const STAT_DEFINITIONS := [
 	["module_mass", "Module Mass"], ["thrust", "Resultant Thrust"], ["thrust_vector", "Thrust Vector"],
 	["twr", "Thrust / Weight"], ["max_speed", "Max Speed"], ["turn_rate", "Turn Rate"],
 	["armor", "Total Armor"], ["armor_facings", "Armor by Facing"], ["shield", "Shield / Regen"],
-	["hull_hp", "Hull Integrity"], ["hull_repair", "Hull Repair"], ["weapon_dps", "Weapon DPS"],
+	["hull_hp", "Hull Integrity"], ["hull_repair", "Hull Repair"], ["weapon_dps", "DPS (online)"],
 	["weapon_effective_dps", "Effective DPS"], ["mounts", "Mounts / Traversal"], ["max_weapon_range", "Max Weapon Range"],
 	["average_accuracy", "Average Hit Chance"], ["power", "Power Used / Output"], ["crew", "Crew"],
 	["fuel", "Fuel / Capacity"], ["delta_v", "Delta-v"], ["connectivity", "Connectivity"],
@@ -1254,7 +1254,12 @@ func _update_stat_labels() -> void:
 	_set_stat("shield", "%d | %.1f/s" % [roundi(float(_stats.get("shield_capacity", 0.0))), float(_stats.get("shield_regen", 0.0))])
 	_set_stat("hull_hp", "%.0f" % float(_stats.get("hull_hp", 0.0)))
 	_set_stat("hull_repair", "%.1f /s" % float(_stats.get("hull_repair", 0.0)))
-	_set_stat("weapon_dps", "%.1f" % float(_stats.get("weapon_dps", 0.0)))
+	var online_dps := float(_stats.get("weapon_dps", 0.0))
+	var installed_dps := float(_stats.get("installed_weapon_dps", online_dps))
+	var dps_text := "%.1f" % online_dps
+	if absf(online_dps - installed_dps) > 0.001:
+		dps_text += " (%.1f installed)" % installed_dps
+	_set_stat("weapon_dps", dps_text)
 	_set_stat("weapon_effective_dps", "%.1f" % float(_stats.get("weapon_effective_dps", 0.0)))
 	_set_stat("mounts", "%d turret / %d fixed | %.0f deg/s" % [int(_stats.get("turret_mount_count", 0)), int(_stats.get("fixed_mount_count", 0)), float(_stats.get("average_traversal_deg_per_sec", 0.0))])
 	_set_stat("max_weapon_range", "%.0f" % float(_stats.get("max_weapon_range", 0.0)))

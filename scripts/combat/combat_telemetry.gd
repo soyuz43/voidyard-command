@@ -9,6 +9,16 @@ var enabled: bool = true
 var heavy_damage_threshold: float = 70.0
 var _engagements: Dictionary = {}
 var _order: Array[String] = []
+var _sim_time: float = 0.0
+var _systems: Dictionary = {
+	"offline_count": 0,
+	"online_count": 0,
+	"first_offline_time": -1.0,
+	"module_offline_duration": {},
+	"module_offline_since": {},
+	"reroute_attempts": 0,
+	"reroute_successes": 0
+}
 var _fx: Dictionary = {
 	"spawned": 0,
 	"despawned": 0,
@@ -47,7 +57,14 @@ func begin_engagement(target_id: String, target_name: String, time: float) -> vo
 		"severed_edges": [],
 		"severed_edge_details": [],
 		"sections_detached": 0,
-		"detached_events": []
+		"detached_events": [],
+		"offline_count": 0,
+		"online_count": 0,
+		"first_offline_time": -1.0,
+		"module_offline_duration": {},
+		"module_offline_since": {},
+		"reroute_attempts": 0,
+		"reroute_successes": 0
 	}
 	_order.append(target_id)
 
@@ -103,6 +120,74 @@ func record_detachment(target_id: String, section_id: String, node_count: int, t
 	var events: Array = record["detached_events"]
 	events.append({"section_id": section_id, "node_count": node_count, "time": time})
 
+func record_time(time: float) -> void:
+	_sim_time = maxf(_sim_time, time)
+
+func record_system_event(target_id: String, event: Dictionary, time: float) -> void:
+	var record := _record(target_id)
+	if record.is_empty():
+		return
+	_sim_time = maxf(_sim_time, time)
+	var kind := str(event.get("kind", ""))
+	var module_id := str(event.get("module_id", ""))
+	if module_id.is_empty():
+		return
+	if kind == "module_offline":
+		record["offline_count"] = int(record.get("offline_count", 0)) + 1
+		_systems["offline_count"] = int(_systems.get("offline_count", 0)) + 1
+		if float(record.get("first_offline_time", -1.0)) < 0.0:
+			record["first_offline_time"] = time
+		if float(_systems.get("first_offline_time", -1.0)) < 0.0:
+			_systems["first_offline_time"] = time
+		var since: Dictionary = record["module_offline_since"]
+		if not since.has(module_id):
+			since[module_id] = time
+		if not (_systems["module_offline_since"] as Dictionary).has(module_id):
+			(_systems["module_offline_since"] as Dictionary)[module_id] = time
+	elif kind == "module_online":
+		record["online_count"] = int(record.get("online_count", 0)) + 1
+		_systems["online_count"] = int(_systems.get("online_count", 0)) + 1
+		var since_record: Dictionary = record["module_offline_since"]
+		if since_record.has(module_id):
+			var durations: Dictionary = record["module_offline_duration"]
+			durations[module_id] = float(durations.get(module_id, 0.0)) + maxf(time - float(since_record[module_id]), 0.0)
+			since_record.erase(module_id)
+		var since_global: Dictionary = _systems["module_offline_since"]
+		if since_global.has(module_id):
+			var global_durations: Dictionary = _systems["module_offline_duration"]
+			global_durations[module_id] = float(global_durations.get(module_id, 0.0)) + maxf(time - float(since_global[module_id]), 0.0)
+			since_global.erase(module_id)
+
+func record_reroute(target_id: String, attempts: int, successes: int, time: float) -> void:
+	var record := _record(target_id)
+	if record.is_empty():
+		return
+	_sim_time = maxf(_sim_time, time)
+	record["reroute_attempts"] = int(record.get("reroute_attempts", 0)) + maxi(attempts, 0)
+	record["reroute_successes"] = int(record.get("reroute_successes", 0)) + maxi(successes, 0)
+	_systems["reroute_attempts"] = int(_systems.get("reroute_attempts", 0)) + maxi(attempts, 0)
+	_systems["reroute_successes"] = int(_systems.get("reroute_successes", 0)) + maxi(successes, 0)
+
+func time_to_first_offline(target_id: String) -> float:
+	var record: Dictionary = _engagements.get(target_id, {})
+	if record.is_empty():
+		return -1.0
+	var first := float(record.get("first_offline_time", -1.0))
+	if first < 0.0:
+		return -1.0
+	return maxf(first - float(record.get("start_time", 0.0)), 0.0)
+
+func module_offline_duration(target_id: String, module_id: String) -> float:
+	var record: Dictionary = _engagements.get(target_id, {})
+	if record.is_empty():
+		return 0.0
+	var durations: Dictionary = record.get("module_offline_duration", {})
+	var total := float(durations.get(module_id, 0.0))
+	var since: Dictionary = record.get("module_offline_since", {})
+	if since.has(module_id):
+		total += maxf(_sim_time - float(since[module_id]), 0.0)
+	return total
+
 func record_kill(target_id: String, time: float) -> void:
 	var record := _record(target_id)
 	if record.is_empty():
@@ -128,13 +213,49 @@ func get_fx_counters() -> Dictionary:
 
 func get_engagement(target_id: String) -> Dictionary:
 	var record: Dictionary = _engagements.get(target_id, {})
-	return record.duplicate(true)
+	if record.is_empty():
+		return {}
+	return _finalized_record(record)
 
 func report() -> Dictionary:
 	var engagements: Array = []
 	for target_id in _order:
-		engagements.append((_engagements[target_id] as Dictionary).duplicate(true))
-	return {"engagements": engagements, "heavy_damage_threshold": heavy_damage_threshold, "fx": _fx.duplicate(true)}
+		engagements.append(_finalized_record(_engagements[target_id] as Dictionary))
+	var systems_summary: Dictionary = {
+		"offline_count": int(_systems.get("offline_count", 0)),
+		"online_count": int(_systems.get("online_count", 0)),
+		"time_to_first_offline": maxf(float(_systems.get("first_offline_time", -1.0)), 0.0) if float(_systems.get("first_offline_time", -1.0)) >= 0.0 else -1.0,
+		"reroute_attempts": int(_systems.get("reroute_attempts", 0)),
+		"reroute_successes": int(_systems.get("reroute_successes", 0)),
+		"module_offline_duration": {}
+	}
+	var global_durations: Dictionary = _systems.get("module_offline_duration", {})
+	for raw_module_id in global_durations.keys():
+		var module_id := str(raw_module_id)
+		var duration := float(global_durations[raw_module_id])
+		var since: Dictionary = _systems.get("module_offline_since", {})
+		if since.has(module_id):
+			duration += maxf(_sim_time - float(since[module_id]), 0.0)
+		(systems_summary["module_offline_duration"] as Dictionary)[module_id] = duration
+	var global_since: Dictionary = _systems.get("module_offline_since", {})
+	for raw_module_id in global_since.keys():
+		var module_id := str(raw_module_id)
+		if not (systems_summary["module_offline_duration"] as Dictionary).has(module_id):
+			(systems_summary["module_offline_duration"] as Dictionary)[module_id] = maxf(_sim_time - float(global_since[raw_module_id]), 0.0)
+	return {"engagements": engagements, "heavy_damage_threshold": heavy_damage_threshold, "fx": _fx.duplicate(true), "systems": systems_summary}
+
+func _finalized_record(record: Dictionary) -> Dictionary:
+	var copy: Dictionary = record.duplicate(true)
+	var durations: Dictionary = (copy.get("module_offline_duration", {}) as Dictionary).duplicate(true)
+	var since: Dictionary = copy.get("module_offline_since", {}) if copy.get("module_offline_since", {}) is Dictionary else {}
+	for raw_module_id in since.keys():
+		var module_id := str(raw_module_id)
+		durations[module_id] = float(durations.get(module_id, 0.0)) + maxf(_sim_time - float(since[raw_module_id]), 0.0)
+	copy["module_offline_duration"] = durations
+	copy.erase("module_offline_since")
+	var first := float(record.get("first_offline_time", -1.0))
+	copy["time_to_first_offline"] = maxf(first - float(record.get("start_time", 0.0)), 0.0) if first >= 0.0 else -1.0
+	return copy
 
 func concentration(target_id: String) -> float:
 	var record: Dictionary = _engagements.get(target_id, {})
@@ -188,6 +309,16 @@ func format_report() -> String:
 		lines.append("  severed_edges=%d sections_detached=%d heavy_keel_hits=%d heavy_keel_hits_before_first_sever=%d" % [
 			(record.get("severed_edges", []) as Array).size(), int(record.get("sections_detached", 0)),
 			int(record.get("heavy_keel_hits", 0)), int(record.get("heavy_keel_hits_before_first_sever", 0))])
+		var first_offline := float(record.get("first_offline_time", -1.0))
+		var durations: Dictionary = record.get("module_offline_duration", {}) if record.get("module_offline_duration", {}) is Dictionary else {}
+		var duration_parts := PackedStringArray()
+		var duration_keys: Array = durations.keys()
+		duration_keys.sort()
+		for raw_module_id in duration_keys:
+			duration_parts.append("%s=%.2fs" % [str(raw_module_id), float(durations[raw_module_id])])
+		lines.append("  systems offline=%d time_to_first_offline=%s durations=[%s] reroutes=%d/%d" % [
+			int(record.get("offline_count", 0)), _format_span(start, first_offline),
+			", ".join(duration_parts), int(record.get("reroute_attempts", 0)), int(record.get("reroute_successes", 0))])
 		lines.append("  edge_damage_concentration=%.1f%% overall, %.1f%% at first sever (share held by the single most-damaged girder)" % [
 			concentration(target_id) * 100.0, concentration_at_first_sever(target_id) * 100.0])
 		var edges: Dictionary = record.get("edge_damage", {})

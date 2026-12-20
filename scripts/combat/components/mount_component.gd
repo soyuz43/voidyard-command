@@ -6,6 +6,7 @@ const STATE_ACQUIRING := "acquiring"
 const STATE_TRACKING := "tracking"
 const STATE_FIRING := "firing"
 const STATE_COOLDOWN := "cooldown"
+const STATE_OFFLINE := "offline"
 
 var spec: Dictionary = {}
 var state: String = STATE_IDLE
@@ -33,6 +34,11 @@ var line_of_sight: bool = false
 var total_shots: int = 0
 var mount_forward: Vector3 = Vector3(0.0, 0.0, -1.0)
 var mount_basis: Basis = Basis.IDENTITY
+var online: bool = true
+var offline_rest_delay: float = 0.0
+var offline_elapsed: float = 0.0
+var _offline_start_yaw: float = 0.0
+var _offline_start_pitch: float = 0.0
 
 func setup(p_spec: Dictionary, fire_control: Dictionary) -> void:
 	spec = p_spec
@@ -57,15 +63,42 @@ func setup(p_spec: Dictionary, fire_control: Dictionary) -> void:
 	current_pitch = 0.0
 	state = STATE_IDLE
 
-func reset_tracking(gate: String = "order_changed") -> void:
-	state = STATE_IDLE
-	state_time = 0.0
-	acquire_elapsed = 0.0
+func set_online(value: bool) -> void:
+	if value == online:
+		return
+	online = value
 	target_ref = null
 	target_instance_id = 0
 	target_in_arc = false
 	target_in_range = false
 	line_of_sight = false
+	acquire_elapsed = 0.0
+	if not online:
+		_offline_start_yaw = current_yaw
+		_offline_start_pitch = current_pitch
+		offline_elapsed = 0.0
+		state = STATE_OFFLINE
+		state_time = 0.0
+		last_gate = "offline"
+	else:
+		state = STATE_IDLE
+		state_time = 0.0
+		last_gate = "idle"
+
+func reset_tracking(gate: String = "order_changed") -> void:
+	target_ref = null
+	target_instance_id = 0
+	target_in_arc = false
+	target_in_range = false
+	line_of_sight = false
+	acquire_elapsed = 0.0
+	if not online:
+		state = STATE_OFFLINE
+		state_time = 0.0
+		last_gate = gate
+		return
+	state = STATE_IDLE
+	state_time = 0.0
 	last_gate = gate
 
 func tick(delta: float, p_target, local_direction: Vector3, distance: float, los_clear: bool, engagement_allowed: bool) -> Dictionary:
@@ -73,6 +106,10 @@ func tick(delta: float, p_target, local_direction: Vector3, distance: float, los
 	cooldown = maxf(0.0, cooldown - delta)
 	target_in_range = distance <= range
 	line_of_sight = los_clear
+	if not online:
+		_set_offline_gate()
+		_slump_offline(delta)
+		return _result(false, false, distance)
 
 	var target_present := p_target != null and is_instance_valid(p_target)
 	if not target_present:
@@ -171,6 +208,24 @@ func _recenter(delta: float) -> void:
 	current_pitch = move_toward(current_pitch, 0.0, max_step)
 	target_in_arc = false
 
+func _set_offline_gate() -> void:
+	if state != STATE_OFFLINE:
+		_enter_state(STATE_OFFLINE)
+	state = STATE_OFFLINE
+	target_ref = null
+	target_instance_id = 0
+	target_in_arc = false
+	acquire_elapsed = 0.0
+	last_gate = "offline"
+
+func _slump_offline(delta: float) -> void:
+	offline_elapsed += delta
+	var t := 1.0
+	if offline_rest_delay > 0.000001:
+		t = clampf(offline_elapsed / offline_rest_delay, 0.0, 1.0)
+	current_yaw = lerpf(_offline_start_yaw, rest_yaw, t)
+	current_pitch = lerpf(_offline_start_pitch, 0.0, t)
+
 func _is_aligned(desired_yaw: float, desired_pitch: float) -> bool:
 	var yaw_error := absf(_wrap_angle(desired_yaw - current_yaw))
 	var pitch_error := absf(desired_pitch - current_pitch)
@@ -212,6 +267,7 @@ func _result(fired: bool, aligned: bool, distance: float) -> Dictionary:
 func get_debug_state() -> Dictionary:
 	return {
 		"state": state,
+		"online": online,
 		"gate": last_gate,
 		"yaw_deg": rad_to_deg(current_yaw),
 		"pitch_deg": rad_to_deg(current_pitch),

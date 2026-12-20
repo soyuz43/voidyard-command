@@ -13,6 +13,7 @@ const LoadSolverScript = preload("res://scripts/shipbuilding/load_solver.gd")
 const ShipVisualBuilderScript = preload("res://scripts/shipbuilding/ship_visual_builder.gd")
 const CombatTelemetryScript = preload("res://scripts/combat/combat_telemetry.gd")
 const StructuralCombatScript = preload("res://scripts/combat/structural_combat.gd")
+const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_network.gd")
 
 const TEAM_PLAYER := 0
 const TEAM_ENEMY := 1
@@ -84,6 +85,11 @@ var _ship_visual_root: Node3D
 var _last_visual_result: Dictionary = {}
 var _visual_detail: String = ShipVisualBuilderScript.DETAIL_FULL
 var _null_telemetry := CombatTelemetryScript.new()
+var _systems_config: Dictionary = {}
+var _debug_visual_mode: bool = false
+var _reroute_timers: Dictionary = {}
+var _reroute_attempted: Dictionary = {}
+var system_events: Array[Dictionary] = []
 
 func _ready() -> void:
 	_null_telemetry.enabled = false
@@ -95,6 +101,7 @@ func setup(p_team: int, p_design: ShipDesign, p_stats: Dictionary, p_hull: Dicti
 	hull = p_hull
 	battle = p_battle
 	combat_config = ShipCalculator.get_combat_data(p_combat_config)
+	_systems_config = combat_config.get("systems", {}) if combat_config.get("systems", {}) is Dictionary else {}
 	compiled = p_compiled.duplicate(true) if not p_compiled.is_empty() else {}
 	if compiled.is_empty() and design != null:
 		compiled = BlueprintCompiler.compile(design, {
@@ -146,6 +153,8 @@ func setup(p_team: int, p_design: ShipDesign, p_stats: Dictionary, p_hull: Dicti
 	for weapon in stats.get("weapons", []):
 		var mount := MountComponentScript.new()
 		mount.setup(weapon, combat_config.get("fire_control", {}))
+		mount.offline_rest_delay = maxf(float(_systems_config.get("offline_mount_rest_delay", 0.6)), 0.0)
+		mount.set_online(bool(weapon.get("online", true)))
 		mount_components.append(mount)
 	_build_visuals()
 	for raw_weapon in stats.get("weapons", []):
@@ -421,6 +430,7 @@ func _resolve_structural_impact(amount: float, hit_position: Vector3, impact_dir
 	context_weapon_id = str(context.get("weapon_id", ""))
 	var structural_events: Array = []
 	var panel_state_changed := false
+	var destroyed_panels: Array[String] = []
 	for raw_event in structural_result.get("impact_events", []):
 		if raw_event is Dictionary:
 			var enriched := _enrich_structural_event(raw_event as Dictionary, edge_metrics_before, panel_metrics_before)
@@ -428,6 +438,10 @@ func _resolve_structural_impact(amount: float, hit_position: Vector3, impact_dir
 			var event_kind := str(enriched.get("kind", ""))
 			if event_kind == "panel_breached" or event_kind == "panel_destroyed":
 				panel_state_changed = true
+			if event_kind == "panel_destroyed":
+				var destroyed_id := str(enriched.get("part_id", ""))
+				if not destroyed_id.is_empty() and not destroyed_panels.has(destroyed_id):
+					destroyed_panels.append(destroyed_id)
 	# Classify heavy keel hits from the weapon's raw damage, not the hull
 	# damage that survived shields and armor.
 	_record_structural_telemetry(structural_result, weapon_damage if weapon_damage >= 0.0 else amount)
@@ -439,6 +453,8 @@ func _resolve_structural_impact(amount: float, hit_position: Vector3, impact_dir
 	if structural_result.has("core_design"):
 		design = structural_result["core_design"]
 		structural_state["design"] = design
+	var live_update: Dictionary = {}
+	var structural_batch := false
 	if structural_result.has("core_stats"):
 		if structural_result.has("core_compiled"):
 			compiled = (structural_result["core_compiled"] as Dictionary).duplicate(true)
@@ -449,9 +465,175 @@ func _resolve_structural_impact(amount: float, hit_position: Vector3, impact_dir
 			structural_result.get("core_compiled", {}),
 			structural_result.get("core_geometry", {})
 		)
+		live_update = {
+			"live_evaluation": structural_result.get("live_evaluation", {}),
+			"system_events": structural_result.get("system_events", []),
+			"system_log_lines": structural_result.get("system_log_lines", [])
+		}
+		structural_batch = not (structural_result.get("severed_edges", []) as Array).is_empty()
 	elif panel_state_changed:
-		_build_graph_visuals(_team_color())
+		var panel_route_affected := false
+		for panel_id in destroyed_panels:
+			if ResourceNetworkScript.panel_carries_link_path(
+				structural_state.get("design"), panel_id, structural_state.get("link_records", []),
+				Catalog.components, Catalog.shipbuilding):
+				panel_route_affected = true
+				break
+		if panel_route_affected and not structural_state.is_empty():
+			live_update = StructuralCombatScript.refresh_live_state(structural_state, context, "route_severed")
+			var panel_live_eval: Dictionary = live_update.get("live_evaluation", {})
+			if not panel_live_eval.is_empty():
+				design = structural_state.get("design")
+				var panel_stats: Dictionary = ShipCalculator.calculate_graph(
+					hull, design, Catalog.components, combat_config, Catalog.shipbuilding, panel_live_eval)
+				_apply_core_structural_stats(panel_stats)
+				structural_batch = true
+			else:
+				_build_graph_visuals(_team_color())
+		else:
+			_build_graph_visuals(_team_color())
+	if not live_update.is_empty():
+		_emit_system_transitions(live_update.get("system_events", []), live_update.get("system_log_lines", []))
+		if structural_batch:
+			_schedule_reroute(live_update.get("live_evaluation", {}), true)
 	return structural_events
+
+func _emit_system_transitions(events: Array, log_lines: Array) -> void:
+	if not events.is_empty():
+		for raw_event in events:
+			if raw_event is Dictionary:
+				system_events.append((raw_event as Dictionary).duplicate(true))
+	if battle != null and battle.has_method("on_system_events"):
+		battle.on_system_events(self, events, log_lines)
+	elif battle != null and battle.has_method("add_battle_log_lines") and not log_lines.is_empty():
+		battle.add_battle_log_lines(log_lines)
+
+func _is_damage_control_online(module_states: Dictionary) -> bool:
+	var module_records: Dictionary = structural_state.get("module_records", {}) if structural_state.get("module_records", {}) is Dictionary else {}
+	var ids: Array[String] = []
+	for raw_id in module_states.keys():
+		ids.append(str(raw_id))
+	ids.sort()
+	for module_id in ids:
+		var state: Dictionary = module_states.get(module_id, {}) if module_states.get(module_id, {}) is Dictionary else {}
+		if not bool(state.get("online", false)):
+			continue
+		var record: Dictionary = module_records.get(module_id, {}) if module_records.get(module_id, {}) is Dictionary else {}
+		if str(record.get("type", "")) == "damage_control":
+			return true
+	return false
+
+func _link_consumer_and_resource(link: Dictionary) -> Array[String]:
+	var resource_type := str(link.get("resource_type", ""))
+	var module_records: Dictionary = structural_state.get("module_records", {}) if structural_state.get("module_records", {}) is Dictionary else {}
+	var endpoints := [
+		[str(link.get("from_part", "")), str(link.get("from_port", ""))],
+		[str(link.get("to_part", "")), str(link.get("to_port", ""))]
+	]
+	for endpoint in endpoints:
+		var part_id := str(endpoint[0])
+		var port_id := str(endpoint[1])
+		var record: Dictionary = module_records.get(part_id, {}) if module_records.get(part_id, {}) is Dictionary else {}
+		var component: Dictionary = Catalog.components.get(str(record.get("type", "")), {}) if Catalog.components.get(str(record.get("type", "")), {}) is Dictionary else {}
+		for raw_port in component.get("ports", []):
+			if raw_port is Dictionary and str((raw_port as Dictionary).get("id", "")) == port_id:
+				var port_type := str((raw_port as Dictionary).get("type", ""))
+				if port_type.ends_with("_in"):
+					return [part_id, resource_type]
+	return ["", resource_type]
+
+func _schedule_reroute(live_evaluation: Dictionary, structural_batch: bool) -> void:
+	if not bool(_systems_config.get("enabled", true)):
+		return
+	var reroute_config: Dictionary = _systems_config.get("reroute", {}) if _systems_config.get("reroute", {}) is Dictionary else {}
+	if not bool(reroute_config.get("enabled", false)):
+		return
+	if structural_batch:
+		_reroute_timers.clear()
+		_reroute_attempted.clear()
+	var module_states: Dictionary = live_evaluation.get("module_states", {}) if live_evaluation.get("module_states", {}) is Dictionary else {}
+	var link_states: Dictionary = live_evaluation.get("link_states", {}) if live_evaluation.get("link_states", {}) is Dictionary else {}
+	if module_states.is_empty() or link_states.is_empty():
+		return
+	if bool(reroute_config.get("requires_damage_control", true)) and not _is_damage_control_online(module_states):
+		return
+	var delay_seconds := maxf(float(reroute_config.get("delay_seconds", 8.0)), 0.0)
+	var simulation: Dictionary = combat_config.get("simulation", {})
+	var tick_rate := maxi(int(simulation.get("tick_rate", 60)), 1)
+	var delay_ticks := maxi(1, int(round(delay_seconds * float(tick_rate))))
+	var raw_links = structural_state.get("link_records", [])
+	if not (raw_links is Array):
+		return
+	var links: Array[Dictionary] = []
+	for raw_link in raw_links:
+		if raw_link is Dictionary:
+			links.append(raw_link)
+	links.sort_custom(func(first, second): return str(first.get("id", "")) < str(second.get("id", "")))
+	for raw_link in links:
+		var link: Dictionary = raw_link
+		var link_id := str(link.get("id", ""))
+		if str(link_states.get(link_id, "")) != "blocked":
+			continue
+		if bool(link.get("manual", false)):
+			continue
+		var consumer_info := _link_consumer_and_resource(link)
+		var consumer_id := str(consumer_info[0])
+		var resource_type := str(consumer_info[1])
+		if consumer_id.is_empty() or not module_states.has(consumer_id):
+			continue
+		var key := "%s|%s" % [consumer_id, resource_type]
+		if _reroute_attempted.has(key) or _reroute_timers.has(key):
+			continue
+		_reroute_timers[key] = delay_ticks
+
+func _tick_reroute_timers() -> void:
+	if _reroute_timers.is_empty():
+		return
+	var keys: Array[String] = []
+	for raw_key in _reroute_timers.keys():
+		keys.append(str(raw_key))
+	keys.sort()
+	var due: Array[String] = []
+	for key in keys:
+		var remaining := int(_reroute_timers.get(key, 0)) - 1
+		if remaining <= 0:
+			due.append(key)
+			_reroute_timers.erase(key)
+		else:
+			_reroute_timers[key] = remaining
+	if due.is_empty():
+		return
+	for raw_key in _reroute_timers.keys():
+		_reroute_attempted[str(raw_key)] = true
+	_reroute_timers.clear()
+	for key in due:
+		_reroute_attempted[key] = true
+	_attempt_reroute(due)
+
+func _attempt_reroute(due_keys: Array[String]) -> void:
+	if structural_state.is_empty():
+		return
+	var reroute_config: Dictionary = _systems_config.get("reroute", {}) if _systems_config.get("reroute", {}) is Dictionary else {}
+	var current_states: Dictionary = structural_state.get("module_states", {}) if structural_state.get("module_states", {}) is Dictionary else {}
+	if bool(reroute_config.get("requires_damage_control", true)) and not _is_damage_control_online(current_states):
+		return
+	var snapshot = StructuralCombatScript.build_live_snapshot(structural_state)
+	ResourceNetworkScript.auto_route_missing(snapshot, Catalog.components, Catalog.shipbuilding)
+	structural_state["link_records"] = StructuralCombatScript._duplicate_links(snapshot.links)
+	var live_update := StructuralCombatScript.refresh_live_state(structural_state, {"tick": _simulation_tick}, "rerouted", snapshot)
+	var live_eval: Dictionary = live_update.get("live_evaluation", {})
+	var online_events := 0
+	for raw_event in live_update.get("system_events", []):
+		if raw_event is Dictionary and str((raw_event as Dictionary).get("kind", "")) == "module_online" and str((raw_event as Dictionary).get("cause", "")) == "rerouted":
+			online_events += 1
+	if not live_eval.is_empty():
+		design = structural_state.get("design")
+		var reroute_stats: Dictionary = ShipCalculator.calculate_graph(
+			hull, design, Catalog.components, combat_config, Catalog.shipbuilding, live_eval)
+		_apply_core_structural_stats(reroute_stats)
+	_emit_system_transitions(live_update.get("system_events", []), live_update.get("system_log_lines", []))
+	if battle != null and battle.has_method("on_reroute_attempt"):
+		battle.on_reroute_attempt(self, due_keys.size(), online_events, _simulation_time())
 
 func to_local_ray(world_origin: Vector3, world_direction: Vector3) -> Array[Vector3]:
 	var local_origin := to_local(world_origin)
@@ -520,8 +702,6 @@ func _apply_core_structural_stats(core_stats: Dictionary, core_compiled: Diction
 	hull_max = maxf(float(stats.get("hull_hp", hull_max)), 1.0)
 	hull_hp = minf(hull_hp, hull_max)
 	max_speed = float(stats.get("max_speed", 0.0))
-	if max_speed <= 0.0:
-		velocity = Vector3.ZERO
 	turn_rate = float(stats.get("turn_rate", 0.0))
 	sensor_range = maxf(float(stats.get("sensor_range", 0.0)), 0.0)
 	hull_repair = float(stats.get("hull_repair", 0.0))
@@ -551,6 +731,19 @@ func _update_module_visual_visibility() -> void:
 			mount_base.visible = active_modules.has(str(module_id))
 
 func _rebuild_mounts_after_prune() -> void:
+	var previous_mounts: Dictionary = {}
+	for old_mount in mount_components:
+		var old_spec: Dictionary = old_mount.spec
+		var old_id := str(old_spec.get("module_id", old_spec.get("slot", "")))
+		if not old_id.is_empty():
+			previous_mounts[old_id] = {
+				"yaw": old_mount.current_yaw,
+				"pitch": old_mount.current_pitch,
+				"online": old_mount.online,
+				"offline_elapsed": old_mount.offline_elapsed,
+				"offline_start_yaw": old_mount._offline_start_yaw,
+				"offline_start_pitch": old_mount._offline_start_pitch
+			}
 	mount_components.clear()
 	var weapons: Array = stats.get("weapons", [])
 	var active_visual_indices: Dictionary = {}
@@ -565,6 +758,16 @@ func _rebuild_mounts_after_prune() -> void:
 		active_visual_indices[visual_index] = true
 		var mount := MountComponentScript.new()
 		mount.setup(weapon, combat_config.get("fire_control", {}))
+		mount.offline_rest_delay = maxf(float(_systems_config.get("offline_mount_rest_delay", 0.6)), 0.0)
+		var previous: Dictionary = previous_mounts.get(module_id, {}) if previous_mounts.get(module_id, {}) is Dictionary else {}
+		if not previous.is_empty():
+			mount.current_yaw = float(previous.get("yaw", mount.current_yaw))
+			mount.current_pitch = float(previous.get("pitch", mount.current_pitch))
+			mount.offline_elapsed = float(previous.get("offline_elapsed", 0.0))
+			mount._offline_start_yaw = float(previous.get("offline_start_yaw", mount.current_yaw))
+			mount._offline_start_pitch = float(previous.get("offline_start_pitch", mount.current_pitch))
+			mount.online = bool(previous.get("online", true))
+		mount.set_online(bool(weapon.get("online", true)))
 		mount_components.append(mount)
 	for visual_index in _mount_pivots.keys():
 		var pivot = _mount_pivots[visual_index]
@@ -577,6 +780,7 @@ func simulation_tick(delta: float) -> void:
 	_simulation_tick += 1
 	_engaged_this_tick = false
 	_update_visual_detail()
+	_tick_reroute_timers()
 	defense.tick(delta)
 	if design != null and bool(stats.get("graph_mode", false)) and velocity.length_squared() > 0.0001:
 		# Fatigue only modifies effective structural integrity in combat; it never severs edges on its own.
@@ -779,9 +983,13 @@ func _can_pursue_from_anchor(context: String, leash_radius: float) -> bool:
 	return _flat_distance_between(global_position, anchor) < leash_radius
 
 func _apply_motion_and_facing(delta: float, desired_velocity: Vector3, face_direction: Vector3) -> void:
-	if max_speed <= 0.0:
-		velocity = Vector3.ZERO
+	if max_speed <= 0.0001:
+		var drift_position := global_position + velocity * delta
+		drift_position.y = 0.0
+		global_position = _clamp_point(drift_position)
 		angular_velocity = Vector3.ZERO
+		if not _engaged_this_tick:
+			roe.mark_engaging(false)
 		return
 	var neighbors := _collect_neighbors()
 	var obstacles := _get_obstacles()
@@ -1179,6 +1387,9 @@ func _build_graph_visuals(team_color: Color) -> void:
 		"detail": _visual_detail,
 		"team_color": team_color,
 		"show_nodes": bool(_visual_config().get("battle_node_joints", true)),
+		"show_networks": _debug_visual_mode,
+		"module_online": _online_module_map(),
+		"link_states": stats.get("link_states", {}),
 		"panel_states": structural_state.get("panel_state", {}),
 		"metrics": _compiled_geometry()
 	})
@@ -1211,6 +1422,22 @@ func _build_graph_visuals(team_color: Color) -> void:
 		var module_id := str(module.get("module_id", ""))
 		if module_nodes.has(module_id):
 			_engine_visuals_by_module[module_id] = [module_nodes[module_id]]
+
+func set_debug_visual_mode(enabled: bool) -> void:
+	if _debug_visual_mode == enabled:
+		return
+	_debug_visual_mode = enabled
+	_build_graph_visuals(_team_color())
+
+func _online_module_map() -> Dictionary:
+	var result: Dictionary = {}
+	var states = stats.get("module_states", {})
+	if states is Dictionary:
+		for raw_id in (states as Dictionary).keys():
+			var state = (states as Dictionary).get(raw_id, {})
+			if state is Dictionary:
+				result[str(raw_id)] = bool((state as Dictionary).get("online", true))
+	return result
 
 func _compiled_geometry() -> Dictionary:
 	var geometry = compiled.get("geometry", {})

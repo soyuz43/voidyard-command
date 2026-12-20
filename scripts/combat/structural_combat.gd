@@ -8,6 +8,7 @@ const MaterialLibraryScript = preload("res://scripts/shipbuilding/material_libra
 const PanelSystemScript = preload("res://scripts/shipbuilding/panel_system.gd")
 const SkeletonGraphScript = preload("res://scripts/shipbuilding/skeleton_graph.gd")
 const BlueprintCompilerScript = preload("res://scripts/shipbuilding/blueprint_compiler.gd")
+const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_network.gd")
 
 const EPSILON := 0.000001
 const PANEL_INTACT := "intact"
@@ -101,6 +102,17 @@ static func initialize_state(
 	if not active_node_ids.has(core_id) and not active_node_ids.is_empty():
 		var first_nodes := _sorted_keys(active_node_ids)
 		core_id = first_nodes[0]
+	var link_records: Array[Dictionary] = []
+	if design != null:
+		var raw_design_links = design.get("links")
+		if raw_design_links is Array:
+			for raw_link in raw_design_links:
+				if raw_link is Dictionary:
+					link_records.append((raw_link as Dictionary).duplicate(true))
+	link_records.sort_custom(func(first, second): return str(first.get("id", "")) < str(second.get("id", "")))
+	var initial_live: Dictionary = {}
+	if design != null and _systems_enabled_from_config(combat_config):
+		initial_live = ResourceNetworkScript.evaluate_live(design, link_records, components, data)
 	return {
 		"design": design,
 		"hull": hull,
@@ -129,6 +141,10 @@ static func initialize_state(
 		"panel_integrity": panel_integrity,
 		"panel_state": panel_state,
 		"panel_last_damage": panel_last_damage,
+		"link_records": link_records,
+		"live_evaluation": initial_live,
+		"module_states": (initial_live.get("module_states", {}) as Dictionary).duplicate(true) if initial_live.get("module_states", {}) is Dictionary else {},
+		"link_states": (initial_live.get("link_states", {}) as Dictionary).duplicate(true) if initial_live.get("link_states", {}) is Dictionary else {},
 		"pending_severed": [],
 		"last_islands": [],
 		"event_sequence": 0,
@@ -297,6 +313,9 @@ static func resolve_ray_damage(
 		"detached_sections": [],
 		"islands": [],
 		"battle_log_lines": [],
+		"system_events": [],
+		"system_log_lines": [],
+		"live_evaluation": {},
 		"has_detachment": false,
 		"impact_events": []
 	}
@@ -498,6 +517,9 @@ static func resolve_ray_damage(
 		summary["islands"] = severing.get("islands", [])
 		summary["battle_log_lines"] = severing.get("battle_log_lines", [])
 		summary["has_detachment"] = bool(severing.get("has_detachment", false))
+		summary["system_events"] = severing.get("system_events", [])
+		summary["system_log_lines"] = severing.get("system_log_lines", [])
+		summary["live_evaluation"] = severing.get("live_evaluation", {})
 		if severing.has("core_design"):
 			summary["core_design"] = severing.get("core_design")
 		if severing.has("core_stats"):
@@ -544,6 +566,9 @@ static func finalize_pending_severing(state: Dictionary, context: Dictionary = {
 		"islands": [],
 		"detached_sections": [],
 		"battle_log_lines": [],
+		"system_events": [],
+		"system_log_lines": [],
+		"live_evaluation": {},
 		"has_detachment": false
 	}
 	if state.is_empty():
@@ -722,7 +747,9 @@ static func finalize_pending_severing(state: Dictionary, context: Dictionary = {
 			break
 	if not core_island.is_empty():
 		var core_design = build_island_design(state, core_island, "core")
-		var core_compiled := _compile_island_design(core_design, state)
+		var live_update := refresh_live_state(state, context, "", core_design)
+		var live_evaluation: Dictionary = live_update.get("live_evaluation", {})
+		var core_compiled := _compile_island_design(core_design, state, {"live_evaluation": live_evaluation})
 		var core_stats: Dictionary = core_compiled.get("stats", {})
 		if core_stats.is_empty():
 			core_stats = ShipCalculatorScript.calculate_design(
@@ -730,17 +757,326 @@ static func finalize_pending_severing(state: Dictionary, context: Dictionary = {
 				core_design,
 				state.get("components", {}),
 				state.get("combat_config", {}),
-				state.get("shipbuilding_config", {})
+				state.get("shipbuilding_config", {}),
+				live_evaluation
 			)
 		var core_geometry: Dictionary = core_compiled.get("geometry", {})
 		result["core_design"] = core_design
 		result["core_stats"] = core_stats
 		result["core_compiled"] = core_compiled
 		result["core_geometry"] = core_geometry
+		result["live_evaluation"] = live_evaluation
+		result["system_events"] = live_update.get("system_events", [])
+		result["system_log_lines"] = live_update.get("system_log_lines", [])
 		_prune_state_to_core(state, core_island, core_design, core_stats, core_geometry, core_compiled)
 	return result
 
-static func _compile_island_design(design, state: Dictionary) -> Dictionary:
+static func _systems_enabled_from_config(combat_config: Dictionary) -> bool:
+	var systems: Dictionary = combat_config.get("systems", {}) if combat_config.get("systems", {}) is Dictionary else {}
+	return bool(systems.get("enabled", true))
+
+static func _systems_config(state: Dictionary) -> Dictionary:
+	var combat: Dictionary = state.get("combat_config", {}) if state.get("combat_config", {}) is Dictionary else {}
+	return combat.get("systems", {}) if combat.get("systems", {}) is Dictionary else {}
+
+static func build_live_snapshot(state: Dictionary) -> ShipDesign:
+	var design := ShipDesign.new()
+	var source = state.get("design")
+	if source != null:
+		design.version = source.version
+		design.hull_id = source.hull_id
+		design.hull_class = source.hull_class
+		design.grid_unit = source.grid_unit
+		design.design_id = source.design_id
+		design.name = source.name
+		design.volumetric = source.volumetric
+		design.hull_template = source.hull_template
+		var source_fatigue = source.get("fatigue")
+		if source_fatigue is Dictionary:
+			design.fatigue = (source_fatigue as Dictionary).duplicate(true)
+	var node_records: Dictionary = state.get("node_records", {})
+	for node_id in _sorted_keys(state.get("active_node_ids", {})):
+		var node: Dictionary = node_records.get(node_id, {})
+		if not node.is_empty():
+			design.nodes.append((node as Dictionary).duplicate(true))
+	var edge_records: Dictionary = state.get("edge_records", {})
+	for edge_id in _sorted_keys(state.get("active_edge_ids", {})):
+		var edge: Dictionary = edge_records.get(edge_id, {})
+		if not edge.is_empty():
+			design.edges.append((edge as Dictionary).duplicate(true))
+	var panel_records: Dictionary = state.get("panel_records", {})
+	for panel_id in _sorted_keys(state.get("active_panel_ids", {})):
+		if str(state.get("panel_state", {}).get(panel_id, PANEL_INTACT)) == PANEL_DESTROYED:
+			continue
+		var panel: Dictionary = panel_records.get(panel_id, {})
+		if not panel.is_empty():
+			design.panels.append((panel as Dictionary).duplicate(true))
+	if source != null:
+		for raw_module in source.modules:
+			if raw_module is Dictionary:
+				design.modules.append((raw_module as Dictionary).duplicate(true))
+	else:
+		var module_records: Dictionary = state.get("module_records", {})
+		var node_set: Dictionary = state.get("active_node_ids", {})
+		for module_id in _sorted_keys(module_records):
+			var module: Dictionary = module_records.get(module_id, {})
+			if not module.is_empty() and node_set.has(str(module.get("node", ""))):
+				design.modules.append((module as Dictionary).duplicate(true))
+	var link_records: Dictionary = state.get("link_records", {}) if state.get("link_records", {}) is Dictionary else {}
+	var raw_links = state.get("link_records", [])
+	if raw_links is Array:
+		for raw_link in raw_links:
+			if raw_link is Dictionary:
+				design.links.append((raw_link as Dictionary).duplicate(true))
+	design.links.sort_custom(func(first, second): return str(first.get("id", "")) < str(second.get("id", "")))
+	return design
+
+## Re-evaluates the live resource network on a structural mutation batch and
+## emits deterministic offline/online transition events plus grouped log lines.
+static func refresh_live_state(state: Dictionary, context: Dictionary = {}, cause_hint: String = "", snapshot = null) -> Dictionary:
+	var result := {
+		"live_evaluation": state.get("live_evaluation", {}) if state.get("live_evaluation", {}) is Dictionary else {},
+		"system_events": [],
+		"system_log_lines": []
+	}
+	if state.is_empty() or not _systems_enabled_from_config(state.get("combat_config", {}) if state.get("combat_config", {}) is Dictionary else {}):
+		return result
+	var live_design = snapshot if snapshot is ShipDesign else build_live_snapshot(state)
+	if live_design == null:
+		return result
+	var components: Dictionary = state.get("components", {}) if state.get("components", {}) is Dictionary else {}
+	var data := MaterialLibraryScript.load_config(state.get("shipbuilding_config", {}) if state.get("shipbuilding_config", {}) is Dictionary else {})
+	var eval_links = state.get("link_records", [])
+	if not (eval_links is Array):
+		eval_links = live_design.links
+	var evaluation: Dictionary = ResourceNetworkScript.evaluate_live(live_design, eval_links, components, data)
+	var old_states: Dictionary = state.get("module_states", {}) if state.get("module_states", {}) is Dictionary else {}
+	var old_links: Dictionary = state.get("link_states", {}) if state.get("link_states", {}) is Dictionary else {}
+	var transition := _build_system_transitions(state, live_design, old_states, old_links, evaluation, context, cause_hint)
+	state["design"] = live_design
+	state["live_evaluation"] = evaluation.duplicate(true)
+	state["module_states"] = (evaluation.get("module_states", {}) as Dictionary).duplicate(true)
+	state["link_states"] = (evaluation.get("link_states", {}) as Dictionary).duplicate(true)
+	result["live_evaluation"] = evaluation
+	result["system_events"] = transition.get("system_events", [])
+	result["system_log_lines"] = transition.get("system_log_lines", [])
+	return result
+
+static func _duplicate_links(links: Array) -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	for raw_link in links:
+		if raw_link is Dictionary:
+			result.append((raw_link as Dictionary).duplicate(true))
+	result.sort_custom(func(first, second): return str(first.get("id", "")) < str(second.get("id", "")))
+	return result
+
+static func _module_category(state: Dictionary, module_id: String) -> String:
+	var module_records: Dictionary = state.get("module_records", {}) if state.get("module_records", {}) is Dictionary else {}
+	var module: Dictionary = module_records.get(module_id, {}) if module_records.get(module_id, {}) is Dictionary else {}
+	var component_id := str(module.get("type", ""))
+	var components: Dictionary = state.get("components", {}) if state.get("components", {}) is Dictionary else {}
+	var component: Dictionary = components.get(component_id, {}) if components.get(component_id, {}) is Dictionary else {}
+	return str(component.get("category", "utility"))
+
+static func _family_label(category: String) -> String:
+	match category:
+		"weapon":
+			return "Battery"
+		"engine":
+			return "Drive"
+		"shield":
+			return "Shield"
+		"reactor":
+			return "Reactor"
+		"fuel_tank":
+			return "Fuel tank"
+		"crew":
+			return "Life support"
+		"bridge":
+			return "Bridge"
+		"armor":
+			return "Armor"
+		"hardpoint":
+			return "Hardpoint"
+		"conduit":
+			return "Conduit"
+		_:
+			return "System"
+
+static func _build_system_transitions(state: Dictionary, live_design: ShipDesign, old_states: Dictionary, old_links: Dictionary, evaluation: Dictionary, context: Dictionary, cause_hint: String) -> Dictionary:
+	var events: Array[Dictionary] = []
+	var event_details: Array[Dictionary] = []
+	var new_states: Dictionary = evaluation.get("module_states", {}) if evaluation.get("module_states", {}) is Dictionary else {}
+	var new_links: Dictionary = evaluation.get("link_states", {}) if evaluation.get("link_states", {}) is Dictionary else {}
+	var tick := int(context.get("tick", 0))
+	var link_resource_by_id: Dictionary = {}
+	for raw_link in live_design.links:
+		if raw_link is Dictionary:
+			link_resource_by_id[str((raw_link as Dictionary).get("id", ""))] = str((raw_link as Dictionary).get("resource_type", ""))
+	var changed_links: Array[Dictionary] = []
+	var new_active_links: Array[Dictionary] = []
+	var all_link_ids: Array[String] = []
+	for id in old_links.keys():
+		all_link_ids.append(str(id))
+	for id in new_links.keys():
+		if not all_link_ids.has(str(id)):
+			all_link_ids.append(str(id))
+	all_link_ids.sort()
+	for link_id in all_link_ids:
+		var old_status := str(old_links.get(link_id, ""))
+		var new_status := str(new_links.get(link_id, ""))
+		if old_status == new_status:
+			continue
+		var resource := str(link_resource_by_id.get(link_id, ""))
+		if old_status == "active" and new_status == "blocked":
+			changed_links.append({"id": link_id, "resource_type": resource})
+		if new_status == "active" and old_status != "active":
+			new_active_links.append({"id": link_id, "resource_type": resource})
+	var module_ids: Array[String] = []
+	for id in old_states.keys():
+		module_ids.append(str(id))
+	for id in new_states.keys():
+		if not module_ids.has(str(id)):
+			module_ids.append(str(id))
+	module_ids.sort()
+	for module_id in module_ids:
+		var old_state: Dictionary = old_states.get(module_id, {}) if old_states.get(module_id, {}) is Dictionary else {}
+		var new_state: Dictionary = new_states.get(module_id, {}) if new_states.get(module_id, {}) is Dictionary else {}
+		var old_online := bool(old_state.get("online", false)) if not old_state.is_empty() else false
+		var new_online := bool(new_state.get("online", false)) if not new_state.is_empty() else false
+		if old_online == new_online:
+			continue
+		var category := _module_category(state, module_id)
+		var cause := ""
+		var link_id := ""
+		var resource := ""
+		if old_online and not new_online:
+			if new_state.is_empty():
+				cause = "detached"
+			else:
+				var lost_power := bool(old_state.get("power", true)) and not bool(new_state.get("power", true))
+				var old_fuel = old_state.get("fuel", null)
+				var new_fuel = new_state.get("fuel", null)
+				var lost_fuel: bool = old_fuel is bool and bool(old_fuel) and not (new_fuel is bool and bool(new_fuel))
+				var lost_resources: Array[String] = []
+				if lost_power:
+					lost_resources.append("power")
+				if lost_fuel:
+					lost_resources.append("fuel")
+				var chosen: Dictionary = {}
+				for resource_candidate in lost_resources:
+					for raw_changed in changed_links:
+						var changed: Dictionary = raw_changed
+						if str(changed.get("resource_type", "")) != resource_candidate:
+							continue
+						var link_record: Dictionary = {}
+						for raw_link in live_design.links:
+							if raw_link is Dictionary and str((raw_link as Dictionary).get("id", "")) == str(changed.get("id", "")):
+								link_record = raw_link
+								break
+						if not link_record.is_empty() and (str(link_record.get("from_part", "")) == module_id or str(link_record.get("to_part", "")) == module_id):
+							chosen = changed
+							break
+					if not chosen.is_empty():
+						break
+				if chosen.is_empty() and not changed_links.is_empty():
+					for resource_candidate in lost_resources:
+						for raw_changed in changed_links:
+							if str((raw_changed as Dictionary).get("resource_type", "")) == resource_candidate:
+								chosen = raw_changed
+								break
+						if not chosen.is_empty():
+							break
+				if not chosen.is_empty():
+					cause = "route_severed"
+					link_id = str(chosen.get("id", ""))
+					resource = str(chosen.get("resource_type", ""))
+				else:
+					cause = "supply_lost"
+					resource = lost_resources[0] if not lost_resources.is_empty() else ("fuel" if lost_fuel else "power")
+		else:
+			cause = "rerouted"
+			if cause_hint == "rerouted" and not new_active_links.is_empty():
+				for raw_candidate in new_active_links:
+					var candidate: Dictionary = raw_candidate
+					var link_record: Dictionary = {}
+					for raw_link in live_design.links:
+						if raw_link is Dictionary and str((raw_link as Dictionary).get("id", "")) == str(candidate.get("id", "")):
+							link_record = raw_link
+							break
+					if not link_record.is_empty() and (str(link_record.get("from_part", "")) == module_id or str(link_record.get("to_part", "")) == module_id):
+						link_id = str(candidate.get("id", ""))
+						resource = str(candidate.get("resource_type", ""))
+						break
+		var event := {
+			"kind": "module_online" if new_online else "module_offline",
+			"module_id": module_id,
+			"category": category,
+			"cause": cause,
+			"tick": tick
+		}
+		if not link_id.is_empty():
+			event["link_id"] = link_id
+		events.append(event)
+		event_details.append({"event": event, "category": category, "cause": cause, "link_id": link_id, "resource": resource, "online": new_online})
+	var systems := _systems_config(state)
+	var log_lines: Array[String] = []
+	if bool(systems.get("log_transitions", true)):
+		var groups: Array[Dictionary] = []
+		var group_by_key: Dictionary = {}
+		for raw_detail in event_details:
+			var detail: Dictionary = raw_detail
+			var category_family := _family_label(str(detail.get("category", "")))
+			var cause := str(detail.get("cause", ""))
+			var link_id := str(detail.get("link_id", ""))
+			var online_flag := bool(detail.get("online", false))
+			var key := "%s|%s|%s|%s|%s" % ["on" if online_flag else "off", category_family, cause, link_id, str(detail.get("resource", ""))]
+			if not group_by_key.has(key):
+				var group := {
+					"label": category_family,
+					"online": online_flag,
+					"cause": cause,
+					"link_id": link_id,
+					"resource": str(detail.get("resource", "")),
+					"module_ids": []
+				}
+				groups.append(group)
+				group_by_key[key] = group
+			var group_ref: Dictionary = group_by_key[key]
+			(group_ref["module_ids"] as Array).append(str((detail.get("event", {}) as Dictionary).get("module_id", "")))
+		for raw_group in groups:
+			var group: Dictionary = raw_group
+			var ids: Array = group.get("module_ids", [])
+			ids.sort()
+			var label := str(group.get("label", "System"))
+			var online_flag := bool(group.get("online", false))
+			var cause := str(group.get("cause", ""))
+			var resource := str(group.get("resource", ""))
+			var link_id := str(group.get("link_id", ""))
+			var cause_text := ""
+			if online_flag:
+				cause_text = "damage-control reroute"
+			elif cause == "route_severed":
+				if resource == "fuel":
+					cause_text = "fuel route severed"
+				elif not link_id.is_empty():
+					cause_text = "power trunk %s severed" % link_id
+				else:
+					cause_text = "power route severed"
+			elif cause == "supply_lost":
+				cause_text = "fuel supply lost" if resource == "fuel" else "power supply lost"
+			elif cause == "detached":
+				cause_text = "section detached"
+			else:
+				cause_text = "damage-control reroute"
+			var state_word := "online" if online_flag else "offline"
+			if ids.size() > 1:
+				log_lines.append("%s %s: %s \u2014 %s." % [label, state_word, ", ".join(ids), cause_text])
+			else:
+				log_lines.append("%s %s \u2014 %s." % [label, state_word, cause_text])
+	return {"system_events": events, "system_log_lines": log_lines}
+
+static func _compile_island_design(design, state: Dictionary, extra_options: Dictionary = {}) -> Dictionary:
 	if design == null:
 		return {}
 	var options := {
@@ -748,6 +1084,8 @@ static func _compile_island_design(design, state: Dictionary) -> Dictionary:
 		"components": state.get("components", {}),
 		"combat_config": state.get("combat_config", {})
 	}
+	for key in extra_options.keys():
+		options[key] = extra_options[key]
 	var hull = state.get("hull", {})
 	if hull is Dictionary and not (hull as Dictionary).is_empty():
 		var hull_id := str(design.hull_id)
@@ -889,6 +1227,21 @@ static func build_island_design(state: Dictionary, island: Dictionary, suffix: S
 				if (source_fatigue as Dictionary).has(key):
 					fatigue[key] = float((source_fatigue as Dictionary)[key])
 	design.fatigue = fatigue
+	var island_modules: Dictionary = {}
+	for raw_module in modules:
+		island_modules[str((raw_module as Dictionary).get("id", ""))] = true
+	var raw_links = state.get("link_records", [])
+	if raw_links is Array:
+		for raw_link in raw_links:
+			if not (raw_link is Dictionary):
+				continue
+			var link: Dictionary = raw_link
+			var from_part := str(link.get("from_part", ""))
+			var to_part := str(link.get("to_part", ""))
+			if not island_modules.has(from_part) or not island_modules.has(to_part):
+				continue
+			design.links.append(link.duplicate(true))
+	design.links.sort_custom(func(first, second): return str(first.get("id", "")) < str(second.get("id", "")))
 	return design
 
 static func _island_pivot_local(state: Dictionary, island: Dictionary, island_stats: Dictionary) -> Vector3:

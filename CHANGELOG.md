@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.12.0] - 2026-12-20
+
+### Added
+
+- Pure live resource evaluation `ResourceNetwork.evaluate_live(core_design, links)` returning deterministic sorted `{module_states, link_states, supplies}`: recomputes adjacency from live port positions, reuses the exact blocked-path validator, marks detached endpoints as `orphaned` records excluded from the supply graph, and keeps multi-supply consumers online until every route/supply is gone.
+- Online-only aggregation in `ShipCalculator.calculate_graph()`: per-module online states, online-only DPS/weapon range, shield capacity/regen, thrust, accuracy/range/turn/repair utility bonuses, and engine gating requiring both power and fuel routes. Installed totals are preserved as `installed_*` fields, stock designs remain fully routed and byte-equivalent to their pre-cascade baseline, and unrouted graphs emit the non-blocking warning `No powered weapons online.`
+- `data/combat.json` `systems` block (`enabled`, `offline_mount_rest_delay: 0.6`, `log_transitions`, `hud.offline_badge`, `fx.flicker_duration: 0.25`, and reroute `enabled/requires_damage_control/delay_seconds: 8.0/respect_manual_links`). New non-blue palette tokens `ship.mount.offline`, `fx.system.flicker`, and `ui.badge.offline` (palette now 198 tokens, 2 documented blue exceptions); `impact_fx.kinds.system_offline` reuses the 0.11.0 descriptor pipeline with one small spark burst.
+- `system_events` stream (`module_offline`/`module_online`, `module_id`, `category`, `cause: route_severed|supply_lost|detached|rerouted`, optional `link_id`, `tick`) emitted on structural sever/detach and panel-destroyed-that-carries-a-path batches; grouped battle-log cause lines (`Battery offline: m003, m005 — power trunk l004 severed.`, `Drive offline — fuel route severed.`), HUD offline badge/count, F3 offline-module tint + severed-link blocked color, and `ImpactEffects` offline spark burst + emissive flicker.
+- `CombatTelemetry` system counters: offline count, time to first offline, per-module offline duration, reroute attempts/successes, exposed in reports and F3 HUD.
+- Stretch Phase B damage-control reroute: a blocked auto link with an online powered `damage_control` module schedules a deterministic tick-based timer (`delay_seconds` 8.0), then runs the existing deterministic `auto_route_missing()` path on the live graph, emits `module_online (cause: rerouted)` + log line, and records attempts/successes. Manual links are hard-wired and never auto-rerouted (design consequence); without damage control route loss is permanent for the battle.
+- New windowed harness `tests/systems_gui_verification.gd/.tscn` (5 checks, 3 captures): offline mount slump/HUD badge/grouped log, F3 module/link coloring, and damage-control reroute restore, plus `.userdata/captures/systems_gui_verification_report.json`.
+
+### Changed
+
+- `StructuralCombat.finalize_pending_severing()` now re-evaluates the post-sever core graph via `evaluate_live` and passes the result into `ShipCalculator.calculate_design()`; panel destruction that carries a link path triggers a targeted re-evaluation. Evaluation runs only on structural mutation batches, never per tick.
+- `MountComponent` has an `Offline` gate ahead of the FSM: power loss drops target, ceases fire, and slumps toward `rest_yaw_deg` over `offline_mount_rest_delay`; restore re-enters Idle. `DefenseComponent` derives arc capacities from online shields, clamps charge to new maxima, stops regen for offline arcs, and obeys regen delay on restore. Zero online thrust now leaves ships drifting with velocity, orders, and ROE intact.
+- Shipyard DPS row is labelled `DPS (online)` and shows installed DPS in parentheses when they differ; placement preview compiles candidate modules through the same auto-routing step as editor commits. No new panels or save-format changes; live online state is runtime-only and never serialized into v4 blueprints or v3 records.
+- Focus-fire probe now routes the default hull power network and reports time-to-first-offline/cascade counts: steel **21.22 s** sever / **10.68 s** first offline, aluminum **13.25 s** sever / **10.62 s** first offline, each with 2 offline modules and 2/2 reroutes. Deterministic stock 2v2 trial timings re-measured with cascades: Kestrel **45.75 s**, Bastion **105.75 s**, Leviathan **151.90 s**; hull HP/structural constants were not retuned.
+- README adds Live Systems & Cascades, `systems` schema note, updated architecture tree, tuning snapshot, and updated limits; `docs/` untouched except README.
+
+### Tests
+
+- `tests/smoke_test.gd`: **506** checks (+14) covering evaluate_live hand-built graphs (severed edge offline, adjacency recompute, orphaned detached supplier, multi-supply, manual hard-wired), online-only aggregation + installed totals + engine power+fuel requirement + `No powered weapons online.`, stock-stat regression guard, grouped log cause formatting, telemetry system fields, and `systems`/palette counts.
+- `tests/runtime_smoke.gd`: **454** checks (+16) covering force-severed conduit edge cascade, mount Offline/slump/drop target, grouped log, online DPS drop, HUD badge, F3 tint/link color, telemetry/FX, engines-out drift, replay + fx-on/off determinism including system_events, damage-control reroute restore, no-DC permanence, and manual-link non-reroute.
+- `tests/systems_gui_verification.gd/.tscn`: **5 checks, 0 failed, 3 captures** with `Godot_v4.7.2-stable_win64.exe` (`.userdata/captures/systems_01_offline_slump.png`, `systems_02_f3_links_modules.png`, `systems_03_rerouted_restore.png` + report JSON).
+- `tests/focus_fire_probe.gd` reports cascade/offline metrics and single/double hull comparison; `.un.ps1 -Mode test` green.
+
+### Notes
+
+- Deferred/not done by design: no module HP, critical hits, subsystem-targeting UI, structure repair, fuel burn/consumption, brownouts/priority/analog flow, per-part flow simulation, AI/ROE/order changes, economy, audio, builder tool changes, or new rigid-body spawners; no combat RNG draws added. Detached section live stats remain offline (installed totals retained for island mass).
+- Reroute attempts are capped at one per consumer per structural change; A* stays within existing routing bounds. Systems remain deterministic and allocation-free per tick outside active reroute timers.
+
 ## [0.11.0] - 2026-12-20
 
 ### Added

@@ -327,6 +327,276 @@ static func analyze(source, components: Dictionary = {}, config: Dictionary = {}
 		"weighted_isp": weighted_isp
 	}
 
+## Pure live-network evaluation shared by the shipyard, fleet summaries, and
+## battle. Rebuilds adjacency from current module ports and validates every link
+## against the current structure cells; never reuses design-time pairs.
+static func evaluate_live(source, links = null, components: Dictionary = {}, config: Dictionary = {}) -> Dictionary:
+	var data := MaterialLibrary.load_config(config)
+	var component_map := components if not components.is_empty() else PartCatalogScript._load_components()
+	var modules := ModuleMountSystemScript.resolve_modules(source, component_map, data)
+	modules.sort_custom(func(first, second): return str(first.get("id", "")) < str(second.get("id", "")))
+	var grid_unit := maxf(float(data.get("grid_unit", 0.0)), 0.0001)
+	var cells := _build_structure_cells(source, modules, data, grid_unit)
+	var ports: Array[Dictionary] = []
+	var ports_by_key: Dictionary = {}
+	for module in modules:
+		if not bool(module.get("component_valid", false)) or not bool(module.get("host_valid", false)) or not bool(module.get("port_valid", false)):
+			continue
+		var module_id := str(module.get("id", ""))
+		var component: Dictionary = module.get("component", {})
+		var category := str(component.get("category", ""))
+		for raw_port in component.get("ports", []):
+			if not (raw_port is Dictionary):
+				continue
+			var port: Dictionary = raw_port
+			var port_id := str(port.get("id", ""))
+			var port_type := str(port.get("type", ""))
+			var resource_type := _resource_type_for_port(port_type, data)
+			if resource_type.is_empty():
+				continue
+			var resolved_port := ModuleMountSystemScript.module_port_world(module, port)
+			var record := {
+				"key": "%s|%s" % [module_id, port_id],
+				"module_id": module_id,
+				"module_name": str(component.get("name", module_id)),
+				"category": category,
+				"port_id": port_id,
+				"type": port_type,
+				"resource_type": resource_type,
+				"direction": "out" if port_type.ends_with("_out") else "in",
+				"capacity": float(port.get("capacity", 0.0)),
+				"position": resolved_port.get("position", Vector3.ZERO),
+				"normal": resolved_port.get("normal", Vector3.UP)
+			}
+			ports.append(record)
+			ports_by_key[record["key"]] = record
+	ports.sort_custom(func(first, second): return str(first.get("key", "")) < str(second.get("key", "")))
+
+	var adjacency_tolerance := float(data.get("routing", {}).get("adjacency_tolerance", 0.0))
+	var adjacent_connections := _adjacent_connections(ports, adjacency_tolerance, data)
+	var raw_links: Array = []
+	if links == null:
+		raw_links = _extract(source, "links")
+	elif links is Array:
+		raw_links = links
+	var link_records: Array[Dictionary] = []
+	for raw_link in raw_links:
+		if raw_link is Dictionary:
+			link_records.append((raw_link as Dictionary).duplicate(true))
+	link_records.sort_custom(func(first, second): return str(first.get("id", "")) < str(second.get("id", "")))
+
+	var link_states: Dictionary = {}
+	var active_links: Array[Dictionary] = []
+	for link in link_records:
+		var link_id := str(link.get("id", ""))
+		if link_id.is_empty():
+			continue
+		var from_key := "%s|%s" % [str(link.get("from_part", "")), str(link.get("from_port", ""))]
+		var to_key := "%s|%s" % [str(link.get("to_part", "")), str(link.get("to_port", ""))]
+		if not ports_by_key.has(from_key) or not ports_by_key.has(to_key):
+			link_states[link_id] = "orphaned"
+			continue
+		var validation := _validate_link(link, ports_by_key, cells, grid_unit, data)
+		if bool(validation.get("active", false)):
+			link_states[link_id] = "active"
+			active_links.append(link)
+		else:
+			link_states[link_id] = "blocked"
+
+	var port_graph: Dictionary = {}
+	for record in ports:
+		port_graph[str(record.get("key", ""))] = []
+	for connection in adjacent_connections:
+		_connect_port_keys(port_graph, str(connection.get("from_key", "")), str(connection.get("to_key", "")))
+	for link in active_links:
+		var from_key := "%s|%s" % [str(link.get("from_part", "")), str(link.get("from_port", ""))]
+		var to_key := "%s|%s" % [str(link.get("to_part", "")), str(link.get("to_port", ""))]
+		_connect_port_keys(port_graph, from_key, to_key)
+	for module in modules:
+		if not bool(module.get("conduit_capable", false)):
+			continue
+		if not bool(module.get("component_valid", false)) or not bool(module.get("host_valid", false)) or not bool(module.get("port_valid", false)):
+			continue
+		var module_id := str(module.get("id", ""))
+		for resource_type in ["power", "fuel"]:
+			var in_key := ""
+			var out_key := ""
+			for record in ports:
+				if str(record.get("module_id", "")) != module_id or str(record.get("resource_type", "")) != resource_type:
+					continue
+				if str(record.get("direction", "")) == "in":
+					in_key = str(record.get("key", ""))
+				elif str(record.get("direction", "")) == "out":
+					out_key = str(record.get("key", ""))
+			if not in_key.is_empty() and not out_key.is_empty():
+				_connect_port_keys(port_graph, in_key, out_key)
+	for key in port_graph.keys():
+		(port_graph[key] as Array).sort()
+
+	var suppliers_by_resource: Dictionary = {}
+	var consumers_by_resource: Dictionary = {}
+	for record in ports:
+		var resource_type := str(record.get("resource_type", ""))
+		if str(record.get("direction", "")) == "out":
+			if not suppliers_by_resource.has(resource_type):
+				suppliers_by_resource[resource_type] = []
+			(suppliers_by_resource[resource_type] as Array).append(record)
+		elif str(record.get("direction", "")) == "in":
+			if not consumers_by_resource.has(resource_type):
+				consumers_by_resource[resource_type] = []
+			(consumers_by_resource[resource_type] as Array).append(record)
+
+	var supplies: Dictionary = {}
+	var consumer_reachable: Dictionary = {}
+	for resource_type in ["fuel", "power"]:
+		var supply_module_ids: Array[String] = []
+		var supplier_ports: Array = suppliers_by_resource.get(resource_type, [])
+		for raw_supply in supplier_ports:
+			var supply: Dictionary = raw_supply
+			var supply_key := str(supply.get("key", ""))
+			var module_id := str(supply.get("module_id", ""))
+			if not module_id.is_empty() and not supply_module_ids.has(module_id):
+				supply_module_ids.append(module_id)
+			var visited: Dictionary = {supply_key: true}
+			var queue: Array[String] = [supply_key]
+			var head := 0
+			while head < queue.size():
+				var current := queue[head]
+				head += 1
+				for neighbor in port_graph.get(current, []):
+					var next_key := str(neighbor)
+					if visited.has(next_key):
+						continue
+					var next_record: Dictionary = ports_by_key.get(next_key, {})
+					if str(next_record.get("resource_type", "")) != resource_type:
+						continue
+					visited[next_key] = true
+					queue.append(next_key)
+			for raw_consumer in consumers_by_resource.get(resource_type, []):
+				var consumer_key := str((raw_consumer as Dictionary).get("key", ""))
+				if bool(visited.get(consumer_key, false)):
+					consumer_reachable[consumer_key] = true
+		supply_module_ids.sort()
+		supplies[resource_type] = supply_module_ids
+
+	var module_states: Dictionary = {}
+	for module in modules:
+		var module_id := str(module.get("id", ""))
+		if module_id.is_empty():
+			continue
+		var valid := bool(module.get("component_valid", false)) and bool(module.get("host_valid", false)) and bool(module.get("port_valid", false))
+		var has_power_in := false
+		var has_fuel_in := false
+		var power_ok := false
+		var fuel_ok := false
+		for record in ports:
+			if str(record.get("module_id", "")) != module_id or str(record.get("direction", "")) != "in":
+				continue
+			var resource_type := str(record.get("resource_type", ""))
+			var reachable := bool(consumer_reachable.get(str(record.get("key", "")), false))
+			if resource_type == "power":
+				has_power_in = true
+				power_ok = power_ok or reachable
+			elif resource_type == "fuel":
+				has_fuel_in = true
+				fuel_ok = fuel_ok or reachable
+		var power_state := true if not has_power_in else power_ok
+		var fuel_state = null if not has_fuel_in else fuel_ok
+		var online := valid and power_state and (fuel_state == null or bool(fuel_state))
+		if not valid:
+			power_state = false
+		module_states[module_id] = {
+			"power": power_state,
+			"fuel": fuel_state,
+			"online": online
+		}
+
+	return {
+		"module_states": module_states,
+		"link_states": link_states,
+		"supplies": supplies
+	}
+
+## Returns true only when a destroyed panel's channel cells intersect at least
+## one configured resource-link path, so panel destruction does not trigger a
+## live-network evaluation unless a conduit actually ran across that panel.
+static func panel_carries_link_path(source, panel_id: String, links = null, components: Dictionary = {}, config: Dictionary = {}) -> bool:
+	var data := MaterialLibrary.load_config(config)
+	var grid_unit := maxf(float(data.get("grid_unit", 0.0)), 0.0001)
+	var panel_record: Dictionary = {}
+	for raw_panel in _extract(source, "panels"):
+		if raw_panel is Dictionary and str((raw_panel as Dictionary).get("id", "")) == panel_id:
+			panel_record = raw_panel
+			break
+	if panel_record.is_empty():
+		return false
+	var nodes: Dictionary = {}
+	for raw_node in _extract(source, "nodes"):
+		if raw_node is Dictionary:
+			nodes[str((raw_node as Dictionary).get("id", ""))] = raw_node
+	var edges: Dictionary = {}
+	for raw_edge in _extract(source, "edges"):
+		if raw_edge is Dictionary:
+			edges[str((raw_edge as Dictionary).get("id", ""))] = raw_edge
+	var edge: Dictionary = edges.get(str(panel_record.get("edge", "")), {})
+	var first: Dictionary = nodes.get(str(edge.get("a", "")), {})
+	var second: Dictionary = nodes.get(str(edge.get("b", "")), {})
+	if first.is_empty() or second.is_empty():
+		return false
+	var a := SkeletonGraphScript.array_to_vector(first.get("pos", []))
+	var b := SkeletonGraphScript.array_to_vector(second.get("pos", []))
+	var edge_vector := b - a
+	var length := edge_vector.length()
+	if length <= EPSILON:
+		return false
+	var edge_direction := edge_vector / length
+	var normal := SkeletonGraphScript.face_normal(SkeletonGraphScript.canonical_face_name(str(panel_record.get("face", "+z"))))
+	if normal.length_squared() <= EPSILON:
+		return false
+	var width_axis := normal.cross(edge_direction)
+	if width_axis.length_squared() <= EPSILON:
+		return false
+	width_axis = width_axis.normalized()
+	var panel_config: Dictionary = data.get("panel", {})
+	var panel_span := maxf(float(panel_config.get("span", grid_unit)), grid_unit)
+	var panel_offset := float(panel_config.get("offset", 0.0))
+	var thickness := float(panel_record.get("thickness", 0.0))
+	var surface_center := (a + b) * 0.5 + normal * (panel_offset + thickness * 0.5)
+	var panel_cells: Dictionary = {}
+	var length_steps := maxi(1, ceili(length / maxf(grid_unit * 0.5, 0.001)))
+	var width_steps := maxi(1, ceili(panel_span / maxf(grid_unit * 0.5, 0.001)))
+	var cell_half := Vector3.ONE * (grid_unit * 0.5)
+	for length_step in range(length_steps + 1):
+		var along_t := float(length_step) / float(length_steps)
+		var along_offset := edge_direction * ((along_t - 0.5) * length)
+		for width_step in range(width_steps + 1):
+			var across_t := float(width_step) / float(width_steps)
+			var across_offset := width_axis * ((across_t - 0.5) * panel_span)
+			_paint_cells(panel_cells, surface_center + along_offset + across_offset, cell_half, grid_unit)
+	if panel_cells.is_empty():
+		return false
+	var raw_links: Array = []
+	if links == null:
+		raw_links = _extract(source, "links")
+	elif links is Array:
+		raw_links = links
+	for raw_link in raw_links:
+		if not (raw_link is Dictionary):
+			continue
+		var path: Array = (raw_link as Dictionary).get("path", []) if (raw_link as Dictionary).get("path", []) is Array else []
+		if path.size() < 2:
+			continue
+		for index in range(path.size() - 1):
+			var first_point := SkeletonGraphScript.array_to_vector(path[index])
+			var second_point := SkeletonGraphScript.array_to_vector(path[index + 1])
+			var distance := first_point.distance_to(second_point)
+			var steps := maxi(1, ceili(distance / maxf(grid_unit * 0.25, 0.001)))
+			for step in range(steps + 1):
+				var sample := first_point.lerp(second_point, float(step) / float(steps))
+				if panel_cells.has(_cell_for_point(sample, grid_unit)):
+					return true
+	return false
+
 static func compute_delta_v(dry_mass: float, usable_fuel: float, weighted_isp: float, config: Dictionary = {}) -> float:
 	var data := MaterialLibrary.load_config(config)
 	var g0 := float(data.get("fuel", {}).get("g0", 0.0))
