@@ -528,8 +528,8 @@ func _apply_cradle_pose(entry: Dictionary, pose: Dictionary) -> void:
 	pad.transform = Transform3D(Basis.from_scale(saddle), local_pad)
 	var cheek_y := local_pad.y + saddle.y * 0.5 - cheek.y * 0.5
 	var cheek_offset := saddle.z * 0.5 + cheek.z * 0.5
-	(entry["cheek_a"] as MeshInstance3D).transform = Transform3D(Basis.from_scale(cheek), Vector3(0.0, cheek_y, cheek_offset))
-	(entry["cheek_b"] as MeshInstance3D).transform = Transform3D(Basis.from_scale(cheek), Vector3(0.0, cheek_y, -cheek_offset))
+	(entry["cheek_a"] as MeshInstance3D).transform = Transform3D(Basis.from_scale(cheek), Vector3(0.0, cheek_y, local_pad.z + cheek_offset))
+	(entry["cheek_b"] as MeshInstance3D).transform = Transform3D(Basis.from_scale(cheek), Vector3(0.0, cheek_y, local_pad.z - cheek_offset))
 	var hazard_size: Vector3 = entry["hazard_size"]
 	(entry["hazard"] as MeshInstance3D).transform = Transform3D(
 		Basis.from_scale(hazard_size),

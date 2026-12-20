@@ -102,6 +102,7 @@ var _dry_dock_instance
 var _dry_dock_result: Dictionary = {}
 var _dry_dock_plan_signature: String = ""
 var _dry_dock_bounds_input: Dictionary = {}
+var _dry_dock_geometry: Array[Dictionary] = []
 var _dry_dock_work_active: bool = false
 var _dry_dock_work_point: Vector3 = Vector3.ZERO
 var _ship_bounds_min: Vector3 = Vector3(-1.0, -1.0, -0.5)
@@ -843,12 +844,195 @@ func update_selected_module(component_id: String, normal_face: String) -> bool:
 	_after_mutation()
 	return true
 
+func get_delete_impact(object_type: String = "", object_id: String = "") -> Dictionary:
+	var resolved_type := object_type if not object_type.is_empty() else selection_type
+	var resolved_id := object_id if not object_id.is_empty() else selection_id
+	var empty_counts := {"node": 0, "edge": 0, "panel": 0, "module": 0, "link": 0}
+	if resolved_type.is_empty() or resolved_id.is_empty():
+		return {
+			"ok": false,
+			"protected": false,
+			"blocked_reason": "Select a part to remove.",
+			"counts": empty_counts,
+			"removed_count": 0,
+			"dependent_count": 0,
+			"summary": ""
+		}
+	if resolved_type == "node" and resolved_id == MaterialLibrary.get_core_node_id(config):
+		return {
+			"ok": false,
+			"protected": true,
+			"blocked_reason": "The core joint is protected and cannot be deleted.",
+			"counts": empty_counts,
+			"removed_count": 0,
+			"dependent_count": 0,
+			"summary": "Core joint protected."
+		}
+	if not _selection_target_exists(resolved_type, resolved_id):
+		return {
+			"ok": false,
+			"protected": false,
+			"blocked_reason": "The selected part no longer exists.",
+			"counts": empty_counts,
+			"removed_count": 0,
+			"dependent_count": 0,
+			"summary": ""
+		}
+	var removed := _collect_delete_sets(resolved_type, resolved_id)
+	var counts := {}
+	var total := 0
+	for part_type in ["node", "edge", "panel", "module", "link"]:
+		var count := (removed[part_type] as Dictionary).size()
+		counts[part_type] = count
+		total += count
+	var labels := {
+		"node": "joint",
+		"edge": "girder",
+		"panel": "panel",
+		"module": "module",
+		"link": "link"
+	}
+	var parts: Array[String] = []
+	for part_type in ["node", "edge", "panel", "module", "link"]:
+		var count := int(counts.get(part_type, 0))
+		if count <= 0:
+			continue
+		var noun := str(labels.get(part_type, part_type))
+		parts.append("%d %s%s" % [count, noun, "" if count == 1 else ("s" if not noun.ends_with("s") else "")])
+	return {
+		"ok": true,
+		"protected": false,
+		"blocked_reason": "",
+		"counts": counts,
+		"removed_count": total,
+		"dependent_count": maxi(0, total - 1),
+		"summary": "Removes " + ", ".join(parts) + "."
+	}
+
+func _collect_delete_sets(object_type: String, object_id: String) -> Dictionary:
+	var removed := {"node": {}, "edge": {}, "panel": {}, "module": {}, "link": {}}
+	var primary_set: Dictionary = removed[object_type]
+	primary_set[object_id] = true
+	var changed := true
+	while changed:
+		changed = false
+		var node_ids: Dictionary = removed["node"]
+		var edge_ids: Dictionary = removed["edge"]
+		var panel_ids: Dictionary = removed["panel"]
+		var module_ids: Dictionary = removed["module"]
+		for edge in _graph.edges:
+			var edge_id := str(edge.get("id", ""))
+			if edge_ids.has(edge_id):
+				continue
+			if node_ids.has(str(edge.get("a", ""))) or node_ids.has(str(edge.get("b", ""))):
+				edge_ids[edge_id] = true
+				changed = true
+		for panel in _graph.panels:
+			var panel_id := str(panel.get("id", ""))
+			if panel_ids.has(panel_id):
+				continue
+			if edge_ids.has(str(panel.get("edge", ""))):
+				panel_ids[panel_id] = true
+				changed = true
+		for module in _graph.modules:
+			var module_id := str(module.get("id", ""))
+			if module_ids.has(module_id):
+				continue
+			var host_type := str(module.get("host_type", "node"))
+			if host_type.is_empty():
+				host_type = "node"
+			var host_id := str(module.get("host_id", module.get("node", "")))
+			var host_removed := false
+			match host_type:
+				"node":
+					host_removed = node_ids.has(host_id)
+				"edge":
+					host_removed = edge_ids.has(host_id)
+				"panel":
+					host_removed = panel_ids.has(host_id)
+				"module":
+					host_removed = module_ids.has(host_id)
+			if host_removed:
+				module_ids[module_id] = true
+				changed = true
+		for link in _graph.links:
+			var link_id := str(link.get("id", ""))
+			var link_ids: Dictionary = removed["link"]
+			if link_ids.has(link_id):
+				continue
+			if module_ids.has(str(link.get("from_part", ""))) or module_ids.has(str(link.get("to_part", ""))):
+				link_ids[link_id] = true
+				changed = true
+	return removed
+
+func _selection_target_exists(object_type: String, object_id: String) -> bool:
+	match object_type:
+		"node":
+			return _graph.has_node(object_id)
+		"edge":
+			return _graph.has_edge(object_id)
+		"panel":
+			return _graph.has_panel(object_id)
+		"module":
+			return _graph.has_module(object_id)
+		"link":
+			return _graph.has_link(object_id)
+	return false
+
+func get_selected_edge_anchor() -> String:
+	if selection_type == "node" and _graph.has_node(selection_id):
+		return selection_id
+	if selection_type != "edge":
+		return ""
+	var edge := _graph.get_edge(selection_id)
+	if edge.is_empty():
+		return ""
+	var first_id := str(edge.get("a", ""))
+	var second_id := str(edge.get("b", ""))
+	var first := _graph.get_node(first_id)
+	var second := _graph.get_node(second_id)
+	if first.is_empty() or second.is_empty():
+		return ""
+	if _last_mouse == Vector2.ZERO or _camera == null:
+		return first_id
+	var first_screen := _camera.unproject_position(SkeletonGraph.array_to_vector(first.get("pos", [])))
+	var second_screen := _camera.unproject_position(SkeletonGraph.array_to_vector(second.get("pos", [])))
+	return first_id if first_screen.distance_to(_last_mouse) <= second_screen.distance_to(_last_mouse) else second_id
+
+func begin_girder_from_selection() -> bool:
+	if read_only:
+		return false
+	var anchor := get_selected_edge_anchor()
+	if anchor.is_empty():
+		_emit_placement_feedback("Select a joint or girder to start a connected girder.", false)
+		return false
+	set_tool(TOOL_EDGE)
+	_edge_start_node = anchor
+	_update_status_banner()
+	_clear_placement_preview()
+	_emit_placement_feedback("Anchor %s locked. Choose an endpoint joint or grid position; Escape cancels." % anchor, true)
+	show_selected_part_preview()
+	return true
+
+func start_linking_from_selection() -> bool:
+	if read_only or selection_type != "module":
+		return false
+	set_tool(TOOL_LINK)
+	_emit_placement_feedback("Link Ports active. Click a highlighted port on the selected module, then a compatible target.", true)
+	_rebuild_port_indicators()
+	return true
+
 func delete_selection() -> bool:
 	if read_only:
 		return false
 	if selection_type.is_empty() or selection_id.is_empty():
 		return false
-	_push_undo("Delete %s" % selection_type)
+	var impact := get_delete_impact()
+	if not bool(impact.get("ok", false)):
+		_emit_placement_feedback(str(impact.get("blocked_reason", "The selected item cannot be deleted.")), false)
+		return false
+	var labels := {"node": "joint", "edge": "girder", "panel": "panel", "module": "module", "link": "link"}
+	_push_undo("Delete %s %s" % [str(labels.get(selection_type, selection_type)), selection_id])
 	var removed := false
 	match selection_type:
 		"node":
@@ -901,29 +1085,42 @@ func duplicate_selection() -> Dictionary:
 			var panel := _panel_from_graph(selection_id)
 			if panel.is_empty():
 				return {"ok": false, "message": "Selected panel no longer exists."}
-			var face := _next_panel_face(str(panel.get("face", "+z")))
 			var part := PartCatalogScript.get_part("panel:%s" % str(panel.get("material", "steel")), config, Catalog.components)
-			var result := commit_placement_context(part, {
-				"action": "add_panel",
-				"edge_id": str(panel.get("edge", "")),
-				"face": face,
-				"material_id": str(panel.get("material", "steel")),
-				"thickness": float(panel.get("thickness", selected_panel_thickness))
-			})
-			return result.to_dict()
+			var face_order := ["+z", "-z", "+y", "-y", "+x", "-x"]
+			var face_start := face_order.find(SkeletonGraph.canonical_face_name(str(panel.get("face", "+z"))))
+			for offset in range(1, face_order.size() + 1):
+				var face := str(face_order[(face_start + offset) % face_order.size()])
+				var context := {
+					"action": "add_panel",
+					"edge_id": str(panel.get("edge", "")),
+					"face": face,
+					"material_id": str(panel.get("material", "steel")),
+					"thickness": float(panel.get("thickness", selected_panel_thickness))
+				}
+				var candidate := preview_placement_context(part, context)
+				if candidate != null and bool(candidate.valid):
+					return commit_placement_context(part, context).to_dict()
+			return {"ok": false, "message": "No free perpendicular panel face remains on this girder."}
 		"module":
 			var module := _module_from_graph(selection_id)
 			if module.is_empty():
 				return {"ok": false, "message": "Selected module no longer exists."}
 			var part := PartCatalogScript.get_part("module:%s" % str(module.get("type", "")), config, Catalog.components)
 			var normal := ModuleMountSystem.parse_normal(module.get("normal", "+x"))
-			var result := commit_placement_context(part, {
-				"action": "add_module",
-				"node_id": str(module.get("node", "")),
-				"component_id": str(module.get("type", "")),
-				"normal": SkeletonGraph.normal_to_face(normal)
-			})
-			return result.to_dict()
+			var faces := ModuleMountSystem.supported_normal_faces(config)
+			var face_start := faces.find(SkeletonGraph.normal_to_face(normal))
+			for offset in range(1, faces.size() + 1):
+				var face := str(faces[(face_start + offset) % faces.size()])
+				var context := {
+					"action": "add_module",
+					"node_id": str(module.get("node", "")),
+					"component_id": str(module.get("type", "")),
+					"normal": face
+				}
+				var candidate := preview_placement_context(part, context)
+				if candidate != null and bool(candidate.valid):
+					return commit_placement_context(part, context).to_dict()
+			return {"ok": false, "message": "No free compatible mounting face remains on this joint."}
 	return {"ok": false, "message": "This selection cannot be duplicated."}
 
 func _duplicate_edge_group(edge: Dictionary) -> Dictionary:
@@ -1023,6 +1220,15 @@ func can_undo() -> bool:
 
 func can_redo() -> bool:
 	return _command_stack.can_redo()
+
+func get_undo_label() -> String:
+	return _command_stack.undo_label()
+
+func get_redo_label() -> String:
+	return _command_stack.redo_label()
+
+func get_last_command_label() -> String:
+	return _command_stack.latest_label()
 
 func get_document_revision() -> int:
 	return _command_stack.revision
@@ -1216,7 +1422,9 @@ func _snapshot() -> Dictionary:
 	return {
 		"design_id": design.design_id,
 		"name": design.name,
-		"blueprint": BlueprintSerializer.to_dict(design, config)
+		"blueprint": BlueprintSerializer.to_dict(design, config),
+		"selection_type": selection_type,
+		"selection_id": selection_id
 	}
 
 func _push_undo(label: String = "Edit") -> void:
@@ -1235,6 +1443,7 @@ func _document_fingerprint() -> String:
 	return JSON.stringify(BlueprintSerializer.to_dict(design, config)).sha256_text()
 
 func _apply_snapshot(snapshot: Dictionary) -> void:
+	var selection_was_empty := selection_type.is_empty() or selection_id.is_empty()
 	var restored := ShipDesign.from_storage_dict(snapshot, config)
 	design.version = restored.version
 	design.design_id = restored.design_id
@@ -1253,10 +1462,21 @@ func _apply_snapshot(snapshot: Dictionary) -> void:
 	_graph.load_design(design)
 	_pending_before_snapshot = {}
 	_link_start_port = {}
-	selection_type = ""
-	selection_id = ""
+	var restored_type := str(snapshot.get("selection_type", ""))
+	var restored_id := str(snapshot.get("selection_id", ""))
+	if selection_was_empty:
+		if _selection_target_exists(restored_type, restored_id):
+			selection_type = restored_type
+			selection_id = restored_id
+		else:
+			selection_type = ""
+			selection_id = ""
+	else:
+		if not _selection_target_exists(selection_type, selection_id):
+			selection_type = ""
+			selection_id = ""
 	_after_mutation(true)
-	selection_changed.emit("", "")
+	selection_changed.emit(selection_type, selection_id)
 
 func _after_mutation(emit_signal: bool = true) -> void:
 	_set_placement_candidate(null)
@@ -1458,19 +1678,33 @@ func _hit_test_ports(screen_position: Vector2) -> Dictionary:
 	var best_port := {}
 	var best_port_distance := 16.0 if active_tool == TOOL_MODULE or active_tool == TOOL_LINK else 11.0
 	var best_port_id := ""
+	var required_port_type := ""
+	if active_tool == TOOL_MODULE and not selected_module_type.is_empty():
+		var part := PartCatalogScript.get_part(
+			"module:%s" % selected_module_type, config, Catalog.components
+		)
+		required_port_type = _required_port_type_for_part(part)
 	for target in _port_targets:
 		var marker = target.get("marker", null)
 		if marker is MeshInstance3D and not (marker as MeshInstance3D).visible:
 			continue
 		if active_tool == TOOL_LINK and str(target.get("resource_type", "")).is_empty():
 			continue
+		if not required_port_type.is_empty() and str(target.get("type", "")) != required_port_type:
+			continue
 		var projected := _camera.unproject_position(target.get("position", Vector3.ZERO))
 		var distance := projected.distance_to(screen_position)
 		var target_id := str(target.get("id", ""))
-		if distance <= best_port_distance and (best_port.is_empty() or absf(distance - best_port_distance) <= 0.001 and target_id < best_port_id):
-			best_port_distance = distance
-			best_port = target
-			best_port_id = target_id
+		if distance > best_port_distance:
+			continue
+		var is_better := best_port.is_empty() or distance < best_port_distance - 0.001
+		if not is_better and absf(distance - best_port_distance) <= 0.001 and target_id < best_port_id:
+			is_better = true
+		if not is_better:
+			continue
+		best_port_distance = distance
+		best_port = target
+		best_port_id = target_id
 	if best_port.is_empty():
 		return {}
 	var host_type := str(best_port.get("host_type", ""))
@@ -2152,6 +2386,7 @@ func _refresh_work_plane_visuals() -> void:
 	_update_status_banner()
 
 func _update_ship_bounds_from_visuals() -> void:
+	_dry_dock_geometry.clear()
 	var bounds_min := Vector3(INF, INF, INF)
 	var bounds_max := Vector3(-INF, -INF, -INF)
 	var found := false
@@ -2183,6 +2418,55 @@ func _update_ship_bounds_from_visuals() -> void:
 	_ship_bounds_min = bounds_min
 	_ship_bounds_max = bounds_max
 	_has_ship_bounds = true
+	_extract_dry_dock_geometry()
+
+func _extract_dry_dock_geometry() -> void:
+	var mappings := [
+		["node_nodes", true, "node"],
+		["edge_nodes", true, "edge"],
+		["panel_nodes", true, "panel"],
+		["module_nodes", false, "module"]
+	]
+	for mapping in mappings:
+		var holders: Dictionary = _last_visual_result.get(str(mapping[0]), {})
+		var holder_ids := holders.keys()
+		holder_ids.sort()
+		for holder_id in holder_ids:
+			var box := _holder_world_aabb(holders[holder_id])
+			if box.size.length_squared() <= 0.000001:
+				continue
+			_dry_dock_geometry.append({
+				"aabb": box,
+				"structural": bool(mapping[1]),
+				"kind": str(mapping[2])
+			})
+
+func _holder_world_aabb(holder: Variant) -> AABB:
+	if not (holder is Node3D) or not is_instance_valid(holder):
+		return AABB()
+	var holder_node := holder as Node3D
+	var meshes: Array = []
+	if holder_node is MeshInstance3D:
+		meshes.append(holder_node)
+	for raw_child in holder_node.find_children("*", "MeshInstance3D", true, false):
+		meshes.append(raw_child)
+	var minimum := Vector3(INF, INF, INF)
+	var maximum := Vector3(-INF, -INF, -INF)
+	var found := false
+	for raw_mesh in meshes:
+		var mesh_instance := raw_mesh as MeshInstance3D
+		if mesh_instance == null or mesh_instance.mesh == null:
+			continue
+		var local_aabb := mesh_instance.get_aabb()
+		var mesh_transform := mesh_instance.global_transform
+		for x in [local_aabb.position.x, local_aabb.end.x]:
+			for y in [local_aabb.position.y, local_aabb.end.y]:
+				for z in [local_aabb.position.z, local_aabb.end.z]:
+					var point: Vector3 = mesh_transform * Vector3(x, y, z)
+					minimum = minimum.min(point)
+					maximum = maximum.max(point)
+					found = true
+	return AABB(minimum, maximum - minimum) if found else AABB()
 
 func _rebuild_dry_dock_if_needed() -> void:
 	if _dry_dock_host == null or _dry_dock_instance == null or not _has_ship_bounds:
@@ -2202,6 +2486,8 @@ func _rebuild_dry_dock_if_needed() -> void:
 	bounds_input["max"] = ship_max
 	bounds_input["center"] = (ship_min + ship_max) * 0.5
 	bounds_input["extents"] = ship_max - ship_min
+	if not _dry_dock_geometry.is_empty():
+		bounds_input["geometry"] = _dry_dock_geometry.duplicate(true)
 	_dry_dock_bounds_input = bounds_input
 	_refresh_dry_dock_plan(false)
 

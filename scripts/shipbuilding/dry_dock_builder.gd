@@ -236,7 +236,7 @@ static func _solve_core(ship_bounds: Variant, config_override: Dictionary = {}, 
 	var config: Dictionary = config_override if not config_override.is_empty() else load_config()
 	var ship_aabb := _coerce_bounds(ship_bounds)
 	var spine: Dictionary = {}
-	if ship_bounds is Dictionary and (ship_bounds as Dictionary).get("spine", {}) is Dictionary:
+	if ship_bounds is Dictionary and (ship_bounds as Dictionary).has("spine") and (ship_bounds as Dictionary)["spine"] is Dictionary:
 		spine = ((ship_bounds as Dictionary)["spine"] as Dictionary).duplicate(true)
 	var ship_min := ship_aabb.position
 	var ship_max := ship_aabb.end
@@ -245,6 +245,9 @@ static func _solve_core(ship_bounds: Variant, config_override: Dictionary = {}, 
 	var rig: Dictionary = config_dictionary(config, "rig", "dry_dock")
 	var fixtures_cfg: Dictionary = config_dictionary(config, "fixtures", "dry_dock")
 	var work_cfg: Dictionary = config_dictionary(fixtures_cfg, "work_area", "dry_dock.fixtures")
+	var geometry_slice_margin := config_float(fixtures_cfg, "geometry_slice_margin", "dry_dock.fixtures")
+	var geometry := _normalize_geometry_boxes(ship_bounds, ship_aabb)
+	var rig_bounds := get_rig_bounds(config)
 	var keel: Dictionary = config_dictionary(rig, "keel_rail", "dry_dock.rig")
 	var side_rails: Dictionary = config_dictionary(rig, "side_rails", "dry_dock.rig")
 	var rail_center := config_vector3(keel, "center", "dry_dock.rig.keel_rail")
@@ -272,6 +275,7 @@ static func _solve_core(ship_bounds: Variant, config_override: Dictionary = {}, 
 	var saddle_size := config_vector3(cradle_cfg, "saddle_size", "dry_dock.fixtures.cradle")
 	var cradle_clearance := config_float(cradle_cfg, "clearance", "dry_dock.fixtures.cradle")
 	var min_post_height := config_float(cradle_cfg, "min_post_height", "dry_dock.fixtures.cradle")
+	var max_cradle_lateral := config_float(cradle_cfg, "max_lateral_offset", "dry_dock.fixtures.cradle")
 	var post_width := config_float(cradle_cfg, "post_width", "dry_dock.fixtures.cradle")
 	var post_depth := config_float(cradle_cfg, "post_depth", "dry_dock.fixtures.cradle")
 	for index in range(cradle_count):
@@ -281,9 +285,18 @@ static func _solve_core(ship_bounds: Variant, config_override: Dictionary = {}, 
 		var keel_support_y := ship_min.y
 		if not spine.is_empty() and spine.has("keel_y"):
 			keel_support_y = minf(ship_min.y, float(spine["keel_y"]))
+		var cradle_support_z := rail_center.z
+		var local_profile := _local_cradle_profile(geometry, station_x, geometry_slice_margin)
+		if bool(local_profile.get("found", false)):
+			keel_support_y = minf(keel_support_y, float(local_profile.get("keel_y", ship_min.y)))
+			cradle_support_z = clampf(
+				float(local_profile.get("support_z", rail_center.z)),
+				rail_center.z - max_cradle_lateral,
+				rail_center.z + max_cradle_lateral
+			)
 		var clamped_pad_top := keel_support_y - cradle_clearance
 		var clamped_pad_center_y := clamped_pad_top - saddle_size.y * 0.5
-		var cradle_anchor := Vector3(station_x, clamped_pad_center_y, rail_center.z)
+		var cradle_anchor := Vector3(station_x, clamped_pad_center_y, cradle_support_z)
 		var is_retracted := work_active and _within_work_area(work_point, cradle_anchor, radius)
 		if is_retracted:
 			retract_x = _retracted_x(station_x, work_point.x, index, slide_clearance, rail_min_x, rail_max_x)
@@ -294,7 +307,7 @@ static func _solve_core(ship_bounds: Variant, config_override: Dictionary = {}, 
 		var retracted_pad_center_y := rail_top_y + min_post_height + saddle_size.y * 0.5
 		var clamped_pose := {
 			"rail_point": Vector3(station_x, rail_top_y, rail_center.z),
-			"pad_center": Vector3(station_x, clamped_pad_center_y, rail_center.z),
+			"pad_center": Vector3(station_x, clamped_pad_center_y, cradle_support_z),
 			"post_height": clamped_post_height,
 			"retracted": false
 		}
@@ -324,6 +337,11 @@ static func _solve_core(ship_bounds: Variant, config_override: Dictionary = {}, 
 	var segment_lengths := config_array(clamps_cfg, "segment_lengths", "dry_dock.fixtures.clamps")
 	var first_length := float(segment_lengths[0]) if segment_lengths.size() > 0 else 0.0
 	var second_length := float(segment_lengths[1]) if segment_lengths.size() > 1 else first_length
+	var station_search_radius := config_float(clamps_cfg, "station_search_radius", "dry_dock.fixtures.clamps")
+	var arm_path_clearance := config_float(clamps_cfg, "arm_path_clearance", "dry_dock.fixtures.clamps")
+	var arm_bend_min := config_float(clamps_cfg, "arm_bend_min", "dry_dock.fixtures.clamps")
+	var arm_bend_ratio := config_float(clamps_cfg, "arm_bend_ratio", "dry_dock.fixtures.clamps")
+	var arm_bend_max := config_float(clamps_cfg, "arm_bend_max", "dry_dock.fixtures.clamps")
 	var arm_thickness := config_float(clamps_cfg, "arm_thickness", "dry_dock.fixtures.clamps")
 	var clamp_clearance := config_float(clamps_cfg, "clearance", "dry_dock.fixtures.clamps")
 	var jaw_size := config_vector3(clamps_cfg, "jaw_size", "dry_dock.fixtures.clamps")
@@ -337,7 +355,20 @@ static func _solve_core(ship_bounds: Variant, config_override: Dictionary = {}, 
 	var clamp_index := 0
 	for station_index in range(clamp_stations.size()):
 		var ratio := float(clamp_stations[station_index])
-		var station_x := clampf(lerpf(ship_min.x + margin, ship_max.x - margin, ratio), rail_min_x, rail_max_x)
+		var nominal_x := clampf(lerpf(ship_min.x + margin, ship_max.x - margin, ratio), rail_min_x, rail_max_x)
+		var station_x := _resolve_station_x(
+			geometry,
+			nominal_x,
+			station_search_radius,
+			geometry_slice_margin,
+			side_z_values,
+			ship_center.y,
+			jaw_size,
+			clamp_clearance,
+			maxf(absf(float(side_z_values[0])) - (absf(first_length - second_length) + 0.01), 0.05) if not side_z_values.is_empty() else 4.0,
+			rail_min_x,
+			rail_max_x
+		)
 		for raw_side_z in side_z_values:
 			var rail_z := float(raw_side_z)
 			var side := -1.0 if rail_z < 0.0 else 1.0
@@ -346,10 +377,42 @@ static func _solve_core(ship_bounds: Variant, config_override: Dictionary = {}, 
 			var clamped_base := Vector3(station_x, clamp_base_y, rail_z)
 			var hull_z := ship_min.z if side < 0.0 else ship_max.z
 			var clamped_grip_z := hull_z + side * (clamp_clearance + jaw_size.z * 0.5)
-			var reachable_limit := absf(rail_z) - (absf(first_length - second_length) + 0.01)
+			var reachable_limit := maxf(absf(rail_z) - (absf(first_length - second_length) + 0.01), 0.05)
+			var contact_y := ship_center.y
+			var contact_z := hull_z
+			var jaw_obstruction := 0.0
+			var contact := _local_clamp_contact(
+				geometry,
+				station_x,
+				side,
+				ship_center.y,
+				jaw_size,
+				clamp_clearance,
+				geometry_slice_margin,
+				reachable_limit
+			)
+			if bool(contact.get("found", false)):
+				contact_y = float(contact.get("y", ship_center.y))
+				contact_z = float(contact.get("outer_z", hull_z))
+				clamped_grip_z = float(contact.get("grip_z", clamped_grip_z))
+				jaw_obstruction = float(contact.get("obstruction", 0.0))
 			clamped_grip_z = clampf(clamped_grip_z, -reachable_limit, reachable_limit)
-			var clamped_grip := Vector3(station_x, ship_center.y, clamped_grip_z)
-			var clamped_elbow := _two_link_elbow(clamped_base, clamped_grip, first_length, second_length)
+			var clamped_grip := Vector3(station_x, contact_y, clamped_grip_z)
+			var clamped_arm := _solve_clamp_arm(
+				clamped_base,
+				clamped_grip,
+				side,
+				first_length,
+				second_length,
+				geometry,
+				arm_thickness,
+				arm_path_clearance,
+				rig_bounds,
+				arm_bend_min,
+				arm_bend_ratio,
+				arm_bend_max
+			)
+			var clamped_elbow: Vector3 = clamped_arm.get("elbow", _two_link_elbow(clamped_base, clamped_grip, first_length, second_length))
 			var is_retracted := work_active and _within_work_area(work_point, clamped_grip, radius)
 			var retract_x := station_x
 			if is_retracted:
@@ -357,7 +420,24 @@ static func _solve_core(ship_bounds: Variant, config_override: Dictionary = {}, 
 			var retracted_base := Vector3(retract_x, clamp_base_y, rail_z)
 			var retracted_grip_z := rail_z - side * rail_offset
 			var retracted_grip := Vector3(retract_x, clamp_base_y, retracted_grip_z)
-			var retracted_elbow := _two_link_elbow(retracted_base, retracted_grip, first_length, second_length)
+			var retracted_arm := _solve_clamp_arm(
+				retracted_base,
+				retracted_grip,
+				side,
+				first_length,
+				second_length,
+				geometry,
+				arm_thickness,
+				arm_path_clearance,
+				rig_bounds,
+				arm_bend_min,
+				arm_bend_ratio,
+				arm_bend_max
+			)
+			var retracted_elbow: Vector3 = retracted_arm.get("elbow", _two_link_elbow(retracted_base, retracted_grip, first_length, second_length))
+			var clamped_path_clear := bool(clamped_arm.get("clear", false)) and jaw_obstruction <= 0.0001
+			var retracted_jaw := AABB(retracted_grip - jaw_size * 0.5, jaw_size)
+			var retracted_path_clear := bool(retracted_arm.get("clear", false)) and _jaw_obstruction(retracted_jaw, geometry) <= 0.0001
 			var clamped_pose := {
 				"base": clamped_base,
 				"elbow": clamped_elbow,
@@ -385,6 +465,11 @@ static func _solve_core(ship_bounds: Variant, config_override: Dictionary = {}, 
 				"pose": pose,
 				"is_retracted": is_retracted,
 				"grip_point": pose.get("grip", Vector3.ZERO),
+				"contact_y": contact_y,
+				"contact_z": contact_z,
+				"clamped_path_clear": clamped_path_clear,
+				"retracted_path_clear": retracted_path_clear,
+				"path_clear": retracted_path_clear if is_retracted else clamped_path_clear,
 				"arm_thickness": arm_thickness,
 				"jaw_size": jaw_size,
 				"carriage_size": carriage_size
@@ -453,7 +538,6 @@ static func _solve_core(ship_bounds: Variant, config_override: Dictionary = {}, 
 			"post_depth": plate_post_depth
 		})
 
-	var rig_bounds := get_rig_bounds(config)
 	var clamp_count := clamp_stations.size() * side_z_values.size()
 	var arch_config: Dictionary = config_dictionary(rig, "arches", "dry_dock.rig")
 	var light_positions := config_array(arch_config, "light_positions", "dry_dock.rig.arches")
@@ -483,6 +567,7 @@ static func _solve_core(ship_bounds: Variant, config_override: Dictionary = {}, 
 		"ship_max": ship_max,
 		"ship_center": ship_center,
 		"ship_extents": extents,
+		"geometry_box_count": geometry.size(),
 		"spine": spine,
 		"long_axis": Vector3.RIGHT,
 		"fixtures": fixtures,
@@ -506,6 +591,307 @@ static func _within_work_area(work_point: Vector3, anchor: Vector3, radius: floa
 	var planar_work := Vector2(work_point.x, work_point.y)
 	var planar_anchor := Vector2(anchor.x, anchor.y)
 	return planar_work.distance_to(planar_anchor) <= radius
+
+static func _normalize_geometry_boxes(ship_bounds: Variant, ship_aabb: AABB) -> Array[Dictionary]:
+	var boxes: Array[Dictionary] = []
+	var raw_boxes: Array = []
+	if ship_bounds is Dictionary:
+		var bounds_dict: Dictionary = ship_bounds
+		var nested = bounds_dict.get("geometry", bounds_dict.get("geometry_boxes", []))
+		if nested is Array:
+			raw_boxes = nested
+	for raw_box in raw_boxes:
+		var box := _geometry_box_from(raw_box)
+		if box.size.length_squared() <= 0.000001:
+			continue
+		var structural := true
+		if raw_box is Dictionary and (raw_box as Dictionary).has("structural"):
+			structural = bool((raw_box as Dictionary)["structural"])
+		boxes.append({"aabb": box, "structural": structural})
+	if boxes.is_empty():
+		boxes.append({"aabb": ship_aabb, "structural": true})
+	return boxes
+
+static func _geometry_box_from(value: Variant) -> AABB:
+	if value is AABB:
+		return value as AABB
+	if value is Dictionary:
+		var entry: Dictionary = value
+		var nested = entry.get("aabb", entry.get("box", null))
+		if nested is AABB:
+			return nested as AABB
+		if entry.has("min") and entry.has("max"):
+			var minimum = entry["min"]
+			var maximum = entry["max"]
+			if minimum is Vector3 and maximum is Vector3:
+				return AABB(minimum as Vector3, (maximum as Vector3) - (minimum as Vector3))
+	return AABB()
+
+static func _x_slice_overlaps(box: AABB, x: float, margin: float) -> bool:
+	return x >= box.position.x - margin and x <= box.end.x + margin
+
+static func _local_cradle_profile(geometry: Array[Dictionary], x: float, slice_margin: float) -> Dictionary:
+	var found := false
+	var lowest_y := INF
+	var z_min := INF
+	var z_max := -INF
+	for entry in geometry:
+		if not bool(entry.get("structural", true)):
+			continue
+		var box: AABB = entry["aabb"]
+		if not _x_slice_overlaps(box, x, slice_margin):
+			continue
+		found = true
+		lowest_y = minf(lowest_y, box.position.y)
+		z_min = minf(z_min, box.position.z)
+		z_max = maxf(z_max, box.end.z)
+	if not found:
+		return {"found": false, "keel_y": 0.0, "support_z": 0.0}
+	return {
+		"found": true,
+		"keel_y": lowest_y,
+		"support_z": (z_min + z_max) * 0.5
+	}
+
+static func _resolve_station_x(
+	geometry: Array[Dictionary],
+	nominal_x: float,
+	search_radius: float,
+	slice_margin: float,
+	side_z_values: Array,
+	desired_y: float,
+	jaw_size: Vector3,
+	clamp_clearance: float,
+	lateral_limit: float,
+	rail_min_x: float,
+	rail_max_x: float
+) -> float:
+	if search_radius <= 0.001 or side_z_values.is_empty():
+		return nominal_x
+	var fractions := [0.0, -0.45, 0.45, -0.85, 0.85]
+	var best_x := nominal_x
+	var best_score := INF
+	var found_any := false
+	for fraction in fractions:
+		var candidate_x := clampf(nominal_x + float(fraction) * search_radius, rail_min_x, rail_max_x)
+		var score := absf(candidate_x - nominal_x) * 3.0
+		var evaluated := 0
+		for raw_side_z in side_z_values:
+			var side := -1.0 if float(raw_side_z) < 0.0 else 1.0
+			var contact := _local_clamp_contact(
+				geometry,
+				candidate_x,
+				side,
+				desired_y,
+				jaw_size,
+				clamp_clearance,
+				slice_margin,
+				lateral_limit
+			)
+			if not bool(contact.get("found", false)):
+				score += 5000.0
+				continue
+			evaluated += 1
+			score += float(contact.get("obstruction", 0.0)) * 10000.0
+			score += absf(float(contact.get("y", desired_y)) - desired_y) * 2.0
+		if evaluated > 0 and (not found_any or score < best_score):
+			found_any = true
+			best_score = score
+			best_x = candidate_x
+	return best_x if found_any else nominal_x
+
+static func _local_clamp_contact(
+	geometry: Array[Dictionary],
+	x: float,
+	side: float,
+	desired_y: float,
+	jaw_size: Vector3,
+	clamp_clearance: float,
+	slice_margin: float,
+	lateral_limit: float
+) -> Dictionary:
+	var structural: Array[AABB] = []
+	var local_min_y := INF
+	var local_max_y := -INF
+	for entry in geometry:
+		if not bool(entry.get("structural", true)):
+			continue
+		var box: AABB = entry["aabb"]
+		if not _x_slice_overlaps(box, x, slice_margin):
+			continue
+		structural.append(box)
+		local_min_y = minf(local_min_y, box.position.y)
+		local_max_y = maxf(local_max_y, box.end.y)
+	if structural.is_empty():
+		return {"found": false}
+	var candidate_ys: Array[float] = []
+	_append_unique_candidate_y(candidate_ys, desired_y)
+	_append_unique_candidate_y(candidate_ys, lerpf(local_min_y, local_max_y, 0.28))
+	_append_unique_candidate_y(candidate_ys, lerpf(local_min_y, local_max_y, 0.72))
+	for box in structural:
+		var inset := minf(jaw_size.y * 0.25, maxf(box.size.y * 0.35, 0.0))
+		var low := box.position.y + inset
+		var high := box.end.y - inset
+		var candidate_y := (low + high) * 0.5 if low > high else clampf(desired_y, low, high)
+		_append_unique_candidate_y(candidate_ys, candidate_y)
+	var best := {}
+	var best_score := INF
+	var vertical_margin := jaw_size.y * 0.2
+	for candidate_y in candidate_ys:
+		var found_outer := false
+		var outer_z := 0.0
+		for box in structural:
+			if candidate_y < box.position.y - vertical_margin or candidate_y > box.end.y + vertical_margin:
+				continue
+			var box_outer_z := box.end.z if side > 0.0 else box.position.z
+			if not found_outer or side * box_outer_z > side * outer_z:
+				outer_z = box_outer_z
+				found_outer = true
+		if not found_outer:
+			continue
+		var grip_reach := side * outer_z + clamp_clearance + jaw_size.z * 0.5
+		var reachable := grip_reach <= lateral_limit + 0.0001
+		var grip_z := side * clampf(grip_reach, 0.0, lateral_limit)
+		var grip := Vector3(x, candidate_y, grip_z)
+		var jaw_box := AABB(grip - jaw_size * 0.5, jaw_size)
+		var obstruction := _jaw_obstruction(jaw_box, geometry)
+		var score := obstruction * 10000.0
+		if not reachable:
+			score += 50000.0
+		score += absf(candidate_y - desired_y) * 2.0
+		if score < best_score:
+			best_score = score
+			best = {
+				"found": true,
+				"x": x,
+				"y": candidate_y,
+				"outer_z": outer_z,
+				"grip_z": grip_z,
+				"obstruction": obstruction,
+				"reachable": reachable
+			}
+	return best if not best.is_empty() else {"found": false}
+
+static func _append_unique_candidate_y(values: Array[float], value: float) -> void:
+	for existing in values:
+		if absf(existing - value) < 0.035:
+			return
+	values.append(value)
+
+static func _jaw_obstruction(jaw_box: AABB, geometry: Array[Dictionary]) -> float:
+	var worst := 0.0
+	for entry in geometry:
+		var box: AABB = entry["aabb"]
+		worst = maxf(worst, _aabb_overlap_depth(jaw_box, box))
+	return worst
+
+static func _aabb_overlap_depth(first: AABB, second: AABB) -> float:
+	var overlap_x := minf(first.end.x, second.end.x) - maxf(first.position.x, second.position.x)
+	if overlap_x <= 0.0:
+		return 0.0
+	var overlap_y := minf(first.end.y, second.end.y) - maxf(first.position.y, second.position.y)
+	if overlap_y <= 0.0:
+		return 0.0
+	var overlap_z := minf(first.end.z, second.end.z) - maxf(first.position.z, second.position.z)
+	if overlap_z <= 0.0:
+		return 0.0
+	return minf(overlap_x, minf(overlap_y, overlap_z))
+
+static func _solve_clamp_arm(
+	base: Vector3,
+	grip: Vector3,
+	side: float,
+	max_shoulder: float,
+	max_forearm: float,
+	geometry: Array[Dictionary],
+	arm_thickness: float,
+	path_clearance: float,
+	rig_bounds: AABB,
+	bend_min: float,
+	bend_ratio: float,
+	bend_max: float
+) -> Dictionary:
+	var midpoint := (base + grip) * 0.5
+	var outward := Vector3(0.0, 0.0, side)
+	var directions: Array[Vector3] = [
+		(Vector3.UP * 0.72 + outward * 0.69).normalized(),
+		(Vector3.UP * 0.42 + outward).normalized(),
+		outward,
+		Vector3.UP,
+		(Vector3(0.7, 0.45, 0.0) + outward * 0.55).normalized(),
+		(Vector3(-0.7, 0.45, 0.0) + outward * 0.55).normalized(),
+		(outward - Vector3.UP * 0.35).normalized()
+	]
+	var bend := clampf(base.distance_to(grip) * bend_ratio, bend_min, bend_max)
+	var magnitudes: Array[float] = [bend, bend * 1.35, maxf(bend * 0.6, bend_min * 0.6), 0.03]
+	var safe_rig := rig_bounds.grow(-arm_thickness * 1.1)
+	var best := {}
+	var best_collisions := 2147483647
+	for direction in directions:
+		for magnitude in magnitudes:
+			var elbow := midpoint + direction * magnitude
+			if not safe_rig.has_point(elbow):
+				continue
+			if max_shoulder > 0.001 and base.distance_to(elbow) > max_shoulder - 0.001:
+				continue
+			if max_forearm > 0.001 and elbow.distance_to(grip) > max_forearm - 0.001:
+				continue
+			var collisions := _clamp_arm_collision_count(base, elbow, grip, geometry, arm_thickness, path_clearance)
+			if collisions <= 0:
+				return {"elbow": elbow, "clear": true, "collision_count": 0}
+			if collisions < best_collisions:
+				best_collisions = collisions
+				best = {"elbow": elbow, "clear": false, "collision_count": collisions}
+	if not best.is_empty():
+		return best
+	var fallback := _two_link_elbow(base, grip, max_shoulder, max_forearm)
+	var fallback_collisions := _clamp_arm_collision_count(base, fallback, grip, geometry, arm_thickness, path_clearance)
+	return {
+		"elbow": fallback,
+		"clear": fallback_collisions == 0,
+		"collision_count": fallback_collisions
+	}
+
+static func _clamp_arm_collision_count(
+	base: Vector3,
+	elbow: Vector3,
+	grip: Vector3,
+	geometry: Array[Dictionary],
+	arm_thickness: float,
+	path_clearance: float
+) -> int:
+	var radius := arm_thickness * 0.8 + path_clearance
+	var collisions := 0
+	for entry in geometry:
+		var box: AABB = entry["aabb"]
+		var expanded := box.grow(radius)
+		if _segment_intersects_aabb(base, elbow, expanded) or _segment_intersects_aabb(elbow, grip, expanded):
+			collisions += 1
+	return collisions
+
+static func _segment_intersects_aabb(start: Vector3, end: Vector3, box: AABB) -> bool:
+	var t_min := 0.0
+	var t_max := 1.0
+	for axis in range(3):
+		var origin := start[axis]
+		var direction := end[axis] - origin
+		var minimum := box.position[axis]
+		var maximum := box.end[axis]
+		if absf(direction) <= 0.000001:
+			if origin < minimum or origin > maximum:
+				return false
+			continue
+		var first_t := (minimum - origin) / direction
+		var second_t := (maximum - origin) / direction
+		if first_t > second_t:
+			var swap_t := first_t
+			first_t = second_t
+			second_t = swap_t
+		t_min = maxf(t_min, first_t)
+		t_max = minf(t_max, second_t)
+		if t_min > t_max:
+			return false
+	return true
 
 static func _two_link_elbow(base: Vector3, target: Vector3, first_length: float, second_length: float) -> Vector3:
 	var min_reach := absf(first_length - second_length) + 0.001

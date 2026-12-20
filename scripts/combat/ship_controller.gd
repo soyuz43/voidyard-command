@@ -272,13 +272,17 @@ func apply_damage(amount: float, hit_position: Vector3 = Vector3.ZERO, impact_di
 	_telemetry().record_hit(_telemetry_id(), amount, _simulation_time())
 	if attacker != null and is_instance_valid(attacker) and attacker != self and attacker.team != team:
 		roe.on_damaged(attacker)
-	if hull_damage > 0.0 and not structural_state.is_empty() and impact_direction.length_squared() > 0.000001:
-		_resolve_structural_impact(hull_damage, hit_position, impact_direction, damage_type, profile, attacker, ray_origin, result, amount)
-	_refresh_defense_mirror()
-
 	var effect_position := hit_position
 	if effect_position == Vector3.ZERO:
 		effect_position = global_position + Vector3.UP * 0.8
+	var forwarded_events: Array = []
+	forwarded_events.append_array(_defense_impact_events(result, effect_position, impact_direction, damage_type, profile))
+	if hull_damage > 0.0 and not structural_state.is_empty() and impact_direction.length_squared() > 0.000001:
+		forwarded_events.append_array(_resolve_structural_impact(hull_damage, hit_position, impact_direction, damage_type, profile, attacker, ray_origin, result, amount))
+	result["impact_events"] = forwarded_events
+	if not forwarded_events.is_empty() and battle != null and battle.has_method("on_impact_events"):
+		battle.on_impact_events(forwarded_events)
+	_refresh_defense_mirror()
 	if float(result.get("shield_absorbed", 0.0)) > 0.0:
 		_shield_flash_time = defense.flash_timer
 		if _shield_bubble != null:
@@ -292,7 +296,97 @@ func apply_damage(amount: float, hit_position: Vector3 = Vector3.ZERO, impact_di
 		_die()
 	return result
 
-func _resolve_structural_impact(amount: float, hit_position: Vector3, impact_direction: Vector3, damage_type: String, profile: Dictionary, attacker, ray_origin: Variant, result: Dictionary, weapon_damage: float = -1.0) -> void:
+func _defense_impact_events(result: Dictionary, effect_position: Vector3, impact_direction: Vector3, damage_type: String, profile: Dictionary) -> Array:
+	var enriched: Array = []
+	var raw_events = result.get("events", [])
+	if not (raw_events is Array):
+		return enriched
+	var direction := Vector3.FORWARD
+	if impact_direction.length_squared() > 0.000001:
+		direction = impact_direction.normalized()
+	var normal_world := -direction
+	var local_point := to_local(effect_position)
+	var inverse_basis := global_transform.basis.orthonormalized().inverse()
+	var local_direction := inverse_basis * direction
+	if local_direction.length_squared() <= 0.000001:
+		local_direction = Vector3.FORWARD
+	local_direction = local_direction.normalized()
+	var weapon_id := str(profile.get("weapon_id", damage_type))
+	for raw_event in raw_events:
+		if not (raw_event is Dictionary):
+			continue
+		var event: Dictionary = (raw_event as Dictionary).duplicate(true)
+		event["part_id"] = ""
+		event["edge_id"] = ""
+		event["point_local"] = local_point
+		event["normal_local"] = -local_direction
+		event["direction_local"] = local_direction
+		event["damage"] = float(event.get("amount", 0.0))
+		event["residual_ap"] = 0.0
+		event["weapon_id"] = weapon_id
+		event["damage_type"] = damage_type
+		event["material"] = ""
+		event["tick"] = _simulation_tick
+		event["point_world"] = effect_position
+		event["normal_world"] = normal_world
+		event["direction_world"] = direction
+		event["ship_key"] = _telemetry_id()
+		event["ship_velocity"] = velocity
+		event["ship_angular_velocity"] = angular_velocity
+		event["ship_origin_world"] = global_position
+		enriched.append(event)
+	return enriched
+
+func _enrich_structural_event(raw_event: Dictionary, edge_metrics_before: Dictionary, panel_metrics_before: Dictionary) -> Dictionary:
+	var event: Dictionary = raw_event.duplicate(true)
+	var point_local := Vector3.ZERO
+	if event.get("point_local", null) is Vector3:
+		point_local = event["point_local"]
+	var normal_local := Vector3.ZERO
+	if event.get("normal_local", null) is Vector3:
+		normal_local = event["normal_local"]
+	var direction_local := Vector3.FORWARD
+	if event.get("direction_local", null) is Vector3:
+		direction_local = event["direction_local"]
+	if direction_local.length_squared() > 0.000001:
+		direction_local = direction_local.normalized()
+	var basis := global_transform.basis
+	var world_direction := basis * direction_local
+	if world_direction.length_squared() > 0.000001:
+		world_direction = world_direction.normalized()
+	else:
+		world_direction = Vector3.FORWARD
+	var world_normal := basis * normal_local
+	if world_normal.length_squared() > 0.000001:
+		world_normal = world_normal.normalized()
+	else:
+		world_normal = -world_direction
+	event["point_world"] = global_transform * point_local
+	event["normal_world"] = world_normal
+	event["direction_world"] = world_direction
+	event["ship_key"] = _telemetry_id()
+	event["ship_velocity"] = velocity
+	event["ship_angular_velocity"] = angular_velocity
+	event["ship_origin_world"] = global_position
+	var part_id := str(event.get("part_id", ""))
+	var panel_metric = panel_metrics_before.get(part_id, null)
+	if panel_metric is Dictionary:
+		var half: Vector3 = (panel_metric as Dictionary).get("half_extents", Vector3.ZERO)
+		event["part_span"] = maxf(maxf(half.x * 2.0, half.y * 2.0), 0.1)
+		event["part_thickness"] = maxf(half.z * 2.0, 0.02)
+	else:
+		var edge_id := str(event.get("edge_id", part_id))
+		var edge_metric = edge_metrics_before.get(edge_id, null)
+		if edge_metric is Dictionary:
+			var size: Vector3 = (edge_metric as Dictionary).get("size", Vector3.ZERO)
+			event["part_span"] = maxf(maxf(size.y, size.z), 0.1)
+			event["part_thickness"] = maxf(minf(size.y, size.z), 0.02)
+		else:
+			event["part_span"] = 1.0
+			event["part_thickness"] = 0.08
+	return event
+
+func _resolve_structural_impact(amount: float, hit_position: Vector3, impact_direction: Vector3, damage_type: String, profile: Dictionary, attacker, ray_origin: Variant, result: Dictionary, weapon_damage: float = -1.0) -> Array:
 	var origin := hit_position
 	if ray_origin is Vector3:
 		origin = ray_origin
@@ -303,10 +397,13 @@ func _resolve_structural_impact(amount: float, hit_position: Vector3, impact_dir
 		"weapon_id": str(profile.get("weapon_id", damage_type)),
 		"source_id": _source_id_for(attacker),
 		"tick": _simulation_tick,
+		"damage_type": damage_type,
 		"impact_arc": defense.arc_id_for_impact(impact_direction, global_transform.basis) if defense != null else ""
 	}
 	var geometry: Dictionary = combat_config.get("structural", {}).get("geometry", {})
 	var ray_length := float(geometry.get("default_ray_length", 200.0))
+	var edge_metrics_before: Dictionary = structural_state.get("edge_metrics", {}) if structural_state.get("edge_metrics", {}) is Dictionary else {}
+	var panel_metrics_before: Dictionary = structural_state.get("panel_metrics", {}) if structural_state.get("panel_metrics", {}) is Dictionary else {}
 	# Structural geometry is authored in ship-local combat space, so the incoming
 	# world-space ray has to be brought into that frame before it is cast.
 	var local_ray := to_local_ray(origin, impact_direction)
@@ -322,6 +419,15 @@ func _resolve_structural_impact(amount: float, hit_position: Vector3, impact_dir
 	result["structural"] = structural_result
 	last_damage_result = result
 	context_weapon_id = str(context.get("weapon_id", ""))
+	var structural_events: Array = []
+	var panel_state_changed := false
+	for raw_event in structural_result.get("impact_events", []):
+		if raw_event is Dictionary:
+			var enriched := _enrich_structural_event(raw_event as Dictionary, edge_metrics_before, panel_metrics_before)
+			structural_events.append(enriched)
+			var event_kind := str(enriched.get("kind", ""))
+			if event_kind == "panel_breached" or event_kind == "panel_destroyed":
+				panel_state_changed = true
 	# Classify heavy keel hits from the weapon's raw damage, not the hull
 	# damage that survived shields and armor.
 	_record_structural_telemetry(structural_result, weapon_damage if weapon_damage >= 0.0 else amount)
@@ -343,6 +449,9 @@ func _resolve_structural_impact(amount: float, hit_position: Vector3, impact_dir
 			structural_result.get("core_compiled", {}),
 			structural_result.get("core_geometry", {})
 		)
+	elif panel_state_changed:
+		_build_graph_visuals(_team_color())
+	return structural_events
 
 func to_local_ray(world_origin: Vector3, world_direction: Vector3) -> Array[Vector3]:
 	var local_origin := to_local(world_origin)
@@ -1070,6 +1179,7 @@ func _build_graph_visuals(team_color: Color) -> void:
 		"detail": _visual_detail,
 		"team_color": team_color,
 		"show_nodes": bool(_visual_config().get("battle_node_joints", true)),
+		"panel_states": structural_state.get("panel_state", {}),
 		"metrics": _compiled_geometry()
 	})
 	_last_visual_result = result

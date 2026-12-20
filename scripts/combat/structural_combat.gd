@@ -297,7 +297,8 @@ static func resolve_ray_damage(
 		"detached_sections": [],
 		"islands": [],
 		"battle_log_lines": [],
-		"has_detachment": false
+		"has_detachment": false,
+		"impact_events": []
 	}
 	if state.is_empty() or amount <= 0.0 or direction.length_squared() <= EPSILON:
 		return summary
@@ -408,6 +409,16 @@ static func resolve_ray_damage(
 					summary["stopped"] = true
 					summary["hits"].append(panel_hit)
 					summary["panels_hit"].append(panel_hit)
+					var stopped_kind := "panel_stopped"
+					if bool(panel_result.get("destroyed", false)):
+						stopped_kind = "panel_destroyed"
+					elif str(panel_result.get("state", PANEL_INTACT)) == PANEL_BREACHED and panel_state_name != PANEL_BREACHED:
+						stopped_kind = "panel_breached"
+					(summary["impact_events"] as Array).append(_impact_event(
+						stopped_kind, hit_id, str(metric.get("edge", "")),
+						hit, ray_direction, float(panel_result.get("damage", 0.0)),
+						residual_ap, metric, context
+					))
 					remaining_damage = 0.0
 					break
 				var ap_after := maxf(0.0, ap_at_armor - armor_class)
@@ -432,6 +443,16 @@ static func resolve_ray_damage(
 				summary["penetrated"] = true
 				summary["hits"].append(panel_hit)
 				summary["panels_hit"].append(panel_hit)
+				var penetrated_kind := "panel_penetrated"
+				if bool(panel_result.get("destroyed", false)):
+					penetrated_kind = "panel_destroyed"
+				elif str(panel_result.get("state", PANEL_INTACT)) == PANEL_BREACHED and panel_state_name != PANEL_BREACHED:
+					penetrated_kind = "panel_breached"
+				(summary["impact_events"] as Array).append(_impact_event(
+					penetrated_kind, hit_id, str(metric.get("edge", "")),
+					hit, ray_direction, float(panel_result.get("damage", 0.0)),
+					residual_ap, metric, context
+				))
 		elif kind == StructuralGeometryScript.KIND_EDGE:
 			if max_edges_per_impact > 0 and edges_damaged >= max_edges_per_impact:
 				break
@@ -456,6 +477,11 @@ static func resolve_ray_damage(
 				}
 				summary["hits"].append(edge_hit)
 				summary["edges_hit"].append(edge_hit)
+				var edge_kind := "edge_severed" if bool(edge_result.get("severed", false)) else "edge_hit"
+				(summary["impact_events"] as Array).append(_impact_event(
+					edge_kind, hit_id, hit_id, hit, ray_direction,
+					float(edge_result.get("amount", 0.0)), residual_ap, metric, context
+				))
 		else:
 			break
 		var advance_local := local_exit + advance_epsilon
@@ -481,6 +507,36 @@ static func resolve_ray_damage(
 		if severing.has("core_geometry"):
 			summary["core_geometry"] = severing.get("core_geometry")
 	return summary
+
+static func _impact_event(
+		kind: String,
+		part_id: String,
+		edge_id: String,
+		hit: Dictionary,
+		direction: Vector3,
+		amount: float,
+		residual: float,
+		metric: Dictionary,
+		context: Dictionary
+	) -> Dictionary:
+	var raw_point = hit.get("position", Vector3.ZERO)
+	var raw_normal = hit.get("normal", -direction)
+	var point_local: Vector3 = raw_point if raw_point is Vector3 else Vector3.ZERO
+	var normal_local: Vector3 = raw_normal if raw_normal is Vector3 else -direction
+	return {
+		"kind": kind,
+		"part_id": part_id,
+		"edge_id": edge_id,
+		"point_local": point_local,
+		"normal_local": normal_local,
+		"direction_local": direction,
+		"damage": maxf(amount, 0.0),
+		"residual_ap": maxf(residual, 0.0),
+		"weapon_id": str(context.get("weapon_id", context.get("weapon", ""))),
+		"damage_type": str(context.get("damage_type", "")),
+		"material": str(metric.get("material", "")),
+		"tick": int(context.get("tick", 0))
+	}
 
 static func finalize_pending_severing(state: Dictionary, context: Dictionary = {}) -> Dictionary:
 	var result := {

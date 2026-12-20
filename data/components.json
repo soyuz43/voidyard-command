@@ -313,6 +313,7 @@
       "crew": 4,
       "cost": 520,
       "build_time": 5,
+      "debris_caliber": 0.06,
       "color": "palette:fx.weapon.rail"
     },
     {

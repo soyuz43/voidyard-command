@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.11.0] - 2026-12-20
+
+### Added
+
+- Pure structural impact event stream (`resolve_ray_damage().impact_events`): one entry per ray interaction with `kind` (`panel_stopped`, `panel_penetrated`, `panel_breached`, `panel_destroyed`, `edge_hit`, `edge_severed`), `part_id`, `edge_id`, local `point_local` / `normal_local` / `direction_local`, `damage`, `residual_ap`, `weapon_id`, `damage_type`, `material`, and `tick`. `DefenseComponent.resolve_hit()` emits `shield_hit` / `armor_deflect` events without forking the damage pipeline, and `ShipController.apply_damage()` enriches both streams with world-space vectors, ship velocity/angular velocity, part span/thickness, and ship key, exposes them as `impact_events`, and forwards them to `BattleScreen.on_impact_events()`.
+- Pure deterministic debris math (`scripts/combat/debris_math.gd`): two-ring radial subdivision into coarse outer chunks (~span/3) and fine caliber-scaled chips (0.02–0.08 m; default `pow(damage, 1/3) * caliber_scale`, optional per-weapon `debris_caliber` on `rail_cannon`), ejecta/spall/deflect directionality, momentum inheritance mirroring `compute_detached_motion()` (`v_ship + omega × r`), FNV/mix hash sampling keyed by `(tick, part_id, spawn_index, salt)` with no combat RNG use, and fixed-tick ballistic damping/TTL/heat-cooling helpers.
+- Scene impact FX service (`scripts/combat/impact_effects.gd`, owned by `BattleScreen`): two `MultiMeshInstance3D` nodes (box chunks/chips and velocity-stretched sparks/tracers) sharing one `ShaderMaterial` (`shaders/impact_fx.gdshader`), per-instance palette color plus heat/fade custom data, preallocated ring buffers, oldest-first eviction at `max_instances_global` / `max_instances_per_ship`, manual visible AABB, fixed-tick stepping only inside `_simulation_step`, and pause-safe sim-time integration. No `RigidBody3D` nodes are added.
+- Persistent data-driven scorch tint for breached panels in `ShipVisualBuilder` (per-panel material variant, no outer skin), with destroyed panels omitted from active visual builds; the debris burst covers the disappearance.
+- Data-driven `impact_fx` block in `data/combat.json`: `enabled`, caps (`2048` global / `320` per ship), per-kind spawn counts (breach 2/6/6, destroy 6/14/12, edge hit 0/3/5, sever 2/8/10, deflect 1 tracer + 6 sparks, plus stopped/penetrated/shield baselines), TTL/speed/cone/damping/spin ranges, caliber scale/clamps, heat-cool time, hash salt, scorch styling, visible AABB, and palette color tokens. New non-blue-dominant palette tokens: `fx.debris.hot`, `fx.debris.steel`, `fx.debris.aluminum`, `fx.debris.titanium`, `fx.debris.composite`, `fx.spark`, `fx.ricochet`, `fx.scorch`.
+- `CombatTelemetry` fx counters (`spawned`, `despawned`, `peak_live`, `evictions`, live, `by_kind`) surfaced in the F3 HUD, formatted report, end-of-battle console report, and `tests/focus_fire_probe.gd` output.
+- Windowed verification harness `tests/impact_gui_verification.gd` / `.tscn`: 5 checks, 0 failed, 5 captures (`.userdata/captures/impact_01_panel_breach.png` through `impact_05_ricochet.png` covering breach, penetration exit spall, destroy burst, keel sever, and ricochet) plus `.userdata/captures/impact_gui_verification_report.json` with per-scenario fx telemetry, descriptor-math timing, battle log, and fixed-tick/render frame-time stats.
+
+### Changed
+
+- `BattleScreen` creates, configures, and steps the impact FX service alongside `SectionDetacher`; `ShipController` forwards impact events and passes panel states into `ShipVisualBuilder.build()` so breach/destroy visual state updates without changing combat state.
+- Telemetry fx sync mutates in place and shares the counters dictionary so the fixed-tick path does not allocate per tick; the fx report is copied only on demand.
+
+### Deferred
+
+- None for this milestone. All prioritized items (1 event schema/forwarding, 2 chunks/chips MultiMesh + integration + caps/TTL + scorch, 3 sparks/ricochet/heat, 4 GUI harness) shipped. Voxels, octree, builder/port/routing/load-solver/validation changes, rigid-body debris, combat audio, screen shake, camera nudge, decals/projectors, subsystem/power cascades, and damage/balance/RNG-stream/blueprint-schema changes were explicitly out of scope.
+
+### Tests
+
+- Formula suite extended from 468 to **492** checks (+24): `impact_fx` data and component caliber override, per-kind spawn counts and TTL/cone/speed/damping data, palette tokens and counts, impact event schema completeness/direction/material/tick/weapon checks for stopped/penetrated/breached/destroyed/edge/sever interactions, `DefenseComponent` shield/deflect events, hash-sampling determinism and sensitivity, descriptor directionality (exit spall along shot axis, ejecta opposing it, one deflection tracer), caliber clamping, momentum inheritance and damping math, and telemetry fx counters.
+- Runtime suite extended from 422 to **438** checks (+16): two-MultiMesh draw-call budget, real-hit debris spawning, zero extra `RigidBody3D` nodes, pause freeze of debris motion and heat cooling, fixed-tick stepping, TTL despawn, per-ship cap eviction under sustained focus fire, F3/report fx counters, fx-on/off byte-identical battle log/combat telemetry/victory timing, and real structural loss in the determinism battle.
+- Headless regression: **492 formula checks and 438 runtime checks passed** (`.\run.ps1 -Mode test`, exit 0).
+- Focus-fire probe reports fx counters for steel (523 spawned, peak 76, 0 evictions) and aluminum (499 spawned, peak 78, 0 evictions) keel runs with the existing sever timings unchanged.
+- Windowed GUI regression: **5 checks, 0 failed, 5 captures** with `Godot_v4.7.2-stable_win64.exe`.
+
+### Notes / Boundaries
+
+- Debris is visual-only ballistic MultiMesh geometry with no collision, physics bodies, damage, or gameplay effect; `SectionDetacher` remains the only rigid-body service. FX never consumes `BattleScreen._rng` or mutates combat/structural state.
+- The transient shield/hull impact flash is still a simple sphere; directional debris/spall and structured shield/deflect events now carry the physical read.
+- Per-hit descriptor math averaged well under the 0.3 ms target for the heaviest configured burst (32 descriptors); performance numbers are recorded in the GUI report rather than asserted as checks to avoid machine-dependent flakiness.
+- A human playtest is still required to judge whether the debris field reads well at RTS camera distance.
+
 ## [0.10.0] - 2026-12-18
 
 ### Added

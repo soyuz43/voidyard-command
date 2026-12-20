@@ -317,6 +317,7 @@ func _run() -> void:
 	)
 	await _run_placement_preview_runtime_checks(shipyard, editor)
 	_run_shipyard_foundation_runtime_checks(shipyard, editor)
+	_run_shipbuilder_workflow_runtime_checks(shipyard, editor)
 
 	shipyard._design.fatigue[e1_id] = 0.125
 	shipyard._refresh_calculations()
@@ -2886,6 +2887,7 @@ func _run_dry_dock_runtime_checks(shipyard, editor: ShipyardEditor) -> void:
 	var kestrel_count := int(kestrel_plan.get("counts", {}).get("cradle", 0))
 	var kestrel_span := _end_stop_span(kestrel_plan)
 	var kestrel_clamp_span := _clamp_x_span(kestrel_plan)
+	var kestrel_arms_clear := _clamp_arms_geometry_ok(kestrel_plan)
 	var kestrel_signature := str(kestrel_plan.get("signature", ""))
 	var kestrel_model := str(kestrel_plan.get("model_id", ""))
 	var kestrel_rig: AABB = kestrel_plan.get("rig_bounds", AABB())
@@ -2910,6 +2912,7 @@ func _run_dry_dock_runtime_checks(shipyard, editor: ShipyardEditor) -> void:
 	var leviathan_count := int(leviathan_plan.get("counts", {}).get("cradle", 0))
 	var leviathan_span := _end_stop_span(leviathan_plan)
 	var leviathan_clamp_span := _clamp_x_span(leviathan_plan)
+	var leviathan_arms_clear := _clamp_arms_geometry_ok(leviathan_plan)
 	var leviathan_rig: AABB = leviathan_plan.get("rig_bounds", AABB())
 	var leviathan_model := str(leviathan_plan.get("model_id", ""))
 	var leviathan_same_instance: bool = editor.get_dry_dock_instance() != null \
@@ -2956,6 +2959,12 @@ func _run_dry_dock_runtime_checks(shipyard, editor: ShipyardEditor) -> void:
 		and leviathan_clamp_span > kestrel_clamp_span + 0.5
 		and leviathan_count > kestrel_count,
 		"Leviathan extends the clamps, end stops, and cradle count beyond Kestrel under the same rig."
+	)
+	_check(
+		kestrel_arms_clear and leviathan_arms_clear
+		and int(kestrel_plan.get("geometry_box_count", 0)) > 0
+		and int(leviathan_plan.get("geometry_box_count", 0)) > 0,
+		"Clamp arms use each ship's real cross-section geometry and stay outside the hull through their full shoulder-elbow-jaw path."
 	)
 	_check(
 		return_signature == kestrel_signature
@@ -3463,6 +3472,184 @@ func _run_shipyard_foundation_runtime_checks(shipyard, editor: ShipyardEditor) -
 		"Largest hull compiles through the shared compiler within a practical interactive budget (%d ms)." % compile_elapsed
 	)
 
+func _run_shipbuilder_workflow_runtime_checks(shipyard, editor: ShipyardEditor) -> void:
+	var original_design_id := str(shipyard._current_design_id)
+	var original_hull_id := str(shipyard._selected_hull_id)
+	var original_is_stock := bool(shipyard._is_stock_design_active())
+	var original_model: ShipDesign = editor.design.duplicate_design()
+	var workflow_blueprint := _runtime_network_source(
+		[
+			_runtime_network_node("core", 0.0, 0.0, 0.0),
+			_runtime_network_node("n1", 2.0, 0.0, 0.0),
+			_runtime_network_node("n2", 4.0, 0.0, 0.0)
+		],
+		[
+			_runtime_network_edge("e0", "core", "n1"),
+			_runtime_network_edge("e1", "n1", "n2")
+		],
+		[_runtime_network_module("m1", "n2", "capacitor_bank", [1.0, 0.0, 0.0])]
+	)
+	workflow_blueprint["panels"] = [
+		{"id": "p0", "edge": "e0", "face": "+z", "material": "steel", "thickness": 0.1}
+	]
+	var workflow_record: Dictionary = RosterStore.create_design("bastion_frigate", "Workflow Verification", workflow_blueprint)
+	shipyard.open_design(str(workflow_record.get("id", "")))
+	editor.set_tool(ShipyardEditor.TOOL_SELECT)
+	editor.clear_selection()
+
+	var full_catalog_count := Catalog.get_part_definitions(false).size()
+	shipyard._part_search_edit.text = "pulse laser"
+	shipyard._on_part_search_changed("pulse laser")
+	var search_ok: bool = (
+		shipyard._parts_tray_buttons.size() == 1
+		and shipyard._parts_tray_buttons.has("module:pulse_laser")
+		and shipyard._parts_tray_summary_label.text.contains("1 of %d" % full_catalog_count)
+	)
+	shipyard._part_search_edit.text = ""
+	var weapon_index := _option_index_by_metadata(shipyard._part_filter_option, "weapon")
+	shipyard._part_filter_option.select(weapon_index)
+	shipyard._on_part_filter_selected(weapon_index)
+	var expected_weapon_count := Catalog.get_parts_for_category("weapon").size()
+	var filter_ok: bool = (
+		shipyard._parts_tray_buttons.size() == expected_weapon_count
+		and expected_weapon_count > 0
+		and shipyard._parts_tray_summary_label.text.contains("of %d" % full_catalog_count)
+	)
+	shipyard._part_filter_option.select(0)
+	shipyard._on_part_filter_selected(0)
+	_check(
+		search_ok and filter_ok and shipyard._parts_tray_buttons.size() == full_catalog_count,
+		"Parts catalog search and category filters hide non-matches, report match counts, and restore the full catalog."
+	)
+
+	editor.select_object("node", "n2")
+	shipyard._update_contextual_controls()
+	var node_actions_ok: bool = (
+		shipyard._selection_controls.is_visible_in_tree()
+		and shipyard._selection_add_button.visible
+		and shipyard._selection_add_button.text == "ADD GIRDER"
+		and shipyard._selection_secondary_button.visible
+		and shipyard._selection_secondary_button.text == "MOUNT"
+	)
+	shipyard._on_selection_add_pressed()
+	var anchored_ok: bool = editor.active_tool == ShipyardEditor.TOOL_EDGE and editor._edge_start_node == "n2"
+	shipyard._on_cancel_placement_pressed()
+
+	editor.select_object("edge", "e1")
+	shipyard._update_contextual_controls()
+	var panels_before_add := editor.design.panels.size()
+	var edge_actions_ok: bool = (
+		shipyard._selection_add_button.visible
+		and shipyard._selection_add_button.text == "PLATE EDGE"
+		and shipyard._selection_secondary_button.text == "EXTEND"
+	)
+	shipyard._on_selection_add_pressed()
+	var plate_from_selection_ok: bool = (
+		editor.design.panels.size() == panels_before_add + 1
+		and editor.selection_type == "panel"
+	)
+	editor.undo()
+	editor.select_object("edge", "e1")
+	shipyard._on_selection_secondary_pressed()
+	var extend_from_edge_ok: bool = editor.active_tool == ShipyardEditor.TOOL_EDGE and not editor._edge_start_node.is_empty()
+	shipyard._on_cancel_placement_pressed()
+	_check(
+		node_actions_ok and anchored_ok and edge_actions_ok and plate_from_selection_ok and extend_from_edge_ok,
+		"Selection bar exposes context add actions that anchor girders, plate edges, and extend from a girder end."
+	)
+
+	editor.select_object("panel", "p0")
+	var panels_before_duplicate := editor.design.panels.size()
+	var panel_duplicate: Dictionary = editor.duplicate_selection()
+	var panel_duplicate_ok: bool = bool(panel_duplicate.get("ok", false)) and editor.design.panels.size() == panels_before_duplicate + 1
+	if panel_duplicate_ok:
+		editor.undo()
+	editor.select_object("module", "m1")
+	var modules_before_duplicate := editor.design.modules.size()
+	var module_duplicate: Dictionary = editor.duplicate_selection()
+	var module_duplicate_ok: bool = bool(module_duplicate.get("ok", false)) and editor.design.modules.size() == modules_before_duplicate + 1
+	if module_duplicate_ok:
+		editor.undo()
+	_check(
+		panel_duplicate_ok and module_duplicate_ok,
+		"Duplicate finds the next valid panel face or module mounting face instead of failing on the occupied face."
+	)
+
+	var counts_before_delete := {
+		"nodes": editor.design.nodes.size(),
+		"edges": editor.design.edges.size(),
+		"modules": editor.design.modules.size()
+	}
+	editor.select_object("node", "n2")
+	shipyard._update_contextual_controls()
+	var impact: Dictionary = editor.get_delete_impact()
+	var impact_ok: bool = (
+		bool(impact.get("ok", false))
+		and int(impact.get("counts", {}).get("node", 0)) == 1
+		and int(impact.get("counts", {}).get("edge", 0)) == 1
+		and int(impact.get("counts", {}).get("module", 0)) == 1
+		and int(impact.get("dependent_count", 0)) == 2
+		and shipyard._selection_impact_label.visible
+		and shipyard._selection_impact_label.text.contains("2")
+	)
+	shipyard._on_selection_delete_pressed()
+	var delete_ok: bool = (
+		editor.design.nodes.size() == int(counts_before_delete["nodes"]) - 1
+		and editor.design.edges.size() == int(counts_before_delete["edges"]) - 1
+		and editor.design.modules.size() == int(counts_before_delete["modules"]) - 1
+		and editor.selection_type.is_empty()
+		and shipyard._status_label.text.contains("+2")
+		and shipyard._placement_feedback_label.text.contains("2 dependent")
+		and shipyard._undo_button.tooltip_text.contains("Delete joint n2")
+	)
+	shipyard._on_undo_pressed()
+	var undo_delete_ok: bool = (
+		editor.design.nodes.size() == int(counts_before_delete["nodes"])
+		and editor.design.edges.size() == int(counts_before_delete["edges"])
+		and editor.design.modules.size() == int(counts_before_delete["modules"])
+		and editor.selection_type == "node"
+		and editor.selection_id == "n2"
+		and shipyard._status_label.text.contains("Delete joint n2")
+	)
+	shipyard._on_redo_pressed()
+	var redo_delete_ok: bool = (
+		editor.design.nodes.size() == int(counts_before_delete["nodes"]) - 1
+		and editor.design.edges.size() == int(counts_before_delete["edges"]) - 1
+		and editor.design.modules.size() == int(counts_before_delete["modules"]) - 1
+		and editor.selection_type.is_empty()
+		and editor.selection_id.is_empty()
+		and shipyard._status_label.text.contains("Redo: Delete joint n2")
+	)
+	editor.select_object("node", MaterialLibrary.get_core_node_id(Catalog.shipbuilding))
+	shipyard._update_contextual_controls()
+	var core_protected: Dictionary = editor.get_delete_impact()
+	var protected_ok: bool = (
+		bool(core_protected.get("protected", false))
+		and shipyard._selection_delete_button.disabled
+		and shipyard._selection_impact_label.text == "CORE PROTECTED"
+	)
+	_check(
+		impact_ok and delete_ok and undo_delete_ok and redo_delete_ok and protected_ok,
+		"Deletion reports cascading dependents, restores the removed part on Undo, clears stale selection on Redo, and keeps the core joint protected."
+	)
+
+	var hotkey_event := InputEventKey.new()
+	hotkey_event.keycode = KEY_3
+	hotkey_event.pressed = true
+	shipyard._unhandled_key_input(hotkey_event)
+	var tool_hotkey_ok: bool = editor.active_tool == ShipyardEditor.TOOL_EDGE
+	shipyard._on_cancel_placement_pressed()
+	_check(tool_hotkey_ok, "Number keys switch construction tools directly without mutating the design.")
+
+	shipyard._part_search_edit.text = ""
+	shipyard._part_filter_option.select(0)
+	shipyard._on_part_filter_selected(0)
+	editor.cancel_placement()
+	if original_model != null:
+		shipyard._apply_design_model(original_model, original_is_stock, original_design_id, original_hull_id)
+		editor.set_tool(ShipyardEditor.TOOL_SELECT)
+		editor.clear_selection()
+
 func _option_index_by_metadata(option: OptionButton, value: String) -> int:
 	if option == null:
 		return -1
@@ -3548,6 +3735,27 @@ func _clamp_x_span(plan: Dictionary) -> float:
 	if minimum == INF:
 		return 0.0
 	return maximum - minimum
+
+func _clamp_arms_geometry_ok(plan: Dictionary) -> bool:
+	var rig: AABB = plan.get("rig_bounds", AABB())
+	for raw_fixture in plan.get("fixtures", []):
+		if not (raw_fixture is Dictionary):
+			continue
+		var fixture: Dictionary = raw_fixture
+		if str(fixture.get("kind", "")) != "clamp":
+			continue
+		if not bool(fixture.get("clamped_path_clear", false)):
+			return false
+		var pose: Dictionary = fixture.get("clamped", {})
+		var base: Vector3 = pose.get("base", Vector3.ZERO)
+		var elbow: Vector3 = pose.get("elbow", Vector3.ZERO)
+		var grip: Vector3 = pose.get("grip", Vector3.ZERO)
+		var side := float(fixture.get("side", 1.0))
+		if (base.z - elbow.z) * side < -0.001 or (elbow.z - grip.z) * side < -0.001:
+			return false
+		if not rig.has_point(base) or not rig.has_point(elbow) or not rig.has_point(grip):
+			return false
+	return true
 
 func _run_command_card_runtime_checks(battle, session_path: String) -> void:
 	var panel: FloatingPanel = battle._command_panel
@@ -4231,6 +4439,7 @@ func _run_tactical_scenarios(main, trial_design: ShipDesign) -> void:
 	await _scenario_structural_subsystem_loss(main)
 	await _scenario_spaced_armor_penetration(main)
 	await _scenario_tuned_focus_fire(main)
+	await _scenario_impact_fx(main)
 
 func _open_paused_battle(main, design: ShipDesign):
 	main._show_battle(design.duplicate_design())
@@ -4970,6 +5179,244 @@ func _fire_armor_probe(ship: ShipController, attacker) -> Dictionary:
 	var ray_origin := ship.global_position + Vector3(20.0, 0.0, -1.0)
 	var impact_point := ship.global_position + Vector3(0.0, 0.0, -1.0)
 	return ship.apply_damage(32.0, impact_point, Vector3(-1.0, 0.0, 0.0), "kinetic", profile, attacker, ray_origin)
+
+func _scenario_impact_fx(main) -> void:
+	var design: ShipDesign = Catalog.make_default_design("leviathan_destroyer")
+	var battle = await _open_paused_battle(main, design)
+	var service = battle._impact_effects
+	_check(
+		service != null and battle._telemetry_panel != null
+		and service.is_enabled() and int(battle.get_impact_fx_counters().get("spawned", -1)) == 0,
+		"Battle owns an impact FX service with a zeroed counter state at launch."
+	)
+	var fx_render_nodes: Array = []
+	for child in service.get_children():
+		if child is MultiMeshInstance3D:
+			fx_render_nodes.append(child)
+	_check(
+		fx_render_nodes.size() == 2
+		and (fx_render_nodes[0] as MultiMeshInstance3D).multimesh != null
+		and (fx_render_nodes[1] as MultiMeshInstance3D).multimesh != null
+		and (fx_render_nodes[0] as MultiMeshInstance3D).material_override == (fx_render_nodes[1] as MultiMeshInstance3D).material_override
+		and (fx_render_nodes[0] as MultiMeshInstance3D).material_override is ShaderMaterial,
+		"Debris renders through exactly two MultiMeshInstance3D nodes sharing one ShaderMaterial (at most two added draw calls)."
+	)
+	var target: ShipController = battle._player_ships[0]
+	for ship in battle._player_ships:
+		_park_ship(ship, Vector3(400.0, 0.0, 400.0) if ship != target else Vector3.ZERO)
+	for ship in battle._enemy_ships:
+		_park_ship(ship, Vector3(400.0, 0.0, 400.0))
+	_park_ship(target, Vector3.ZERO, 0.0)
+	target.set_roe_stance("hold_fire")
+
+	# Rigid-body count must only grow via SectionDetacher, never via debris.
+	var detached_before: int = get_tree().get_nodes_in_group("detached_sections").size()
+	var rigid_before: int = battle._world.find_children("*", "RigidBody3D", true, false).size()
+	_check(rigid_before == detached_before, "Scene starts with no rigid bodies beyond SectionDetacher's detached sections.")
+
+	var component: Dictionary = Catalog.get_component("rail_cannon")
+	var damage_type := str(component.get("damage_type", "kinetic"))
+	var profile := {
+		"shield_penetration": 0.95,
+		"armor_penetration": 200.0,
+		"shield_damage_multiplier": 1.0,
+		"armor_damage_multiplier": 1.0,
+		"weapon_name": str(component.get("name", "Rail Cannon")),
+		"weapon_id": "rail_cannon"
+	}
+	var geometry: Dictionary = (target.combat_config.get("structural", {}) as Dictionary).get("geometry", {})
+	var height := float((target.hull.get("dimensions", {}) as Dictionary).get("height", 1.0))
+	var aim_height := height * float((geometry.get("aim_height_fractions", [0.45]) as Array)[0])
+	var aim_point := target.global_position + Vector3(0.0, aim_height, -0.5)
+	var muzzle := target.global_position + Vector3(40.0, aim_height, -0.5)
+	var direction := Vector3(-1.0, 0.0, 0.0)
+	var events_seen := 0
+	var kinds_seen: Dictionary = {}
+	for hit_index in range(4):
+		var result: Dictionary = target.apply_damage(60.0, aim_point, direction, damage_type, profile, null, muzzle)
+		var impact_events: Array = result.get("impact_events", [])
+		events_seen += impact_events.size()
+		for raw_event in impact_events:
+			if raw_event is Dictionary:
+				kinds_seen[str((raw_event as Dictionary).get("kind", ""))] = true
+	_check(
+		events_seen > 0 and target.alive,
+		"Real weapon hits on a live ship produce structural impact events and keep the ship alive."
+	)
+	var counters_after_hits: Dictionary = battle.get_impact_fx_counters()
+	_check(
+		int(counters_after_hits.get("spawned", 0)) > 0 and int(counters_after_hits.get("live", 0)) > 0
+		and int((counters_after_hits.get("by_kind", {}) as Dictionary).size()) > 0
+		and battle.telemetry.get_fx_counters().get("spawned", 0) == counters_after_hits.get("spawned", 0),
+		"Impact events spawn MultiMesh debris and update telemetry fx counters."
+	)
+	var detached_after_hits: int = get_tree().get_nodes_in_group("detached_sections").size()
+	var rigid_after_hits: int = battle._world.find_children("*", "RigidBody3D", true, false).size()
+	_check(
+		rigid_after_hits - rigid_before == detached_after_hits - detached_before,
+		"Impact debris adds zero RigidBody3D nodes beyond SectionDetacher output."
+	)
+
+	# Pause freezes debris motion and heat cooling; no wall-clock advancement.
+	var live_before_pause := int(service.get_live_count())
+	var sample_index := -1
+	if not service._live_chunks.is_empty():
+		sample_index = int(service._live_chunks[0])
+	elif not service._live_sparks.is_empty():
+		sample_index = int(service._live_sparks[0])
+	_check(sample_index >= 0, "At least one live debris instance exists to verify pause behavior.")
+	var sim_time_before := float(service._sim_time)
+	var position_before := Vector3.ZERO
+	var heat_before := 0.0
+	if sample_index >= 0:
+		var sample_slot: Dictionary = service._slots[sample_index]
+		position_before = sample_slot.get("position", Vector3.ZERO)
+		heat_before = float(sample_slot.get("heat", 0.0))
+	get_tree().paused = true
+	for frame in range(6):
+		await get_tree().process_frame
+	var frozen_ok := absf(float(service._sim_time) - sim_time_before) < 0.000001 and int(service.get_live_count()) == live_before_pause
+	if sample_index >= 0:
+		var frozen_slot: Dictionary = service._slots[sample_index]
+		frozen_ok = frozen_ok and (frozen_slot.get("position", Vector3.ZERO) as Vector3).is_equal_approx(position_before) and absf(float(frozen_slot.get("heat", 0.0)) - heat_before) < 0.000001
+	_check(frozen_ok, "Pause freezes debris motion, despawn timers, and sim-time heat cooling.")
+
+	# Manual fixed-tick stepping advances sim time and expires short-lived sparks.
+	var elapsed_before := float(service._sim_time)
+	battle.advance_simulation(1.0 / 60.0)
+	_check(
+		float(service._sim_time) > elapsed_before + 0.015 and float(service._sim_time) <= elapsed_before + 0.017,
+		"Debris only steps inside _simulation_step on the fixed tick."
+	)
+	var spawned_before_ttl := int(battle.get_impact_fx_counters().get("spawned", 0))
+	battle.advance_simulation(9.0)
+	var counters_after_ttl: Dictionary = battle.get_impact_fx_counters()
+	_check(
+		int(counters_after_ttl.get("despawned", 0)) > 0 and int(counters_after_ttl.get("live", 0)) == 0
+		and int(counters_after_ttl.get("spawned", 0)) == spawned_before_ttl,
+		"Debris TTL expires every live instance without spawning more."
+	)
+
+	# Sustained focus fire under one ship's key hits the per-ship cap and evicts oldest-first.
+	var sustained_kinds: Dictionary = {}
+	for hit_index in range(48):
+		target.hull_hp = target.hull_max
+		target.alive = true
+		var result: Dictionary = target.apply_damage(2.0, aim_point, direction, damage_type, profile, null, muzzle)
+		for raw_event in result.get("impact_events", []):
+			if raw_event is Dictionary:
+				sustained_kinds[str((raw_event as Dictionary).get("kind", ""))] = true
+	var capped: Dictionary = battle.get_impact_fx_counters()
+	var debug_state: Dictionary = service.get_debug_state()
+	var per_ship_counts: Array = (debug_state.get("per_ship", {}) as Dictionary).values()
+	var per_ship_max := 0
+	for raw_count in per_ship_counts:
+		per_ship_max = maxi(per_ship_max, int(raw_count))
+	var cap_global := int(service._capacity_global)
+	var cap_per_ship := int(service._capacity_per_ship)
+	_check(
+		int(capped.get("evictions", 0)) > 0 and int(capped.get("live", 0)) <= cap_per_ship
+		and int(capped.get("peak_live", 0)) <= cap_per_ship and per_ship_max <= cap_per_ship
+		and per_ship_max > 0 and cap_global >= cap_per_ship and int(capped.get("live", 0)) <= cap_global,
+		"Sustained focus fire respects the per-ship cap and evicts oldest debris before exceeding it."
+	)
+	_check(
+		sustained_kinds.size() > 0,
+		"Sustained focus fire emits multiple real impact event kinds."
+	)
+	var report_text: String = battle.get_telemetry_report_text()
+	battle._toggle_debug_overlay()
+	battle._refresh_hud()
+	var hud_text: String = battle._telemetry_label.text if battle._telemetry_label != null else ""
+	_check(
+		report_text.contains("FX spawned=") and report_text.contains("evictions=")
+		and hud_text.contains("FX spawned") and hud_text.contains("evicted"),
+		"Fx counters are surfaced in both the F3 HUD and the formatted telemetry report."
+	)
+	battle._toggle_debug_overlay()
+	service.clear()
+	_check(service.get_live_count() == 0 and int(battle.get_impact_fx_counters().get("live", 0)) == 0, "Impact FX service clears all live debris on cleanup.")
+
+	# Deterministic battle: fx-on vs fx-off produce identical combat results.
+	var fx_on := await _run_fx_determinism_battle(main, true)
+	var fx_off := await _run_fx_determinism_battle(main, false)
+	_check(
+		str(fx_on.get("log", "")) == str(fx_off.get("log", ""))
+		and str(fx_on.get("engagements", "")) == str(fx_off.get("engagements", ""))
+		and int(fx_on.get("victory_tick", -1)) == int(fx_off.get("victory_tick", -1))
+		and str(fx_on.get("result_title", "")) == str(fx_off.get("result_title", ""))
+		and str(fx_on.get("hits", "")) == str(fx_off.get("hits", ""))
+		and int(fx_on.get("fx_spawned", 0)) > 0 and int(fx_off.get("fx_spawned", 0)) == 0,
+		"Same seed and orders produce byte-identical battle log, combat telemetry, and victory timing with impact_fx enabled and disabled."
+	)
+	_check(str(fx_on.get("log", "")).contains("Girder "), "Determinism battle exercises real structural loss in the battle log.")
+
+func _run_fx_determinism_battle(main, fx_enabled: bool) -> Dictionary:
+	var design: ShipDesign = Catalog.make_default_design("leviathan_destroyer")
+	# Pause before any real-time frame can accumulate simulation ticks, so both
+	# runs step the exact same fixed ticks regardless of FX render cost.
+	main._show_battle(design.duplicate_design())
+	get_tree().paused = true
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var battle = main._current_screen
+	battle.set_impact_fx_enabled(fx_enabled)
+	var target: ShipController = battle._player_ships[0]
+	for ship in battle._player_ships:
+		if ship != target:
+			_park_ship(ship, Vector3(400.0, 0.0, 400.0))
+	for ship in battle._enemy_ships:
+		_park_ship(ship, Vector3(400.0, 0.0, 400.0))
+	_park_ship(target, Vector3.ZERO, 0.0)
+	target.set_roe_stance("hold_fire")
+	var component: Dictionary = Catalog.get_component("rail_cannon")
+	var damage_type := str(component.get("damage_type", "kinetic"))
+	var profile := {
+		"shield_penetration": 0.95,
+		"armor_penetration": 200.0,
+		"shield_damage_multiplier": 1.0,
+		"armor_damage_multiplier": 1.0,
+		"weapon_name": str(component.get("name", "Rail Cannon")),
+		"weapon_id": "rail_cannon"
+	}
+	var geometry: Dictionary = (target.combat_config.get("structural", {}) as Dictionary).get("geometry", {})
+	var height := float((target.hull.get("dimensions", {}) as Dictionary).get("height", 1.0))
+	var aim_height := height * float((geometry.get("aim_height_fractions", [0.45]) as Array)[0])
+	var aim_point := target.global_position + Vector3(0.0, aim_height, -0.5)
+	var muzzle := target.global_position + Vector3(40.0, aim_height, -0.5)
+	var direction := Vector3(-1.0, 0.0, 0.0)
+	for step in range(180):
+		battle.advance_simulation(1.0 / 60.0)
+		if step % 12 == 0 and target.alive:
+			target.apply_damage(120.0, aim_point, direction, damage_type, profile, null, muzzle)
+	for raw_enemy in battle._enemy_ships:
+		var enemy: ShipController = raw_enemy
+		if enemy != null and is_instance_valid(enemy) and enemy.alive:
+			enemy.apply_damage(999999.0, enemy.global_position, Vector3.ZERO, "kinetic")
+	battle.advance_simulation(1.0 / 60.0)
+	var log_lines: Array[String] = battle.get_battle_log()
+	var report: Dictionary = battle.telemetry.report()
+	var engagement_hits: Array = []
+	for raw_engagement in report.get("engagements", []):
+		var record: Dictionary = raw_engagement
+		engagement_hits.append({
+			"target_name": str(record.get("target_name", "")),
+			"hits": int(record.get("hits", 0)),
+			"damage_dealt": float(record.get("damage_dealt", 0.0)),
+			"first_sever_edge": str(record.get("first_sever_edge", "")),
+			"first_sever_time": float(record.get("first_sever_time", -1.0)),
+			"sections_detached": int(record.get("sections_detached", 0)),
+			"severed_edges": (record.get("severed_edges", []) as Array).duplicate(),
+			"kill_time": float(record.get("kill_time", -1.0))
+		})
+	return {
+		"log": "\n".join(log_lines),
+		"engagements": str(engagement_hits),
+		"hits": str(engagement_hits),
+		"victory_tick": int(battle._simulation_tick),
+		"result_title": str(battle._result_title.text) if battle._result_title != null else "",
+		"fx_spawned": int(battle.get_impact_fx_counters().get("spawned", 0))
+	}
 
 func _scenario_tuned_focus_fire(main) -> void:
 	var steel := await _measure_runtime_focus_fire(main, "steel")

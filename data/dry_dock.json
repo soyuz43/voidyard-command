@@ -161,6 +161,7 @@
     }
   },
   "fixtures": {
+    "geometry_slice_margin": 0.32,
     "work_area": {
       "retract_radius": 2.55,
       "animation_duration": 0.42,
@@ -180,11 +181,17 @@
       "hazard_size": [0.32, 0.08, 0.52],
       "clearance": 0.07,
       "min_post_height": 0.12,
+      "max_lateral_offset": 1.1,
       "retract_drop": 0.85
     },
     "clamps": {
       "stations": [0.18, 0.5, 0.82],
       "segment_lengths": [2.7, 2.7],
+      "station_search_radius": 0.45,
+      "arm_path_clearance": 0.08,
+      "arm_bend_min": 0.16,
+      "arm_bend_ratio": 0.26,
+      "arm_bend_max": 0.72,
       "arm_thickness": 0.16,
       "clearance": 0.08,
       "jaw_size": [0.5, 0.16, 0.34],

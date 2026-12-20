@@ -114,13 +114,31 @@ func resolve_hit(amount: float, impact_direction: Vector3, ship_basis: Basis, da
 	var effective_armor := maxf(0.0, float(arc.get("armor", 0.0)) - armor_penetration)
 	var armor_mitigation := _mitigation_for_armor(effective_armor)
 	var deflection_multiplier := 1.0
+	var deflected := false
 	if effective_armor > 0.0 and remaining > 0.0 and deflection_min_armor_ratio > 0.0:
 		var armor_ratio := effective_armor / remaining
 		if armor_ratio >= deflection_min_armor_ratio:
 			deflection_multiplier = deflection_damage_multiplier
+			deflected = true
 	var armor_damage_multiplier := maxf(float(damage_profile.get("armor_damage_multiplier", 1.0)), 0.0)
 	var hull_damage := remaining * (1.0 - armor_mitigation) * deflection_multiplier * armor_damage_multiplier
 	var armor_mitigated := maxf(0.0, remaining - hull_damage)
+	var events: Array = []
+	if shield_absorbed > 0.0:
+		events.append({
+			"kind": "shield_hit",
+			"arc": arc_id,
+			"amount": shield_absorbed,
+			"shield_overflow": shield_overflow
+		})
+	if deflected:
+		events.append({
+			"kind": "armor_deflect",
+			"arc": arc_id,
+			"amount": remaining,
+			"armor": effective_armor,
+			"deflection_multiplier": deflection_multiplier
+		})
 
 	return {
 		"arc": arc_id,
@@ -134,7 +152,8 @@ func resolve_hit(amount: float, impact_direction: Vector3, ship_basis: Basis, da
 		"deflection_multiplier": deflection_multiplier,
 		"hull_damage": hull_damage,
 		"shield_arc_remaining": float(arc.get("shield_hp", 0.0)),
-		"arc_armor_mitigation": armor_mitigation
+		"arc_armor_mitigation": armor_mitigation,
+		"events": events
 	}
 
 func arc_index_for_impact(impact_direction: Vector3, ship_basis: Basis) -> int:
@@ -221,5 +240,6 @@ func _empty_result() -> Dictionary:
 		"deflection_multiplier": 1.0,
 		"hull_damage": 0.0,
 		"shield_arc_remaining": 0.0,
-		"arc_armor_mitigation": 0.0
+		"arc_armor_mitigation": 0.0,
+		"events": []
 	}

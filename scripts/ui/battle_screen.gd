@@ -10,6 +10,7 @@ signal menu_requested
 
 const TacticalDebugOverlayScript = preload("res://scripts/combat/tactical_debug_overlay.gd")
 const SectionDetacherScript = preload("res://scripts/combat/section_detacher.gd")
+const ImpactEffectsScript = preload("res://scripts/combat/impact_effects.gd")
 const ShipVisualBuilderScript = preload("res://scripts/shipbuilding/ship_visual_builder.gd")
 const StructuralCombatScript = preload("res://scripts/combat/structural_combat.gd")
 const StructuralGeometryScript = preload("res://scripts/combat/structural_geometry.gd")
@@ -27,6 +28,7 @@ var _hud_root: Control
 var _selection_box: SelectionBox
 var _debug_overlay: TacticalDebugOverlayScript
 var _section_detacher: SectionDetacherScript
+var _impact_effects = null
 var _combat_config: Dictionary = {}
 var _simulation_config: Dictionary = {}
 var _arena_half_x: float = 0.0
@@ -134,6 +136,8 @@ func _ready() -> void:
 	_refresh_hud()
 
 func _exit_tree() -> void:
+	if _impact_effects != null and is_instance_valid(_impact_effects):
+		_impact_effects.clear()
 	get_tree().paused = false
 
 func _resolve_battle_config() -> void:
@@ -238,6 +242,10 @@ func _build_world() -> void:
 	_world.add_child(_section_detacher)
 	_section_detacher.setup(_world, _combat_config, Catalog.shipbuilding, Catalog.components)
 	_section_detacher.section_detached.connect(_on_section_detached)
+	_impact_effects = ImpactEffectsScript.new()
+	_impact_effects.name = "ImpactEffects"
+	_world.add_child(_impact_effects)
+	_impact_effects.setup(_combat_config, Catalog.components)
 
 func _setup_environment() -> void:
 	var world_environment := WorldEnvironment.new()
@@ -1159,6 +1167,11 @@ func _telemetry_hud_text() -> String:
 			int(record.get("sections_detached", 0)), int(record.get("heavy_keel_hits", 0)),
 			int(record.get("heavy_keel_hits_before_first_sever", 0)),
 			telemetry.concentration_at_first_sever(target_id) * 100.0])
+	var fx_report: Dictionary = report.get("fx", {}) if report.get("fx", {}) is Dictionary else {}
+	lines.append("FX spawned %d | live %d | peak %d | despawned %d | evicted %d" % [
+		int(fx_report.get("spawned", 0)), int(fx_report.get("live", 0)),
+		int(fx_report.get("peak_live", 0)), int(fx_report.get("despawned", 0)),
+		int(fx_report.get("evictions", 0))])
 	return "\n".join(lines)
 
 func _on_section_detached(parent_ship, section, event: Dictionary, pivot_world: Vector3) -> void:
@@ -1538,6 +1551,7 @@ func _update_command_card() -> void:
 func _simulation_step(delta: float) -> void:
 	_simulation_tick += 1
 	_tick_formations(delta)
+	_step_impact_fx(delta)
 	var ships: Array[ShipController] = []
 	for ship in _player_ships:
 		if ship != null and is_instance_valid(ship) and ship.alive:
@@ -1555,6 +1569,35 @@ func _simulation_step(delta: float) -> void:
 			if not bolt.is_queued_for_deletion():
 				live_bolts.append(bolt)
 	_bolts = live_bolts
+	_sync_impact_telemetry()
+
+func _step_impact_fx(delta: float) -> void:
+	if _impact_effects == null or not is_instance_valid(_impact_effects):
+		return
+	_impact_effects.step(delta)
+
+func on_impact_events(events: Array) -> void:
+	if _impact_effects == null or not is_instance_valid(_impact_effects):
+		return
+	_impact_effects.handle_events(events)
+	_sync_impact_telemetry()
+
+func _sync_impact_telemetry() -> void:
+	if telemetry == null:
+		return
+	if _impact_effects == null or not is_instance_valid(_impact_effects):
+		return
+	telemetry.record_fx_state(_impact_effects.get_counters_ref())
+
+func set_impact_fx_enabled(value: bool) -> void:
+	if _impact_effects != null and is_instance_valid(_impact_effects):
+		_impact_effects.set_enabled(value)
+		_sync_impact_telemetry()
+
+func get_impact_fx_counters() -> Dictionary:
+	if _impact_effects == null or not is_instance_valid(_impact_effects):
+		return {}
+	return _impact_effects.get_counters()
 
 func advance_simulation(seconds: float) -> void:
 	if _tick_delta <= 0.0:

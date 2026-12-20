@@ -108,6 +108,11 @@ func _run_scenario(hull_id: String, keel_material: String) -> void:
 	print("  battle log:")
 	for line in battle.get_battle_log():
 		print("    %s" % str(line))
+	var fx_counters: Dictionary = battle.get_impact_fx_counters()
+	print("  impact_fx: spawned=%d despawned=%d peak_live=%d evictions=%d live=%d by_kind=%s" % [
+		int(fx_counters.get("spawned", 0)), int(fx_counters.get("despawned", 0)),
+		int(fx_counters.get("peak_live", 0)), int(fx_counters.get("evictions", 0)),
+		int(fx_counters.get("live", 0)), str(fx_counters.get("by_kind", {}))])
 	print(battle.telemetry.format_report())
 
 func _describe_first_sever(battle, target: ShipController) -> String:

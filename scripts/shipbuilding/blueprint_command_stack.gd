@@ -45,6 +45,21 @@ func can_undo() -> bool:
 func can_redo() -> bool:
 	return not _redo_entries.is_empty()
 
+func undo_label() -> String:
+	if _undo_entries.is_empty():
+		return ""
+	return str((_undo_entries.back() as Dictionary).get("label", "Edit"))
+
+func redo_label() -> String:
+	if _redo_entries.is_empty():
+		return ""
+	return str((_redo_entries.back() as Dictionary).get("label", "Edit"))
+
+func latest_label() -> String:
+	if not _undo_entries.is_empty():
+		return str((_undo_entries.back() as Dictionary).get("label", "Edit"))
+	return ""
+
 func mark_saved(fingerprint: String) -> void:
 	saved_fingerprint = fingerprint
 

@@ -59,6 +59,9 @@ static func build(parent: Node3D, options: Dictionary) -> Dictionary:
 	var show_modules := bool(options.get("show_modules", true))
 	var show_networks := bool(options.get("show_networks", false))
 	var show_silhouette := bool(options.get("silhouette", false))
+	var panel_states: Dictionary = options.get("panel_states", {}) if options.get("panel_states", {}) is Dictionary else {}
+	var impact_fx_config: Dictionary = combat_config.get("impact_fx", {}) if combat_config.get("impact_fx", {}) is Dictionary else {}
+	var scorch_config: Dictionary = impact_fx_config.get("scorch", {}) if impact_fx_config.get("scorch", {}) is Dictionary else {}
 	var visuals: Dictionary = MaterialLibraryScript.load_config(config).get("visuals", {})
 
 	var root := Node3D.new()
@@ -104,8 +107,11 @@ static func build(parent: Node3D, options: Dictionary) -> Dictionary:
 	if show_panels:
 		for panel_id in _sorted_keys(panel_metrics):
 			var metric: Dictionary = panel_metrics[panel_id]
+			var panel_state := str(panel_states.get(panel_id, "intact"))
+			if panel_state == "destroyed":
+				continue
 			_expand_panel_bounds(result, metric)
-			var holder := _build_panel(metric, visuals, detail, team_color, offset, centroid, material_cache)
+			var holder := _build_panel(metric, visuals, detail, team_color, offset, centroid, material_cache, panel_state, scorch_config)
 			if holder == null:
 				continue
 			var selected := selection_type == "panel" and selection_id == panel_id
@@ -113,7 +119,7 @@ static func build(parent: Node3D, options: Dictionary) -> Dictionary:
 			_apply_tint_state(holder, selected, hovered, visuals)
 			root.add_child(holder)
 			result["panel_nodes"][panel_id] = holder
-			result["signatures"]["panel:" + panel_id] = _panel_signature(metric, centroid, selected, hovered, team_color)
+			result["signatures"]["panel:" + panel_id] = _panel_signature(metric, centroid, selected, hovered, team_color, panel_state)
 			result["counts"]["panels"] = int(result["counts"]["panels"]) + 1
 			result["rebuilt"] = int(result["rebuilt"]) + 1
 
@@ -226,6 +232,9 @@ static func refresh(parent: Node3D, previous: Dictionary, options: Dictionary) -
 	var show_modules := bool(options.get("show_modules", true))
 	var show_networks := bool(options.get("show_networks", false))
 	var show_silhouette := bool(options.get("silhouette", false))
+	var panel_states: Dictionary = options.get("panel_states", {}) if options.get("panel_states", {}) is Dictionary else {}
+	var impact_fx_config: Dictionary = combat_config.get("impact_fx", {}) if combat_config.get("impact_fx", {}) is Dictionary else {}
+	var scorch_config: Dictionary = impact_fx_config.get("scorch", {}) if impact_fx_config.get("scorch", {}) is Dictionary else {}
 	var visuals: Dictionary = MaterialLibraryScript.load_config(config).get("visuals", {})
 	var previous_signatures: Dictionary = previous.get("signatures", {})
 	var material_cache: Dictionary = previous.get("material_cache", {})
@@ -271,13 +280,16 @@ static func refresh(parent: Node3D, previous: Dictionary, options: Dictionary) -
 	if show_panels:
 		for panel_id in _sorted_keys(panel_metrics):
 			var metric: Dictionary = panel_metrics[panel_id]
+			var panel_state := str(panel_states.get(panel_id, "intact"))
+			if panel_state == "destroyed":
+				continue
 			_expand_panel_bounds(result, metric)
 			var selected := selection_type == "panel" and selection_id == panel_id
 			var hovered := hover_type == "panel" and hover_id == panel_id
-			var signature := _panel_signature(metric, centroid, selected, hovered, team_color)
+			var signature := _panel_signature(metric, centroid, selected, hovered, team_color, panel_state)
 			var holder = _take_reusable_holder(previous_panels.get(panel_id, null), str(previous_signatures.get("panel:" + panel_id, "")), signature, root)
 			if holder == null:
-				holder = _build_panel(metric, visuals, detail, team_color, offset, centroid, material_cache)
+				holder = _build_panel(metric, visuals, detail, team_color, offset, centroid, material_cache, panel_state, scorch_config)
 				if holder == null:
 					continue
 				_apply_tint_state(holder, selected, hovered, visuals)
@@ -559,7 +571,7 @@ static func _edge_signature(metric: Dictionary, selected: bool, hovered: bool, t
 	])
 	return "|".join(parts)
 
-static func _panel_signature(metric: Dictionary, centroid: Vector3, selected: bool, hovered: bool, team_color) -> String:
+static func _panel_signature(metric: Dictionary, centroid: Vector3, selected: bool, hovered: bool, team_color, panel_state: String = "intact") -> String:
 	var parts := PackedStringArray([
 		str(metric.get("center", Vector3.ZERO)),
 		str(metric.get("half_extents", Vector3.ZERO)),
@@ -569,7 +581,8 @@ static func _panel_signature(metric: Dictionary, centroid: Vector3, selected: bo
 		str(metric.get("surface", "")),
 		str(centroid),
 		_state_signature(selected, hovered),
-		str(team_color)
+		str(team_color),
+		panel_state
 	])
 	return "|".join(parts)
 
@@ -773,13 +786,14 @@ static func _segment_transform(from: Vector3, to: Vector3) -> Transform3D:
 static func segment_transform(from: Vector3, to: Vector3) -> Transform3D:
 	return _segment_transform(from, to)
 
-static func _build_panel(metric: Dictionary, visuals: Dictionary, detail: String, team_color, offset: Vector3, centroid: Vector3, cache: Dictionary) -> Node3D:
+static func _build_panel(metric: Dictionary, visuals: Dictionary, detail: String, team_color, offset: Vector3, centroid: Vector3, cache: Dictionary, panel_state: String = "intact", scorch_config: Dictionary = {}) -> Node3D:
 	var half: Vector3 = metric.get("half_extents", Vector3.ZERO)
 	if half.x <= EPSILON or half.y <= EPSILON:
 		return null
 	var panel_id := str(metric.get("id", ""))
 	var is_shell := bool(metric.get("shell", false))
 	var surface := str(metric.get("surface", ""))
+	var scorched := panel_state == "breached"
 	var panel_config: Dictionary = visuals.get("panel", {})
 	var thickness := maxf(float(panel_config.get("visual_thickness", 0.09)), float(panel_config.get("min_visual_thickness", 0.045)))
 	var half_width := maxf(half.y, 0.04)
@@ -806,7 +820,9 @@ static func _build_panel(metric: Dictionary, visuals: Dictionary, detail: String
 	holder.set_meta("cutaway", is_shell)
 	holder.set_meta("surface_mount", is_shell)
 	holder.set_meta("panel_span", half.y * 2.0)
-	var key := "panel|%s|%s|%s" % [material_id, str(outward), str(team_color)]
+	holder.set_meta("panel_state", panel_state)
+	holder.set_meta("scorched", scorched)
+	var key := "panel|%s|%s|%s|%s" % [material_id, str(outward), str(team_color), str(scorched)]
 	var material: StandardMaterial3D = cache.get(key, null)
 	if material == null:
 		material = StandardMaterial3D.new()
@@ -815,9 +831,15 @@ static func _build_panel(metric: Dictionary, visuals: Dictionary, detail: String
 		var color := base.lerp(tint, clampf(float(treatment.get("tint_strength", 0.3)) * 0.6, 0.0, 1.0))
 		if team_color is Color:
 			color = color.lerp(team_color, clampf(float(visuals.get("team", {}).get("tint_strength", 0.4)) * 0.8, 0.0, 1.0))
-		material.albedo_color = color
 		material.metallic = clampf(float(panel_config.get("metallic", 0.58)), 0.0, 1.0)
 		material.roughness = clampf(float(panel_config.get("roughness", 0.44)), 0.0, 1.0)
+		if scorched:
+			var scorch_color := PaletteData.resolve(str(scorch_config.get("color", "palette:fx.scorch")), PaletteData.color("fx.scorch"))
+			var scorch_strength := clampf(float(scorch_config.get("tint_strength", 0.72)), 0.0, 1.0)
+			color = color.lerp(scorch_color, scorch_strength)
+			material.metallic = clampf(lerpf(material.metallic, float(scorch_config.get("metallic", 0.22)), scorch_strength), 0.0, 1.0)
+			material.roughness = clampf(lerpf(material.roughness, float(scorch_config.get("roughness", 0.86)), scorch_strength), 0.0, 1.0)
+		material.albedo_color = color
 		cache[key] = material
 	var body := _add_box(holder, Vector3(half.x * 2.0, half_width * 2.0, thickness), Transform3D.IDENTITY, material)
 	body.set_meta("panel_id", panel_id)
@@ -825,7 +847,8 @@ static func _build_panel(metric: Dictionary, visuals: Dictionary, detail: String
 	body.set_meta("surface", surface)
 	body.set_meta("panel_tags", tags.duplicate())
 	body.set_meta("explode_normal", normal)
-	if outward and detail == DETAIL_FULL:
+	body.set_meta("scorched", scorched)
+	if outward and detail == DETAIL_FULL and not scorched:
 		var skin_thickness := maxf(float(panel_config.get("outer_skin_thickness", 0.014)), 0.004)
 		var skin_key := "skin|%s" % str(team_color)
 		var skin_material: StandardMaterial3D = cache.get(skin_key, null)
