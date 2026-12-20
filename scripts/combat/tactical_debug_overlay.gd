@@ -42,6 +42,9 @@ func _process(_delta: float) -> void:
 
 func set_debug_enabled(value: bool) -> void:
 	debug_enabled = value
+	for node in get_tree().get_nodes_in_group("combat_ships"):
+		if node != null and is_instance_valid(node) and node.has_method("set_debug_visual_mode"):
+			node.set_debug_visual_mode(value)
 	refresh()
 
 func refresh() -> void:

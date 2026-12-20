@@ -8,12 +8,44 @@
     "arena_grid_step": 10.0,
     "arrival_radius": 1.4,
     "obstacles": [
-      { "id": "derelict_alpha", "position": [-33.0, -8.0], "radius": 4.5 },
-      { "id": "derelict_beta", "position": [31.0, 12.0], "radius": 4.0 }
+      {
+        "id": "derelict_alpha",
+        "position": [
+          -33.0,
+          -8.0
+        ],
+        "radius": 4.5
+      },
+      {
+        "id": "derelict_beta",
+        "position": [
+          31.0,
+          12.0
+        ],
+        "radius": 4.0
+      }
     ],
     "scenario": {
-      "player_spawns": [[-14.0, 28.0], [14.0, 28.0]],
-      "enemy_spawns": [[-14.0, -28.0], [14.0, -28.0]],
+      "player_spawns": [
+        [
+          -14.0,
+          28.0
+        ],
+        [
+          14.0,
+          28.0
+        ]
+      ],
+      "enemy_spawns": [
+        [
+          -14.0,
+          -28.0
+        ],
+        [
+          14.0,
+          -28.0
+        ]
+      ],
       "player_yaw_deg": 0.0,
       "enemy_yaw_deg": 180.0
     }
@@ -117,18 +149,41 @@
       "default_ray_length": 200.0,
       "ray_advance_epsilon": 0.001,
       "aim_height_fraction": 0.45,
-      "aim_height_fractions": [0.6, -0.6]
+      "aim_height_fractions": [
+        0.6,
+        -0.6
+      ]
     },
     "detachment": {
       "minimum_section_mass": 1.0,
       "separation_impulse": 6.0,
       "separation_spin_rad_per_sec": 0.8,
-      "separation_spin_axis": [0.35, 0.55, 0.2],
+      "separation_spin_axis": [
+        0.35,
+        0.55,
+        0.2
+      ],
       "fallback_separation_directions": [
-        [0.0, 0.0, 1.0],
-        [1.0, 0.0, 0.0],
-        [-1.0, 0.0, 0.0],
-        [0.0, 0.0, -1.0]
+        [
+          0.0,
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          -1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          -1.0
+        ]
       ],
       "linear_damp": 0.02,
       "angular_damp": 0.12,
@@ -149,7 +204,13 @@
       "panel_intact_color": "palette:fx.panel.intact",
       "panel_breached_color": "palette:fx.panel.breached",
       "panel_destroyed_color": "palette:ui.danger",
-      "island_colors": ["palette:fx.island.1", "palette:fx.island.2", "palette:fx.island.3", "palette:fx.island.4", "palette:fx.island.5"],
+      "island_colors": [
+        "palette:fx.island.1",
+        "palette:fx.island.2",
+        "palette:fx.island.3",
+        "palette:fx.island.4",
+        "palette:fx.island.5"
+      ],
       "detached_velocity_scale": 2.0,
       "hover_max_distance": 12.0,
       "island_marker_radius": 0.35
@@ -188,31 +249,124 @@
       "shield": "palette:fx.shield"
     },
     "kinds": {
-      "panel_stopped": { "chunks": 0, "chips": 4, "sparks": 5, "tracers": 0 },
-      "panel_penetrated": { "chunks": 1, "chips": 5, "sparks": 4, "tracers": 0 },
-      "panel_breached": { "chunks": 2, "chips": 6, "sparks": 6, "tracers": 0 },
-      "panel_destroyed": { "chunks": 6, "chips": 14, "sparks": 12, "tracers": 0 },
-      "edge_hit": { "chunks": 0, "chips": 3, "sparks": 5, "tracers": 0 },
-      "edge_severed": { "chunks": 2, "chips": 8, "sparks": 10, "tracers": 0 },
-      "armor_deflect": { "chunks": 0, "chips": 0, "sparks": 6, "tracers": 1 },
-      "shield_hit": { "chunks": 0, "chips": 0, "sparks": 4, "tracers": 0 }
+      "panel_stopped": {
+        "chunks": 0,
+        "chips": 4,
+        "sparks": 5,
+        "tracers": 0
+      },
+      "panel_penetrated": {
+        "chunks": 1,
+        "chips": 5,
+        "sparks": 4,
+        "tracers": 0
+      },
+      "panel_breached": {
+        "chunks": 2,
+        "chips": 6,
+        "sparks": 6,
+        "tracers": 0
+      },
+      "panel_destroyed": {
+        "chunks": 6,
+        "chips": 14,
+        "sparks": 12,
+        "tracers": 0
+      },
+      "edge_hit": {
+        "chunks": 0,
+        "chips": 3,
+        "sparks": 5,
+        "tracers": 0
+      },
+      "edge_severed": {
+        "chunks": 2,
+        "chips": 8,
+        "sparks": 10,
+        "tracers": 0
+      },
+      "armor_deflect": {
+        "chunks": 0,
+        "chips": 0,
+        "sparks": 6,
+        "tracers": 1
+      },
+      "shield_hit": {
+        "chunks": 0,
+        "chips": 0,
+        "sparks": 4,
+        "tracers": 0
+      },
+      "system_offline": {
+        "chunks": 0,
+        "chips": 0,
+        "sparks": 6,
+        "tracers": 0
+      }
     },
     "ttl": {
-      "chunk": [5.0, 7.0],
-      "chip": [2.5, 4.0],
-      "spark": [0.25, 0.6],
-      "tracer": [0.22, 0.42]
+      "chunk": [
+        5.0,
+        7.0
+      ],
+      "chip": [
+        2.5,
+        4.0
+      ],
+      "spark": [
+        0.25,
+        0.6
+      ],
+      "tracer": [
+        0.22,
+        0.42
+      ]
     },
-    "cone_deg": { "ejecta": 34.0, "spall": 22.0, "spark": 26.0 },
+    "cone_deg": {
+      "ejecta": 34.0,
+      "spall": 22.0,
+      "spark": 26.0
+    },
     "speed": {
-      "chunk": [2.5, 6.5],
-      "chip": [4.0, 11.0],
-      "spark": [9.0, 22.0],
-      "tracer": [28.0, 42.0]
+      "chunk": [
+        2.5,
+        6.5
+      ],
+      "chip": [
+        4.0,
+        11.0
+      ],
+      "spark": [
+        9.0,
+        22.0
+      ],
+      "tracer": [
+        28.0,
+        42.0
+      ]
     },
-    "damping": { "chunk": 0.06, "chip": 0.12, "spark": 0.0, "tracer": 0.0 },
-    "spin": { "chunk": 1.4, "chip": 3.2 },
-    "visible_aabb": { "min": [-220.0, -80.0, -220.0], "size": [440.0, 160.0, 440.0] }
+    "damping": {
+      "chunk": 0.06,
+      "chip": 0.12,
+      "spark": 0.0,
+      "tracer": 0.0
+    },
+    "spin": {
+      "chunk": 1.4,
+      "chip": 3.2
+    },
+    "visible_aabb": {
+      "min": [
+        -220.0,
+        -80.0,
+        -220.0
+      ],
+      "size": [
+        440.0,
+        160.0,
+        440.0
+      ]
+    }
   },
   "defense": {
     "arcs": [
@@ -307,7 +461,13 @@
   },
   "roe": {
     "default_stance": "aggressive",
-    "order": ["aggressive", "defensive", "stand_ground", "hold_fire", "return_fire"],
+    "order": [
+      "aggressive",
+      "defensive",
+      "stand_ground",
+      "hold_fire",
+      "return_fire"
+    ],
     "states": {
       "aggressive": {
         "label": "Aggressive",
@@ -404,5 +564,22 @@
     "order_marker_radius": 0.8,
     "formation_slot_radius": 0.75,
     "steering_vector_scale": 2.4
+  },
+  "systems": {
+    "enabled": true,
+    "offline_mount_rest_delay": 0.6,
+    "log_transitions": true,
+    "hud": {
+      "offline_badge": true
+    },
+    "fx": {
+      "flicker_duration": 0.25
+    },
+    "reroute": {
+      "enabled": true,
+      "requires_damage_control": true,
+      "delay_seconds": 8.0,
+      "respect_manual_links": true
+    }
   }
 }

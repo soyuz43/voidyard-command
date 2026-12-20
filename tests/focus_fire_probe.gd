@@ -18,6 +18,7 @@ const MaterialLibraryScript = preload("res://scripts/shipbuilding/material_libra
 const ShipDesignScript = preload("res://scripts/shipbuilding/ship_design.gd")
 const ShipCalculatorScript = preload("res://scripts/shipbuilding/ship_calculator.gd")
 const StructuralCombatScript = preload("res://scripts/combat/structural_combat.gd")
+const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_network.gd")
 
 const HEAVY_WEAPON_ID := "rail_cannon"
 const CAPITAL_HULL_ID := "leviathan_destroyer"
@@ -44,6 +45,7 @@ func _run_scenario(hull_id: String, keel_material: String) -> void:
 	var design: ShipDesign = Catalog.make_default_design(hull_id)
 	if keel_material != "steel":
 		design = _retint_keel(design, keel_material)
+	ResourceNetworkScript.auto_route_missing(design, Catalog.components, Catalog.shipbuilding)
 	_main._show_battle(design)
 	await get_tree().process_frame
 	await get_tree().process_frame
@@ -114,6 +116,14 @@ func _run_scenario(hull_id: String, keel_material: String) -> void:
 		int(fx_counters.get("peak_live", 0)), int(fx_counters.get("evictions", 0)),
 		int(fx_counters.get("live", 0)), str(fx_counters.get("by_kind", {}))])
 	print(battle.telemetry.format_report())
+	var target_record: Dictionary = battle.telemetry.get_engagement(target._telemetry_id())
+	var cascade_durations: Dictionary = target_record.get("module_offline_duration", {})
+	print("  live systems: time_to_first_offline=%.2fs offline_count=%d durations=%s reroutes=%d/%d" % [
+		float(target_record.get("time_to_first_offline", -1.0)),
+		int(target_record.get("offline_count", 0)),
+		str(cascade_durations),
+		int(target_record.get("reroute_attempts", 0)),
+		int(target_record.get("reroute_successes", 0))])
 
 func _describe_first_sever(battle, target: ShipController) -> String:
 	var record: Dictionary = battle.telemetry.get_engagement(target._telemetry_id())

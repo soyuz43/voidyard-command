@@ -344,6 +344,7 @@ func _initialize() -> void:
 	_run_shipbuilding_foundation_checks(hulls, components, combat, shipbuilding)
 	_run_exposure_and_stock_checks(hulls, components, shipbuilding)
 	_run_resource_network_checks(hulls, components, combat, shipbuilding)
+	_run_live_systems_checks(hulls, components, combat, shipbuilding)
 	_run_roster_formula_checks.call_deferred(hulls, components, combat, shipbuilding)
 
 func _run_visual_and_tuning_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
@@ -567,7 +568,8 @@ func _run_palette_and_dry_dock_checks(shipbuilding: Dictionary, components: Dict
 	var exceptions: Dictionary = guardrail.get("exceptions", {}) if guardrail.get("exceptions", {}) is Dictionary else {}
 
 	_check(
-		int(palette.get("schema_version", 0)) == 1 and colors.size() >= 195
+		int(palette.get("schema_version", 0)) == 1 and colors.size() >= 198
+		and colors.has("ship.mount.offline") and colors.has("fx.system.flicker") and colors.has("ui.badge.offline")
 		and colors.has("ui.accent") and colors.has("ship.team.player")
 		and colors.has("ship.team.enemy") and colors.has("ship.module.shield")
 		and colors.has("fx.debris.hot") and colors.has("fx.debris.steel")
@@ -1093,7 +1095,11 @@ func _run_graph_checks(hulls: Array, components: Dictionary, combat: Dictionary,
 		var design = ShipDesignScript.from_dict(blueprint, shipbuilding)
 		var stats: Dictionary = ShipCalculatorScript.calculate_design(hull, design, components, combat, shipbuilding)
 		var validation: Dictionary = ShipCalculatorScript.validate_graph(hull, stats, design, shipbuilding)
-		_check(bool(stats.get("graph_mode", false)) and float(stats.get("mass", 0.0)) > 0.0 and float(stats.get("thrust", 0.0)) > 0.0, "%s stock hull calculates through the graph pipeline." % hull_id)
+		_check(
+			bool(stats.get("graph_mode", false)) and float(stats.get("mass", 0.0)) > 0.0
+			and float(stats.get("installed_thrust", 0.0)) > 0.0
+			and _validation_has_warning(validation, "No powered weapons online"),
+			"%s stock hull calculates through the graph pipeline with unrouted modules offline and installed totals retained." % hull_id)
 		_check(bool(validation.get("valid", false)), "%s stock graph blueprint validates." % hull_id)
 	var empty_design = ShipDesignScript.from_dict(BlueprintSerializerScript.create_empty_blueprint("kestrel_corvette", shipbuilding), shipbuilding)
 	var empty_stats: Dictionary = ShipCalculatorScript.calculate_design(hulls[0], empty_design, components, combat, shipbuilding)
@@ -1423,6 +1429,20 @@ func _run_structural_combat_checks(hulls: Array, components: Dictionary, combat:
 		and detachment_cfg.has("separation_impulse") and debug_cfg.has("hover_max_distance"),
 		"Structural combat tuning (integrity, penetration, fatigue, detachment, debug) lives in data/combat.json."
 	)
+	var systems: Dictionary = combat.get("systems", {}) if combat.get("systems", {}) is Dictionary else {}
+	var systems_reroute: Dictionary = systems.get("reroute", {}) if systems.get("reroute", {}) is Dictionary else {}
+	_check(
+		bool(systems.get("enabled", false))
+		and absf(float(systems.get("offline_mount_rest_delay", 0.0)) - 0.6) < 0.001
+		and bool(systems.get("log_transitions", false))
+		and bool((systems.get("hud", {}) as Dictionary).get("offline_badge", false))
+		and absf(float((systems.get("fx", {}) as Dictionary).get("flicker_duration", 0.0)) - 0.25) < 0.001
+		and bool(systems_reroute.get("enabled", false))
+		and bool(systems_reroute.get("requires_damage_control", false))
+		and absf(float(systems_reroute.get("delay_seconds", 0.0)) - 8.0) < 0.001
+		and bool(systems_reroute.get("respect_manual_links", false)),
+		"data/combat.json systems block declares offline mount slump, log transitions, HUD badge, FX flicker, and reroute tuning."
+	)
 
 	var materials: Dictionary = shipbuilding.get("materials", {})
 	var girder_types: Dictionary = shipbuilding.get("girder_types", {})
@@ -1740,8 +1760,10 @@ func _run_structural_combat_checks(hulls: Array, components: Dictionary, combat:
 	var plasma_thrust := float(components.get("plasma_drive", {}).get("thrust", 0.0))
 	_check(
 		int(det_stats.get("engine_count", 0)) == 1 and int(det_stats.get("weapon_count", 0)) == 1
-		and absf(float(det_stats.get("thrust", 0.0)) - plasma_thrust) < 0.001 and float(det_stats.get("mass", 0.0)) > 0.0,
-		"Detached section stats are recalculated from its own engines and weapons."
+		and absf(float(det_stats.get("installed_thrust", 0.0)) - plasma_thrust) < 0.001
+		and float(det_stats.get("thrust", -1.0)) <= 0.001
+		and float(det_stats.get("mass", 0.0)) > 0.0,
+		"Detached section stats keep installed thrust/weapons for island mass while live online thrust is zero."
 	)
 	var expected_pivot: Vector3 = PanelSystemScript.graph_to_combat_vector(det_stats.get("center_of_mass", Vector3.ZERO))
 	var det_pivot: Vector3 = det_event.get("pivot_local", Vector3.ZERO)
@@ -2014,7 +2036,8 @@ func _run_impact_fx_checks(hulls: Array, components: Dictionary, combat: Diction
 		"Impact FX tuning (caps, hash salt, caliber, TTL, scorch, palette colors) lives in data/combat.json and weapon caliber override in components.json."
 	)
 	_check(
-		kinds.size() == 8
+		kinds.size() == 9
+		and int(kinds.get("system_offline", {}).get("sparks", 0)) == 6
 		and int(kinds.get("panel_breached", {}).get("chunks", 0)) == 2 and int(kinds.get("panel_breached", {}).get("chips", 0)) == 6 and int(kinds.get("panel_breached", {}).get("sparks", 0)) == 6
 		and int(kinds.get("panel_destroyed", {}).get("chunks", 0)) == 6 and int(kinds.get("panel_destroyed", {}).get("chips", 0)) == 14 and int(kinds.get("panel_destroyed", {}).get("sparks", 0)) == 12
 		and int(kinds.get("edge_hit", {}).get("chunks", 0)) == 0 and int(kinds.get("edge_hit", {}).get("chips", 0)) == 3 and int(kinds.get("edge_hit", {}).get("sparks", 0)) == 5
@@ -4204,6 +4227,306 @@ func _run_resource_network_checks(hulls: Array, components: Dictionary, combat: 
 	_check(
 		stock_valid.get("leviathan_destroyer", false),
 		"Stock Leviathan Dreadnought validates with its updated fuel tank layout and resource links."
+	)
+
+func _run_live_systems_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
+	var bastion_hull: Dictionary = _hull_by_id(hulls, "bastion_frigate")
+	var routed: Dictionary = _resource_route_fixture()
+	ResourceNetworkScript.auto_route_missing(routed, components, shipbuilding)
+	var initial: Dictionary = ResourceNetworkScript.evaluate_live(routed, null, components, shipbuilding)
+	var initial_states: Dictionary = initial.get("module_states", {})
+	var initial_links: Dictionary = initial.get("link_states", {})
+	var initial_supplies: Dictionary = initial.get("supplies", {})
+	_check(
+		bool((initial_states.get("m001", {}) as Dictionary).get("online", false))
+		and bool((initial_states.get("m003", {}) as Dictionary).get("online", false))
+		and (initial_states.get("m003", {}) as Dictionary).get("fuel", null) == true
+		and initial_links.size() == 3 and not initial_links.values().has("blocked")
+		and (initial_supplies.get("power", []) as Array).has("m000")
+		and (initial_supplies.get("fuel", []) as Array).has("m002"),
+		"evaluate_live reports fully routed power and fuel module states, active links, and sorted supplies."
+	)
+	# Deterministic under input ordering.
+	var reversed_routed: Dictionary = routed.duplicate(true)
+	reversed_routed["modules"].reverse()
+	reversed_routed["links"].reverse()
+	var reversed_eval: Dictionary = ResourceNetworkScript.evaluate_live(reversed_routed, null, components, shipbuilding)
+	_check(
+		JSON.stringify(initial) == JSON.stringify(reversed_eval),
+		"evaluate_live is deterministic and sorted under reversed module/link input order."
+	)
+	# Severed path edge -> offline; surviving routes stay online.
+	var severed_graph: Dictionary = routed.duplicate(true)
+	var kept_edges: Array = []
+	for raw_edge in severed_graph.get("edges", []):
+		if str((raw_edge as Dictionary).get("id", "")) != "e1":
+			kept_edges.append(raw_edge)
+	severed_graph["edges"] = kept_edges
+	var severed_eval: Dictionary = ResourceNetworkScript.evaluate_live(severed_graph, null, components, shipbuilding)
+	var severed_states: Dictionary = severed_eval.get("module_states", {})
+	var severed_links: Dictionary = severed_eval.get("link_states", {})
+	var weapon_link_id := ""
+	for raw_link in routed.get("links", []):
+		var routed_link: Dictionary = raw_link
+		if str(routed_link.get("resource_type", "")) == "power" and (str(routed_link.get("from_part", "")) == "m001" or str(routed_link.get("to_part", "")) == "m001"):
+			weapon_link_id = str(routed_link.get("id", ""))
+	var severed_online_ok := not bool((severed_states.get("m001", {}) as Dictionary).get("online", true))
+	var severed_survivor_ok := bool((severed_states.get("m002", {}) as Dictionary).get("online", false))
+	var severed_link_ok := not weapon_link_id.is_empty() and str(severed_links.get(weapon_link_id, "")) == "blocked"
+	_check(
+		severed_online_ok and severed_survivor_ok and severed_link_ok,
+		"A severed structural path edge blocks its conduit link and takes the consumer offline while surviving modules stay online."
+	)
+	# Live adjacency recomputed from positions, never cached.
+	var adjacent_source := _graph_source(
+		[_node_record("core", 0.0, 0.0, 0.0), _node_record("n1", -1.5, -1.0, 0.5)],
+		[_edge_record("e0", "core", "n1", "steel", "keel_beam")],
+		[],
+		[
+			{"id": "m000", "node": "core", "type": "fusion_core", "normal": [0.0, -1.0, 0.0]},
+			{"id": "m001", "node": "n1", "type": "pulse_laser", "normal": [0.0, 0.0, -1.0]}
+		],
+		{}, "bastion_frigate"
+	)
+	var adjacent_eval: Dictionary = ResourceNetworkScript.evaluate_live(
+		adjacent_source, [], components, shipbuilding
+	)
+	var adjacent_states: Dictionary = adjacent_eval.get("module_states", {})
+	_check(
+		bool((adjacent_states.get("m001", {}) as Dictionary).get("online", false))
+		and str((adjacent_states.get("m001", {}) as Dictionary).get("power", false)) == "true"
+		and (adjacent_eval.get("link_states", {}) as Dictionary).is_empty(),
+		"evaluate_live recomputes adjacent port pairing from live positions without needing link records."
+	)
+	# Detached supplier -> orphaned link records excluded from the supply graph.
+	var no_reactor: Dictionary = routed.duplicate(true)
+	var modules_without_reactor: Array = []
+	for raw_module in no_reactor.get("modules", []):
+		if str((raw_module as Dictionary).get("id", "")) != "m000":
+			modules_without_reactor.append(raw_module)
+	no_reactor["modules"] = modules_without_reactor
+	var orphan_eval: Dictionary = ResourceNetworkScript.evaluate_live(no_reactor, null, components, shipbuilding)
+	var orphan_links: Dictionary = orphan_eval.get("link_states", {})
+	var orphan_states: Dictionary = orphan_eval.get("module_states", {})
+	var orphan_count := 0
+	var orphan_weapon_link := false
+	for raw_link in routed.get("links", []):
+		var link: Dictionary = raw_link
+		if str(link.get("from_part", "")) == "m000" or str(link.get("to_part", "")) == "m000":
+			if str(orphan_links.get(str(link.get("id", "")), "")) == "orphaned":
+				orphan_count += 1
+		if str(link.get("resource_type", "")) == "power" and (str(link.get("from_part", "")) == "m001" or str(link.get("to_part", "")) == "m001") and str(orphan_links.get(str(link.get("id", "")), "")) == "orphaned":
+			orphan_weapon_link = true
+	_check(
+		orphan_count >= 1 and orphan_weapon_link
+		and not bool((orphan_states.get("m001", {}) as Dictionary).get("online", true))
+		and (orphan_eval.get("supplies", {}) as Dictionary).get("power", []) == [],
+		"A detached supplier marks its links orphaned (kept in states) and excludes them from the supply graph."
+	)
+	# Multi-supply consumer stays online until all supplies/routes are gone.
+	var multi: Dictionary = routed.duplicate(true)
+	multi["modules"].append({"id": "m004", "node": "n1", "type": "fusion_core", "normal": [0.0, 1.0, 0.0]})
+	var multi_route: Dictionary = ResourceNetworkScript.route_between_ports(
+		multi, "m001", "power_in", "m004", "power_out_port", components, shipbuilding
+	)
+	if bool(multi_route.get("ok", false)):
+		multi["links"].append({
+			"id": "l900", "from_part": "m001", "from_port": "power_in",
+			"to_part": "m004", "to_port": "power_out_port", "resource_type": "power",
+			"path": multi_route.get("path", []), "manual": false
+		})
+	var multi_full: Dictionary = ResourceNetworkScript.evaluate_live(multi, null, components, shipbuilding)
+	var multi_without_reactor: Dictionary = multi.duplicate(true)
+	var reduced_modules: Array = []
+	for raw_module in multi_without_reactor.get("modules", []):
+		if str((raw_module as Dictionary).get("id", "")) != "m000":
+			reduced_modules.append(raw_module)
+	multi_without_reactor["modules"] = reduced_modules
+	var multi_one_supply: Dictionary = ResourceNetworkScript.evaluate_live(multi_without_reactor, null, components, shipbuilding)
+	var multi_none: Dictionary = ResourceNetworkScript.evaluate_live(no_reactor, null, components, shipbuilding)
+	_check(
+		bool(multi_route.get("ok", false))
+		and bool(((multi_full.get("module_states", {}) as Dictionary).get("m001", {}) as Dictionary).get("online", false))
+		and bool(((multi_one_supply.get("module_states", {}) as Dictionary).get("m001", {}) as Dictionary).get("online", false))
+		and not bool(((multi_none.get("module_states", {}) as Dictionary).get("m001", {}) as Dictionary).get("online", true)),
+		"A multi-supply consumer stays online with one route/supply left and goes offline only when all are lost."
+	)
+	# Manual link is hard-wired and never auto-rerouted.
+	var manual_source: Dictionary = routed.duplicate(true)
+	var manual_link: Dictionary = ResourceNetworkScript.create_manual_link(
+		manual_source, "m001", "power_in", "m000", "power_out_port", components, shipbuilding
+	)
+	var manual_before: Dictionary = ResourceNetworkScript.evaluate_live(manual_source, null, components, shipbuilding)
+	var manual_blocked_graph: Dictionary = manual_source.duplicate(true)
+	var manual_edges: Array = []
+	for raw_edge in manual_blocked_graph.get("edges", []):
+		if str((raw_edge as Dictionary).get("id", "")) != "e1":
+			manual_edges.append(raw_edge)
+	manual_blocked_graph["edges"] = manual_edges
+	var manual_after: Dictionary = ResourceNetworkScript.evaluate_live(manual_blocked_graph, null, components, shipbuilding)
+	var manual_reroute: Array = ResourceNetworkScript.auto_route_missing(manual_blocked_graph, components, shipbuilding)
+	var manual_reroute_touched_consumer := false
+	for raw_created in manual_reroute:
+		if raw_created is Dictionary and (str((raw_created as Dictionary).get("from_part", "")) == "m001" or str((raw_created as Dictionary).get("to_part", "")) == "m001"):
+			manual_reroute_touched_consumer = true
+	_check(
+		bool(manual_link.get("manual", false))
+		and str(((manual_before.get("link_states", {}) as Dictionary).get(str(manual_link.get("id", "")), "")) == "active")
+		and str(((manual_after.get("link_states", {}) as Dictionary).get(str(manual_link.get("id", "")), "")) == "blocked")
+		and not bool(((manual_after.get("module_states", {}) as Dictionary).get("m001", {}) as Dictionary).get("online", true))
+		and not manual_reroute_touched_consumer,
+		"A manual link is preserved as hard-wired, blocks when its path is severed, and is never auto-rerouted."
+	)
+	# Online-only aggregation, installed totals, engine fuel requirement, and warning.
+	var rich: Dictionary = _resource_route_fixture()
+	rich["modules"].append({"id": "m004", "node": "core", "type": "deflector_mk1", "normal": [0.0, 1.0, 0.0]})
+	rich["modules"].append({"id": "m005", "node": "n1", "type": "targeting_uplink", "normal": [0.0, 1.0, 0.0]})
+	rich["modules"].append({"id": "m006", "node": "n1", "type": "damage_control", "normal": [0.0, 1.0, 0.0]})
+	ResourceNetworkScript.auto_route_missing(rich, components, shipbuilding)
+	var online_stats: Dictionary = ShipCalculatorScript.calculate_graph(bastion_hull, rich, components, combat, shipbuilding)
+	var unrouted_graph: Dictionary = rich.duplicate(true)
+	unrouted_graph["links"] = []
+	var unrouted_stats: Dictionary = ShipCalculatorScript.calculate_graph(bastion_hull, unrouted_graph, components, combat, shipbuilding)
+	var unrouted_validation: Dictionary = ShipCalculatorScript.validate_graph(
+		bastion_hull, unrouted_stats, unrouted_graph, shipbuilding
+	)
+	_check(
+		absf(float(online_stats.get("weapon_dps", 0.0)) - float(online_stats.get("installed_weapon_dps", -1.0))) < 0.001
+		and absf(float(online_stats.get("shield_capacity", 0.0)) - float(online_stats.get("installed_shield_capacity", -1.0))) < 0.001
+		and absf(float(online_stats.get("shield_regen", 0.0)) - float(online_stats.get("installed_shield_regen", -1.0))) < 0.001
+		and absf(float(online_stats.get("thrust", 0.0)) - float(online_stats.get("installed_thrust", -1.0))) < 0.001
+		and absf(float(online_stats.get("accuracy_bonus", 0.0)) - float(online_stats.get("installed_accuracy_bonus", -1.0))) < 0.001
+		and absf(float(online_stats.get("hull_repair", 0.0)) - float(online_stats.get("installed_hull_repair", -1.0))) < 0.001
+		and int(online_stats.get("offline_module_count", -1)) == 0,
+		"Fully routed rich graph has identical online and installed DPS, shield, thrust, and utility totals."
+	)
+	_check(
+		float(unrouted_stats.get("thrust", -1.0)) <= 0.001
+		and float(unrouted_stats.get("installed_thrust", 0.0)) > 0.0
+		and float(unrouted_stats.get("weapon_dps", -1.0)) <= 0.001
+		and float(unrouted_stats.get("installed_weapon_dps", 0.0)) > 0.0
+		and float(unrouted_stats.get("shield_capacity", -1.0)) <= 0.001
+		and float(unrouted_stats.get("installed_shield_capacity", 0.0)) > 0.0
+		and float(unrouted_stats.get("accuracy_bonus", -1.0)) <= 0.001
+		and float(unrouted_stats.get("installed_accuracy_bonus", 0.0)) > 0.0
+		and float(unrouted_stats.get("hull_repair", -1.0)) <= 0.001
+		and float(unrouted_stats.get("installed_hull_repair", 0.0)) > 0.0
+		and bool(unrouted_validation.get("valid", false))
+		and _validation_has_warning(unrouted_validation, "No powered weapons online"),
+		"Deliberately unrouted graphs aggregate zero online contributions, retain installed totals, and emit the non-blocking 'No powered weapons online.' warning."
+	)
+	var fuel_cut: Dictionary = rich.duplicate(true)
+	var kept_links: Array = []
+	for raw_link in fuel_cut.get("links", []):
+		var link: Dictionary = raw_link
+		if str(link.get("resource_type", "")) == "fuel" and (str(link.get("from_part", "")) == "m003" or str(link.get("to_part", "")) == "m003"):
+			continue
+		kept_links.append(raw_link)
+	fuel_cut["links"] = kept_links
+	var fuel_cut_stats: Dictionary = ShipCalculatorScript.calculate_graph(bastion_hull, fuel_cut, components, combat, shipbuilding)
+	var engine_state: Dictionary = (fuel_cut_stats.get("module_states", {}) as Dictionary).get("m003", {})
+	_check(
+		bool(engine_state.get("power", false))
+		and engine_state.get("fuel", null) == false
+		and not bool(engine_state.get("online", true))
+		and float(fuel_cut_stats.get("thrust", -1.0)) <= 0.001
+		and float(fuel_cut_stats.get("installed_thrust", 0.0)) > 0.0
+		and int(fuel_cut_stats.get("offline_module_count", 0)) >= 1,
+		"An engine requires both power and a fuel route; losing fuel takes it offline and zeroes online thrust."
+	)
+	# Stock-stat regression guard: stock designs are fully routed and unchanged.
+	var baseline := {
+		"stock_kestrel_corvette": {"mass": 389.850208, "cost": 5713, "thrust": 440.0, "max_speed": 10.157748, "weapon_dps": 76.8, "weapon_effective_dps": 75.264, "shield_capacity": 190.0, "shield_regen": 8.0, "max_weapon_range": 68.0, "average_accuracy": 0.98, "turn_rate": 52.0, "hull_repair": 0.0},
+		"stock_bastion_frigate": {"mass": 1057.458944, "cost": 14272, "thrust": 920.0, "max_speed": 7.830091, "weapon_dps": 160.8, "weapon_effective_dps": 153.384, "shield_capacity": 570.0, "shield_regen": 26.45, "max_weapon_range": 82.0, "average_accuracy": 0.955, "turn_rate": 34.0, "hull_repair": 4.0},
+		"stock_leviathan_destroyer": {"mass": 2126.243934, "cost": 27285, "thrust": 1380.0, "max_speed": 5.841287, "weapon_dps": 237.36, "weapon_effective_dps": 227.0424, "shield_capacity": 950.0, "shield_regen": 43.7, "max_weapon_range": 125.44, "average_accuracy": 0.958333, "turn_rate": 22.0, "hull_repair": 4.0}
+	}
+	var stock_doc = _load_json("res://data/designs_stock.json")
+	var stock_entries: Array = (stock_doc as Dictionary).get("designs", []) if stock_doc is Dictionary else []
+	var stock_regression_ok := stock_entries.size() == 3
+	for raw_entry in stock_entries:
+		var entry: Dictionary = raw_entry
+		var entry_id := str(entry.get("id", ""))
+		var design = ShipDesignScript.from_dict(entry.get("blueprint", {}), shipbuilding)
+		var hull := _hull_by_id(hulls, design.hull_class)
+		var stats: Dictionary = ShipCalculatorScript.calculate_graph(hull, design, components, combat, shipbuilding)
+		var expected: Dictionary = baseline.get(entry_id, {})
+		stock_regression_ok = stock_regression_ok and not expected.is_empty() and int(stats.get("offline_module_count", -1)) == 0
+		stock_regression_ok = stock_regression_ok and absf(float(stats.get("weapon_dps", 0.0)) - float(stats.get("installed_weapon_dps", -1.0))) < 0.001
+		stock_regression_ok = stock_regression_ok and absf(float(stats.get("thrust", 0.0)) - float(stats.get("installed_thrust", -1.0))) < 0.001
+		stock_regression_ok = stock_regression_ok and absf(float(stats.get("shield_capacity", 0.0)) - float(stats.get("installed_shield_capacity", -1.0))) < 0.001
+		for key in expected.keys():
+			var actual := float(stats.get(str(key), -99999.0))
+			if absf(actual - float(expected[key])) > 0.001:
+				stock_regression_ok = false
+	_check(
+		stock_regression_ok,
+		"Stock designs remain fully routed with online stats byte-equivalent to the pre-cascade baseline values."
+	)
+	# Grouped battle-log cause lines for shared offline transitions.
+	var grouping_design = ShipDesignScript.new()
+	grouping_design.links.append({"id": "l004", "from_part": "m000", "from_port": "power_out_port", "to_part": "m003", "to_port": "power_in", "resource_type": "power", "path": [[0, 0, 0], [0, 0, 1]], "manual": false})
+	grouping_design.links.append({"id": "l005", "from_part": "m006", "from_port": "fuel_in", "to_part": "m002", "to_port": "fuel_out_port", "resource_type": "fuel", "path": [[0, 0, 0], [0, 1, 0]], "manual": false})
+	var grouping_state := {
+		"components": components,
+		"combat_config": combat,
+		"module_records": {
+			"m003": {"id": "m003", "type": "pulse_laser"},
+			"m005": {"id": "m005", "type": "pulse_laser"},
+			"m006": {"id": "m006", "type": "plasma_drive"}
+		},
+		"module_states": {},
+		"link_states": {}
+	}
+	var old_group_states := {
+		"m003": {"power": true, "fuel": null, "online": true},
+		"m005": {"power": true, "fuel": null, "online": true},
+		"m006": {"power": true, "fuel": true, "online": true}
+	}
+	var old_group_links := {"l004": "active", "l005": "active"}
+	var new_group_eval := {
+		"module_states": {
+			"m003": {"power": false, "fuel": null, "online": false},
+			"m005": {"power": false, "fuel": null, "online": false},
+			"m006": {"power": true, "fuel": false, "online": false}
+		},
+		"link_states": {"l004": "blocked", "l005": "blocked"},
+		"supplies": {}
+	}
+	var grouped := StructuralCombatScript._build_system_transitions(
+		grouping_state, grouping_design, old_group_states, old_group_links, new_group_eval, {"tick": 42}, ""
+	)
+	var grouped_lines: Array = grouped.get("system_log_lines", [])
+	var grouped_events: Array = grouped.get("system_events", [])
+	_check(
+		grouped_lines.size() == 2
+		and str(grouped_lines[0]) == "Battery offline: m003, m005 \u2014 power trunk l004 severed."
+		and str(grouped_lines[1]) == "Drive offline \u2014 fuel route severed."
+		and grouped_events.size() == 3
+		and str((grouped_events[0] as Dictionary).get("cause", "")) == "route_severed"
+		and str((grouped_events[0] as Dictionary).get("link_id", "")) == "l004"
+		and int((grouped_events[0] as Dictionary).get("tick", 0)) == 42,
+		"Battle log groups shared-cause offline transitions into 'Battery offline: ids — power trunk severed' and 'Drive offline — fuel route severed' lines."
+	)
+	# CombatTelemetry system events: offline count, time to first offline, per-module duration, reroutes.
+	var system_telemetry = CombatTelemetryScript.new()
+	system_telemetry.begin_engagement("t#1", "Target", 1.0)
+	system_telemetry.record_system_event("t#1", {"kind": "module_offline", "module_id": "m001", "category": "weapon", "cause": "route_severed", "link_id": "l004", "tick": 120}, 3.0)
+	system_telemetry.record_system_event("t#1", {"kind": "module_offline", "module_id": "m002", "category": "engine", "cause": "route_severed", "tick": 180}, 4.0)
+	system_telemetry.record_system_event("t#1", {"kind": "module_online", "module_id": "m001", "category": "weapon", "cause": "rerouted", "tick": 480}, 9.0)
+	system_telemetry.record_reroute("t#1", 1, 1, 9.0)
+	system_telemetry.record_time(10.0)
+	var system_record: Dictionary = system_telemetry.get_engagement("t#1")
+	var system_report: Dictionary = system_telemetry.report()
+	_check(
+		int(system_record.get("offline_count", 0)) == 2
+		and absf(float(system_record.get("time_to_first_offline", -1.0)) - 2.0) < 0.001
+		and absf(float(system_record.get("module_offline_duration", {}).get("m001", 0.0)) - 6.0) < 0.001
+		and absf(float(system_record.get("module_offline_duration", {}).get("m002", 0.0)) - 6.0) < 0.001
+		and int(system_record.get("reroute_attempts", 0)) == 1
+		and int(system_record.get("reroute_successes", 0)) == 1
+		and int((system_report.get("systems", {}) as Dictionary).get("offline_count", 0)) == 2
+		and system_telemetry.format_report().contains("systems offline=2 time_to_first_offline=2.00s"),
+		"CombatTelemetry records offline count, time to first offline, per-module offline duration, and reroute attempts/successes."
 	)
 
 func _run_roster_formula_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:

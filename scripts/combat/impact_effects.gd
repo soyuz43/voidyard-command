@@ -31,6 +31,9 @@ var _live_total := 0
 var _next_serial := 1
 var _sim_time := 0.0
 var _custom_template: Color
+var _systems_config: Dictionary = {}
+var _flicker_duration := 0.25
+var _flicker_entries: Array[Dictionary] = []
 var _counters: Dictionary = {
 	"spawned": 0,
 	"despawned": 0,
@@ -42,6 +45,9 @@ var _counters: Dictionary = {
 
 func setup(combat_config: Dictionary, components: Dictionary) -> void:
 	_config = combat_config.get("impact_fx", {}) if combat_config.get("impact_fx", {}) is Dictionary else {}
+	_systems_config = combat_config.get("systems", {}) if combat_config.get("systems", {}) is Dictionary else {}
+	var fx_systems: Dictionary = _systems_config.get("fx", {}) if _systems_config.get("fx", {}) is Dictionary else {}
+	_flicker_duration = maxf(float(fx_systems.get("flicker_duration", 0.25)), 0.01)
 	_components = components
 	_enabled = bool(_config.get("enabled", true))
 	_capacity_global = maxi(int(_config.get("max_instances_global", 2048)), 1)
@@ -158,6 +164,104 @@ func handle_events(events: Array) -> int:
 				spawned += 1
 	_counters["live"] = _live_total
 	return spawned
+
+## Subscribes to offline transitions from the shared system_events stream:
+## one small deterministic spark burst (reusing the 0.11.0 descriptor pipeline)
+## plus a short emissive flicker at the module. Visual-only; never uses combat RNG.
+func handle_system_events(events: Array, ship) -> int:
+	if not _enabled:
+		return 0
+	var spawned := 0
+	var ship_key := ""
+	var ship_velocity := Vector3.ZERO
+	var ship_angular := Vector3.ZERO
+	var ship_origin := Vector3.ZERO
+	var module_positions: Dictionary = {}
+	if ship != null and is_instance_valid(ship):
+		if ship.has_method("_telemetry_id"):
+			ship_key = str(ship.call("_telemetry_id"))
+		var velocity_value = ship.get("velocity")
+		if velocity_value is Vector3:
+			ship_velocity = velocity_value
+		var angular_value = ship.get("angular_velocity")
+		if angular_value is Vector3:
+			ship_angular = angular_value
+		var origin_value = ship.get("global_position")
+		if origin_value is Vector3:
+			ship_origin = origin_value
+		if ship.has_method("get_visual_result"):
+			var visual: Dictionary = ship.call("get_visual_result")
+			var module_nodes: Dictionary = visual.get("module_nodes", {}) if visual.get("module_nodes", {}) is Dictionary else {}
+			for raw_id in module_nodes.keys():
+				var holder = module_nodes.get(raw_id, null)
+				if holder is Node3D and is_instance_valid(holder):
+					module_positions[str(raw_id)] = (holder as Node3D).global_position
+	for raw_event in events:
+		if not (raw_event is Dictionary):
+			continue
+		var event: Dictionary = raw_event
+		if str(event.get("kind", "")) != "module_offline":
+			continue
+		var module_id := str(event.get("module_id", ""))
+		var position: Vector3 = module_positions.get(module_id, ship_origin + Vector3.UP * 0.6)
+		var tick := int(event.get("tick", 0))
+		var synthetic := {
+			"kind": "system_offline",
+			"part_id": module_id,
+			"edge_id": module_id,
+			"point_world": position,
+			"normal_world": Vector3.UP,
+			"direction_world": Vector3.DOWN,
+			"damage": 1.0,
+			"tick": tick,
+			"material": "",
+			"part_span": 0.3,
+			"part_thickness": 0.08,
+			"ship_key": ship_key,
+			"ship_velocity": ship_velocity,
+			"ship_angular_velocity": ship_angular,
+			"ship_origin_world": ship_origin,
+			"weapon_id": ""
+		}
+		var descriptors: Array[Dictionary] = DebrisMathScript.build_descriptors(synthetic, _config)
+		for descriptor in descriptors:
+			if _spawn_descriptor(descriptor):
+				spawned += 1
+		_spawn_flicker(position, ship_key, tick)
+	_counters["live"] = _live_total
+	return spawned
+
+func _spawn_flicker(position: Vector3, ship_key: String, tick: int) -> void:
+	if not _enabled:
+		return
+	var color := PaletteData.color("fx.system.flicker")
+	var sphere_mesh := SphereMesh.new()
+	sphere_mesh.radius = 0.34
+	sphere_mesh.height = 0.68
+	sphere_mesh.radial_segments = 10
+	sphere_mesh.rings = 5
+	var material := StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.albedo_color = PaletteData.with_alpha(color, 0.72)
+	material.emission_enabled = true
+	material.emission = color
+	material.emission_energy_multiplier = 2.2
+	var node := MeshInstance3D.new()
+	node.mesh = sphere_mesh
+	node.material_override = material
+	node.position = position
+	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(node)
+	_flicker_entries.append({
+		"node": node,
+		"material": material,
+		"elapsed": 0.0,
+		"duration": _flicker_duration,
+		"base_color": color,
+		"ship_key": ship_key,
+		"tick": tick
+	})
 
 func _caliber_override_for(weapon_id: String) -> float:
 	if weapon_id.is_empty():
@@ -281,6 +385,7 @@ func step(delta: float) -> void:
 	if not _enabled:
 		return
 	_sim_time += delta
+	_step_flickers(delta)
 	_step_bucket(_live_chunks, delta)
 	_step_bucket(_live_sparks, delta)
 	_counters["live"] = _live_total
@@ -314,6 +419,32 @@ func _step_bucket(live: Array[int], delta: float) -> void:
 			var max_ttl := maxf(float(slot.get("max_ttl", 0.001)), 0.001)
 			var fade_window := maxf(max_ttl * _fade_fraction, 0.01)
 			slot["fade"] = clampf(ttl / fade_window, 0.0, 1.0)
+		index -= 1
+
+func _step_flickers(delta: float) -> void:
+	var index := _flicker_entries.size() - 1
+	while index >= 0:
+		var entry: Dictionary = _flicker_entries[index]
+		var elapsed := float(entry.get("elapsed", 0.0)) + delta
+		var duration := maxf(float(entry.get("duration", _flicker_duration)), 0.01)
+		var node = entry.get("node", null)
+		if elapsed >= duration:
+			if node is Node3D and is_instance_valid(node):
+				(node as Node3D).queue_free()
+			_flicker_entries.remove_at(index)
+		else:
+			entry["elapsed"] = elapsed
+			var phase := clampf(elapsed / duration, 0.0, 1.0)
+			var pulse := 0.55 + 0.45 * sin(phase * PI * 6.0)
+			var material = entry.get("material", null)
+			var base_color: Color = entry.get("base_color", PaletteData.color("fx.system.flicker"))
+			if material is StandardMaterial3D:
+				var mat: StandardMaterial3D = material
+				mat.albedo_color = PaletteData.with_alpha(base_color, clampf(0.72 * (1.0 - phase), 0.0, 1.0))
+				mat.emission_energy_multiplier = 2.2 * pulse
+			if node is Node3D and is_instance_valid(node):
+				var scale_value := 0.7 + 0.45 * pulse
+				(node as Node3D).scale = Vector3.ONE * scale_value
 		index -= 1
 
 func _upload_multimeshes() -> void:
@@ -355,6 +486,11 @@ func clear() -> void:
 		_free_slots.append(slot_index)
 	_live_chunks.clear()
 	_live_sparks.clear()
+	for entry in _flicker_entries:
+		var node = entry.get("node", null)
+		if node is Node3D and is_instance_valid(node):
+			(node as Node3D).queue_free()
+	_flicker_entries.clear()
 	_ship_live.clear()
 	_live_total = 0
 	_counters["live"] = 0
@@ -385,6 +521,7 @@ func get_debug_state() -> Dictionary:
 		"live": _live_total,
 		"live_chunks": _live_chunks.size(),
 		"live_sparks": _live_sparks.size(),
+		"flickers": _flicker_entries.size(),
 		"per_ship": _ship_live.duplicate(),
 		"counters": get_counters()
 	}

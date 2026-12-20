@@ -342,18 +342,18 @@ static func validate(hull: Dictionary, stats: Dictionary) -> Dictionary:
 		"valid": errors.is_empty()
 	}
 
-static func calculate_design(hull: Dictionary, design: ShipDesign, components: Dictionary, combat_config: Dictionary = {}, shipbuilding_config: Dictionary = {}) -> Dictionary:
-	return calculate_graph(hull, design, components, combat_config, shipbuilding_config)
+static func calculate_design(hull: Dictionary, design: ShipDesign, components: Dictionary, combat_config: Dictionary = {}, shipbuilding_config: Dictionary = {}, live_evaluation: Dictionary = {}) -> Dictionary:
+	return calculate_graph(hull, design, components, combat_config, shipbuilding_config, live_evaluation)
 
-static func evaluate_design(hull: Dictionary, design: ShipDesign, components: Dictionary, combat_config: Dictionary = {}, shipbuilding_config: Dictionary = {}) -> Dictionary:
-	var stats := calculate_design(hull, design, components, combat_config, shipbuilding_config)
+static func evaluate_design(hull: Dictionary, design: ShipDesign, components: Dictionary, combat_config: Dictionary = {}, shipbuilding_config: Dictionary = {}, live_evaluation: Dictionary = {}) -> Dictionary:
+	var stats := calculate_design(hull, design, components, combat_config, shipbuilding_config, live_evaluation)
 	var validation := validate_graph(hull, stats, design, shipbuilding_config)
 	return {
 		"stats": stats,
 		"validation": validation
 	}
 
-static func calculate_graph(hull: Dictionary, source, components: Dictionary, combat_config: Dictionary = {}, shipbuilding_config: Dictionary = {}) -> Dictionary:
+static func calculate_graph(hull: Dictionary, source, components: Dictionary, combat_config: Dictionary = {}, shipbuilding_config: Dictionary = {}, live_evaluation: Dictionary = {}) -> Dictionary:
 	var data := MaterialLibrary.load_config(shipbuilding_config)
 	var combat := get_combat_data(combat_config)
 	var mount_classes: Dictionary = combat.get("mount_classes", {})
@@ -361,6 +361,15 @@ static func calculate_graph(hull: Dictionary, source, components: Dictionary, co
 	var defense_config: Dictionary = combat.get("defense", {})
 	var load_result := LoadSolver.solve(source, components, data, combat)
 	var network := ResourceNetworkScript.analyze(source, components, data)
+	var systems_config: Dictionary = combat.get("systems", {}) if combat.get("systems", {}) is Dictionary else {}
+	var systems_enabled := bool(systems_config.get("enabled", true))
+	var live_result: Dictionary = live_evaluation
+	if live_result.is_empty():
+		if systems_enabled:
+			live_result = ResourceNetworkScript.evaluate_live(source, null, components, data)
+		else:
+			live_result = {"module_states": {}, "link_states": {}, "supplies": {}}
+	var live_module_states: Dictionary = live_result.get("module_states", {}) if live_result.get("module_states", {}) is Dictionary else {}
 	var resolved_modules: Array = load_result.get("resolved_modules", [])
 	var valid_assignments: Dictionary = {}
 	var assigned_modules: Array[Dictionary] = []
@@ -383,6 +392,15 @@ static func calculate_graph(hull: Dictionary, source, components: Dictionary, co
 	var range_bonus := 0.0
 	var accuracy_bonus := 0.0
 	var turn_rate_bonus := 0.0
+	var installed_shield_capacity := 0.0
+	var installed_shield_regen_base := 0.0
+	var installed_shield_regen_bonus := 0.0
+	var installed_hull_repair := 0.0
+	var installed_range_bonus := 0.0
+	var installed_accuracy_bonus := 0.0
+	var installed_turn_rate_bonus := 0.0
+	var online_thrust_vector := Vector3.ZERO
+	var offline_modules: Array[String] = []
 	var armor_by_facing: Dictionary = (load_result.get("armor_by_facing", {}) as Dictionary).duplicate(true)
 	for raw_arc in defense_config.get("arcs", []):
 		var arc_id := str((raw_arc as Dictionary).get("id", ""))
@@ -402,6 +420,10 @@ static func calculate_graph(hull: Dictionary, source, components: Dictionary, co
 		category_counts[category] = category_index + 1
 		counts[component_id] = int(counts.get(component_id, 0)) + 1
 		valid_assignments[module_id] = component_id
+		var module_live: Dictionary = live_module_states.get(module_id, {}) if live_module_states.get(module_id, {}) is Dictionary else {}
+		var module_online := bool(module_live.get("online", true)) if not module_live.is_empty() else true
+		if not module_online:
+			offline_modules.append(module_id)
 		assigned_modules.append({
 			"slot": module_id,
 			"module_id": module_id,
@@ -411,7 +433,10 @@ static func calculate_graph(hull: Dictionary, source, components: Dictionary, co
 			"name": component_name,
 			"normal": entry.get("normal_array", [1.0, 0.0, 0.0]),
 			"mount_origin": entry.get("combat_origin", Vector3.ZERO),
-			"mount_normal": entry.get("combat_normal", Vector3(0.0, 0.0, -1.0))
+			"mount_normal": entry.get("combat_normal", Vector3(0.0, 0.0, -1.0)),
+			"online": module_online,
+			"power": bool(module_live.get("power", true)),
+			"fuel": module_live.get("fuel", null)
 		})
 		component_mass += float(component.get("mass", 0.0))
 		component_cost += int(component.get("cost", 0))
@@ -420,13 +445,25 @@ static func calculate_graph(hull: Dictionary, source, components: Dictionary, co
 		power_used += float(component.get("power_draw", 0.0))
 		power_generated += float(component.get("power_generated", 0.0))
 		armor_added += float(component.get("armor", 0.0))
-		shield_capacity += float(component.get("shield_capacity", 0.0))
-		shield_regen_base += float(component.get("shield_regen", 0.0))
-		shield_regen_bonus += float(component.get("shield_regen_bonus", 0.0))
-		hull_repair += float(component.get("hull_repair", 0.0))
-		range_bonus += float(component.get("range_bonus", 0.0))
-		accuracy_bonus += float(component.get("accuracy_bonus", 0.0))
-		turn_rate_bonus += float(component.get("turn_rate_bonus", 0.0))
+		installed_shield_capacity += float(component.get("shield_capacity", 0.0))
+		installed_shield_regen_base += float(component.get("shield_regen", 0.0))
+		installed_shield_regen_bonus += float(component.get("shield_regen_bonus", 0.0))
+		installed_hull_repair += float(component.get("hull_repair", 0.0))
+		installed_range_bonus += float(component.get("range_bonus", 0.0))
+		installed_accuracy_bonus += float(component.get("accuracy_bonus", 0.0))
+		installed_turn_rate_bonus += float(component.get("turn_rate_bonus", 0.0))
+		if module_online:
+			shield_capacity += float(component.get("shield_capacity", 0.0))
+			shield_regen_base += float(component.get("shield_regen", 0.0))
+			shield_regen_bonus += float(component.get("shield_regen_bonus", 0.0))
+			hull_repair += float(component.get("hull_repair", 0.0))
+			range_bonus += float(component.get("range_bonus", 0.0))
+			accuracy_bonus += float(component.get("accuracy_bonus", 0.0))
+			turn_rate_bonus += float(component.get("turn_rate_bonus", 0.0))
+			if category == "engine":
+				var thrust_vector_entry = entry.get("thrust_vector", Vector3.ZERO)
+				if thrust_vector_entry is Vector3:
+					online_thrust_vector += thrust_vector_entry
 
 		if category == "armor" and float(component.get("armor", 0.0)) > 0.0:
 			var armor_weights := PanelSystem.arc_weights_for_normal(entry.get("normal", Vector3.ZERO), combat, data)
@@ -480,53 +517,81 @@ static func calculate_graph(hull: Dictionary, source, components: Dictionary, co
 				"projectile_speed": float(component.get("projectile_speed", 140.0)),
 				"base_accuracy": float(component.get("accuracy", 0.0)),
 				"accuracy": 0.0,
-				"color": str(component.get("color", "palette:fx.muzzle"))
+				"color": str(component.get("color", "palette:fx.muzzle")),
+				"online": module_online,
+				"power": bool(module_live.get("power", true)),
+				"fuel": module_live.get("fuel", null)
 			})
 
 	var total_mass := float(load_result.get("total_mass", 0.0))
-	var thrust_vector: Vector3 = load_result.get("total_thrust_vector", Vector3.ZERO)
+	var installed_thrust_vector: Vector3 = load_result.get("total_thrust_vector", Vector3.ZERO)
+	var thrust_vector: Vector3 = online_thrust_vector if not live_module_states.is_empty() else installed_thrust_vector
+	var installed_thrust := installed_thrust_vector.length()
 	var thrust := thrust_vector.length()
+	if live_module_states.is_empty() and systems_enabled:
+		thrust = 0.0
 	var physics: Dictionary = data.get("physics", {})
 	var max_speed := 0.0
+	var installed_max_speed := 0.0
 	if total_mass > 0.0:
 		max_speed = clampf((thrust / total_mass) * float(physics.get("max_speed_thrust_factor", 0.0)), 0.0, float(hull.get("max_speed_cap", 30.0)))
+		installed_max_speed = clampf((installed_thrust / total_mass) * float(physics.get("max_speed_thrust_factor", 0.0)), 0.0, float(hull.get("max_speed_cap", 30.0)))
 	var twr := 0.0
+	var installed_twr := 0.0
 	if total_mass > 0.0 and float(physics.get("twr_gravity", 0.0)) > 0.0:
 		twr = thrust / (total_mass * float(physics.get("twr_gravity", 0.0)))
+		installed_twr = installed_thrust / (total_mass * float(physics.get("twr_gravity", 0.0)))
 	var thrust_to_mass_ratio := thrust / total_mass if total_mass > 0.0 else 0.0
 	var turn_rate: float = float(hull.get("base_turn_rate", 30.0)) * (1.0 + turn_rate_bonus)
+	var installed_turn_rate: float = float(hull.get("base_turn_rate", 30.0)) * (1.0 + installed_turn_rate_bonus)
 	var power_balance: float = power_generated - power_used
 	var crew_base: int = int(hull.get("crew_base", 0))
 	var crew_capacity: int = int(hull.get("crew_capacity", 0))
 	var crew_used: int = crew_base + component_crew
 
 	var max_weapon_range := 0.0
+	var installed_max_weapon_range := 0.0
 	var weapon_dps := 0.0
+	var installed_weapon_dps := 0.0
 	var weapon_effective_dps := 0.0
+	var installed_weapon_effective_dps := 0.0
 	var accuracy_sum := 0.0
+	var installed_accuracy_sum := 0.0
+	var online_weapon_count := 0
 	var traversal_sum := 0.0
 	var fixed_mount_count := 0
 	var turret_mount_count := 0
 	for index in range(weapons.size()):
 		var weapon: Dictionary = weapons[index]
+		var weapon_online := bool(weapon.get("online", true))
 		var effective_range: float = float(weapon["base_range"]) * (1.0 + range_bonus)
+		var installed_range: float = float(weapon["base_range"]) * (1.0 + installed_range_bonus)
 		weapon["range"] = effective_range
+		weapon["installed_range"] = installed_range
 		weapon["accuracy"] = clampf(float(weapon["base_accuracy"]) + accuracy_bonus, 0.50, 0.99)
+		weapon["installed_accuracy"] = clampf(float(weapon["base_accuracy"]) + installed_accuracy_bonus, 0.50, 0.99)
 		var base_weapon_dps := float(weapon["damage"]) * float(weapon["fire_rate"])
 		weapon["dps"] = base_weapon_dps
 		weapon["effective_dps"] = base_weapon_dps * float(weapon["accuracy"])
 		weapons[index] = weapon
-		max_weapon_range = maxf(max_weapon_range, effective_range)
-		weapon_dps += base_weapon_dps
-		weapon_effective_dps += float(weapon["effective_dps"])
-		accuracy_sum += float(weapon["accuracy"])
+		installed_max_weapon_range = maxf(installed_max_weapon_range, installed_range)
+		installed_weapon_dps += base_weapon_dps
+		installed_weapon_effective_dps += base_weapon_dps * float(weapon["installed_accuracy"])
+		installed_accuracy_sum += float(weapon["installed_accuracy"])
 		traversal_sum += float(weapon.get("traversal_deg_per_sec", 0.0))
 		if str(weapon.get("mount_class", "")) == "turret":
 			turret_mount_count += 1
 		else:
 			fixed_mount_count += 1
+		if weapon_online:
+			online_weapon_count += 1
+			max_weapon_range = maxf(max_weapon_range, effective_range)
+			weapon_dps += base_weapon_dps
+			weapon_effective_dps += float(weapon["effective_dps"])
+			accuracy_sum += float(weapon["accuracy"])
 
-	var average_accuracy := accuracy_sum / float(weapons.size()) if weapons.size() > 0 else 0.0
+	var average_accuracy := accuracy_sum / float(online_weapon_count) if online_weapon_count > 0 else 0.0
+	var installed_average_accuracy := installed_accuracy_sum / float(weapons.size()) if weapons.size() > 0 else 0.0
 	var average_traversal := traversal_sum / float(weapons.size()) if weapons.size() > 0 else 0.0
 	var total_armor := 0.0
 	for arc_id in armor_by_facing.keys():
@@ -550,11 +615,13 @@ static func calculate_graph(hull: Dictionary, source, components: Dictionary, co
 			"width_deg": float(arc.get("width_deg", 90.0)),
 			"shield_max": shield_capacity * shield_share,
 			"shield_regen": shield_regen_base * (1.0 + shield_regen_bonus) * shield_share,
+			"shield_online": shield_capacity > 0.001,
 			"armor": facing_armor,
 			"armor_mitigation": facing_mitigation,
 			"panel_armor": float((load_result.get("armor_by_facing", {}) as Dictionary).get(arc_id, 0.0))
 		})
 	var effective_shield_regen := shield_regen_base * (1.0 + shield_regen_bonus)
+	var installed_shield_regen := installed_shield_regen_base * (1.0 + installed_shield_regen_bonus)
 	var construction: Dictionary = data.get("construction", {})
 	var edge_build_time := 0.0
 	var node_lookup := _graph_node_map(source)
@@ -575,6 +642,11 @@ static func calculate_graph(hull: Dictionary, source, components: Dictionary, co
 	var usable_fuel := float(network.get("usable_fuel", 0.0))
 	var weighted_isp := float(network.get("weighted_isp", 0.0))
 	var delta_v := ResourceNetworkScript.compute_delta_v(total_mass, usable_fuel, weighted_isp, data)
+	var live_warnings: Array = (network.get("warnings", []) as Array).duplicate()
+	if systems_enabled and weapons.size() > 0 and online_weapon_count == 0:
+		if not live_warnings.has("No powered weapons online."):
+			live_warnings.append("No powered weapons online.")
+	var live_link_states: Dictionary = live_result.get("link_states", {}) if live_result.get("link_states", {}) is Dictionary else {}
 	var connectivity_summary := {
 		"power_consumer_count": int(network.get("power_consumer_count", 0)),
 		"powered_consumer_count": int(network.get("powered_consumer_count", 0)),
@@ -586,7 +658,12 @@ static func calculate_graph(hull: Dictionary, source, components: Dictionary, co
 		"adjacent_connection_count": (network.get("adjacent_connections", []) as Array).size(),
 		"active_link_count": (network.get("active_links", []) as Array).size(),
 		"blocked_link_count": (network.get("blocked_links", []) as Array).size(),
-		"warning_count": (network.get("warnings", []) as Array).size()
+		"live_active_link_count": _count_state(live_link_states, "active"),
+		"live_blocked_link_count": _count_state(live_link_states, "blocked"),
+		"live_orphaned_link_count": _count_state(live_link_states, "orphaned"),
+		"online_module_count": assigned_modules.size() - offline_modules.size(),
+		"offline_module_count": offline_modules.size(),
+		"warning_count": live_warnings.size()
 	}
 	return {
 		"graph_mode": true,
@@ -609,14 +686,27 @@ static func calculate_graph(hull: Dictionary, source, components: Dictionary, co
 		"module_count": slots_filled,
 		"weapons": weapons,
 		"weapon_count": weapons.size(),
+		"online_weapon_count": online_weapon_count,
 		"weapon_dps": weapon_dps,
 		"weapon_effective_dps": weapon_effective_dps,
+		"installed_weapon_dps": installed_weapon_dps,
+		"installed_weapon_effective_dps": installed_weapon_effective_dps,
 		"max_weapon_range": max_weapon_range,
+		"installed_max_weapon_range": installed_max_weapon_range,
 		"average_traversal_deg_per_sec": average_traversal,
 		"fixed_mount_count": fixed_mount_count,
 		"turret_mount_count": turret_mount_count,
 		"sensor_range": maxf(110.0, max_weapon_range + 30.0),
+		"installed_sensor_range": maxf(110.0, installed_max_weapon_range + 30.0),
 		"average_accuracy": average_accuracy,
+		"installed_average_accuracy": installed_average_accuracy,
+		"module_states": live_module_states.duplicate(true),
+		"link_states": live_link_states.duplicate(true),
+		"supplies": (live_result.get("supplies", {}) as Dictionary).duplicate(true),
+		"offline_modules": offline_modules.duplicate(),
+		"offline_module_count": offline_modules.size(),
+		"online_module_count": assigned_modules.size() - offline_modules.size(),
+		"live_evaluation": live_result.duplicate(true),
 		"mass": total_mass,
 		"base_mass": 0.0,
 		"edge_mass": float(load_result.get("edge_mass", 0.0)),
@@ -625,10 +715,23 @@ static func calculate_graph(hull: Dictionary, source, components: Dictionary, co
 		"link_mass": float(load_result.get("link_mass", 0.0)),
 		"thrust": thrust,
 		"thrust_vector": thrust_vector,
+		"installed_thrust": installed_thrust,
+		"installed_thrust_vector": installed_thrust_vector,
 		"thrust_to_mass_ratio": thrust_to_mass_ratio,
 		"twr": twr,
+		"installed_twr": installed_twr,
 		"max_speed": max_speed,
+		"installed_max_speed": installed_max_speed,
 		"turn_rate": turn_rate,
+		"installed_turn_rate": installed_turn_rate,
+		"range_bonus": range_bonus,
+		"accuracy_bonus": accuracy_bonus,
+		"turn_rate_bonus": turn_rate_bonus,
+		"shield_regen_bonus": shield_regen_bonus,
+		"installed_range_bonus": installed_range_bonus,
+		"installed_accuracy_bonus": installed_accuracy_bonus,
+		"installed_turn_rate_bonus": installed_turn_rate_bonus,
+		"installed_shield_regen_bonus": installed_shield_regen_bonus,
 		"power_generated": power_generated,
 		"power_used": power_used,
 		"power_balance": power_balance,
@@ -642,7 +745,10 @@ static func calculate_graph(hull: Dictionary, source, components: Dictionary, co
 		"defense_facings": defense_facings,
 		"shield_capacity": shield_capacity,
 		"shield_regen": effective_shield_regen,
+		"installed_shield_capacity": installed_shield_capacity,
+		"installed_shield_regen": installed_shield_regen,
 		"hull_repair": hull_repair,
+		"installed_hull_repair": installed_hull_repair,
 		"cost": total_cost,
 		"link_cost": float(load_result.get("link_cost", 0.0)),
 		"build_time": total_build_time,
@@ -654,7 +760,7 @@ static func calculate_graph(hull: Dictionary, source, components: Dictionary, co
 		"weighted_isp": weighted_isp,
 		"delta_v": delta_v,
 		"connectivity": connectivity_summary,
-		"resource_warnings": (network.get("warnings", []) as Array).duplicate(),
+		"resource_warnings": live_warnings,
 		"load_result": load_result,
 		"edge_results": load_result.get("edge_results", []),
 		"max_stress_ratio": float(load_result.get("max_stress_ratio", 0.0)),
@@ -725,6 +831,8 @@ static func validate_graph(hull: Dictionary, stats: Dictionary, source, shipbuil
 		warnings.append("Low thrust-to-mass ratio. The ship will be very slow.")
 	if int(stats.get("panel_count", 0)) == 0:
 		warnings.append("No hull panels installed. Armor is limited to mounted armor modules.")
+	if weapon_count > 0 and int(stats.get("online_weapon_count", weapon_count)) == 0 and not warnings.has("No powered weapons online."):
+		warnings.append("No powered weapons online.")
 	for raw_warning in stats.get("resource_warnings", []):
 		var warning := str(raw_warning)
 		if not warning.is_empty() and not warnings.has(warning):
@@ -740,6 +848,13 @@ static func validate_graph(hull: Dictionary, stats: Dictionary, source, shipbuil
 		"connectivity": connectivity,
 		"resource_connectivity": stats.get("connectivity", {})
 	}
+
+static func _count_state(entries: Dictionary, state_name: String) -> int:
+	var count := 0
+	for key in entries.keys():
+		if str(entries[key]) == state_name:
+			count += 1
+	return count
 
 static func _graph_array(source, key: String) -> Array:
 	if source == null:

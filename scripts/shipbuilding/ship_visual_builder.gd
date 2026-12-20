@@ -60,6 +60,8 @@ static func build(parent: Node3D, options: Dictionary) -> Dictionary:
 	var show_networks := bool(options.get("show_networks", false))
 	var show_silhouette := bool(options.get("silhouette", false))
 	var panel_states: Dictionary = options.get("panel_states", {}) if options.get("panel_states", {}) is Dictionary else {}
+	var module_online: Dictionary = options.get("module_online", {}) if options.get("module_online", {}) is Dictionary else {}
+	var live_link_states: Dictionary = options.get("link_states", {}) if options.get("link_states", {}) is Dictionary else {}
 	var impact_fx_config: Dictionary = combat_config.get("impact_fx", {}) if combat_config.get("impact_fx", {}) is Dictionary else {}
 	var scorch_config: Dictionary = impact_fx_config.get("scorch", {}) if impact_fx_config.get("scorch", {}) is Dictionary else {}
 	var visuals: Dictionary = MaterialLibraryScript.load_config(config).get("visuals", {})
@@ -139,17 +141,18 @@ static func build(parent: Node3D, options: Dictionary) -> Dictionary:
 				continue
 			var selected := selection_type == "module" and selection_id == module_id
 			var hovered := hover_type == "module" and hover_id == module_id
-			_apply_tint_state(holder, selected, hovered, visuals)
+			var module_is_online := bool(module_online.get(module_id, true))
+			_apply_module_tint(holder, selected, hovered, module_is_online, visuals)
 			root.add_child(holder)
 			result["module_nodes"][module_id] = holder
-			result["signatures"]["module:" + module_id] = _module_signature(module, ordinal, selected, hovered, team_color)
+			result["signatures"]["module:" + module_id] = _module_signature(module, ordinal, selected, hovered, team_color, module_is_online)
 			result["counts"]["modules"] = int(result["counts"]["modules"]) + 1
 			result["rebuilt"] = int(result["rebuilt"]) + 1
 			if str(module.get("category", "")) == "weapon":
 				result["weapon_pivots"][module_id] = holder.get_meta("pivot_info", {})
 
 	if show_networks and not components.is_empty():
-		for entry in _link_entries(design, components, config, offset):
+		for entry in _link_entries(design, components, config, offset, live_link_states):
 			_expand_link_bounds(result, entry)
 			var link_holder := _build_link(entry, material_cache)
 			if link_holder == null:
@@ -233,6 +236,8 @@ static func refresh(parent: Node3D, previous: Dictionary, options: Dictionary) -
 	var show_networks := bool(options.get("show_networks", false))
 	var show_silhouette := bool(options.get("silhouette", false))
 	var panel_states: Dictionary = options.get("panel_states", {}) if options.get("panel_states", {}) is Dictionary else {}
+	var module_online: Dictionary = options.get("module_online", {}) if options.get("module_online", {}) is Dictionary else {}
+	var live_link_states: Dictionary = options.get("link_states", {}) if options.get("link_states", {}) is Dictionary else {}
 	var impact_fx_config: Dictionary = combat_config.get("impact_fx", {}) if combat_config.get("impact_fx", {}) is Dictionary else {}
 	var scorch_config: Dictionary = impact_fx_config.get("scorch", {}) if impact_fx_config.get("scorch", {}) is Dictionary else {}
 	var visuals: Dictionary = MaterialLibraryScript.load_config(config).get("visuals", {})
@@ -315,13 +320,14 @@ static func refresh(parent: Node3D, previous: Dictionary, options: Dictionary) -
 			_expand_module_bounds(result, module, offset)
 			var selected := selection_type == "module" and selection_id == module_id
 			var hovered := hover_type == "module" and hover_id == module_id
-			var signature := _module_signature(module, ordinal, selected, hovered, team_color)
+			var module_is_online := bool(module_online.get(module_id, true))
+			var signature := _module_signature(module, ordinal, selected, hovered, team_color, module_is_online)
 			var holder = _take_reusable_holder(previous_modules.get(module_id, null), str(previous_signatures.get("module:" + module_id, "")), signature, root)
 			if holder == null:
 				holder = _build_module(module, ordinal, visuals, detail, team_color, offset, material_cache)
 				if holder == null:
 					continue
-				_apply_tint_state(holder, selected, hovered, visuals)
+				_apply_module_tint(holder, selected, hovered, module_is_online, visuals)
 				root.add_child(holder)
 				result["rebuilt"] = int(result["rebuilt"]) + 1
 			else:
@@ -335,7 +341,7 @@ static func refresh(parent: Node3D, previous: Dictionary, options: Dictionary) -
 
 	var previous_links: Dictionary = previous.get("link_nodes", {})
 	if show_networks and not components.is_empty():
-		for entry in _link_entries(design, components, config, offset):
+		for entry in _link_entries(design, components, config, offset, live_link_states):
 			_expand_link_bounds(result, entry)
 			var link_id := str(entry.get("id", ""))
 			var signature := str(entry.get("signature", ""))
@@ -440,7 +446,7 @@ static func _expand_link_bounds(result: Dictionary, entry: Dictionary) -> void:
 		_expand_bounds(result, point - Vector3.ONE * width)
 		_expand_bounds(result, point + Vector3.ONE * width)
 
-static func _link_entries(design, components: Dictionary, config: Dictionary, offset: Vector3) -> Array[Dictionary]:
+static func _link_entries(design, components: Dictionary, config: Dictionary, offset: Vector3, live_link_states: Dictionary = {}) -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
 	if design == null or components.is_empty():
 		return result
@@ -470,6 +476,8 @@ static func _link_entries(design, components: Dictionary, config: Dictionary, of
 		if link_id.is_empty():
 			continue
 		var blocked := bool(raw_entry.get("blocked", false))
+		if live_link_states.has(link_id):
+			blocked = str(live_link_states.get(link_id, "active")) != "active"
 		var resource_type := str(raw_link.get("resource_type", "power"))
 		var points: Array[Vector3] = []
 		for raw_point in raw_link.get("path", []):
@@ -539,6 +547,16 @@ static func _apply_tint_state(holder: Node3D, selected: bool, hovered: bool, vis
 	elif hovered:
 		tint_holder(holder, PaletteData.color("ship.hover"), 0.9)
 
+static func _apply_module_tint(holder: Node3D, selected: bool, hovered: bool, module_online: bool, visuals: Dictionary) -> void:
+	if holder == null:
+		return
+	if selected:
+		tint_holder(holder, _selection_color(visuals), float(visuals.get("selection", {}).get("emission", 1.0)))
+	elif hovered:
+		tint_holder(holder, PaletteData.color("ship.hover"), 0.9)
+	elif not module_online:
+		tint_holder(holder, PaletteData.color("ship.mount.offline"), 0.35)
+
 static func _take_reusable_holder(old_holder, old_signature: String, new_signature: String, root: Node3D):
 	if old_holder is Node3D and is_instance_valid(old_holder) and (old_holder as Node3D).get_parent() == root and old_signature == new_signature:
 		return old_holder
@@ -586,7 +604,7 @@ static func _panel_signature(metric: Dictionary, centroid: Vector3, selected: bo
 	])
 	return "|".join(parts)
 
-static func _module_signature(module: Dictionary, ordinal: int, selected: bool, hovered: bool, team_color) -> String:
+static func _module_signature(module: Dictionary, ordinal: int, selected: bool, hovered: bool, team_color, module_online: bool = true) -> String:
 	var component: Dictionary = module.get("component", {})
 	var parts := PackedStringArray([
 		str(module.get("id", "")),
@@ -601,7 +619,8 @@ static func _module_signature(module: Dictionary, ordinal: int, selected: bool, 
 		str(ordinal),
 		str(component.get("damage", 0.0)),
 		_state_signature(selected, hovered),
-		str(team_color)
+		str(team_color),
+		str(module_online)
 	])
 	return "|".join(parts)
 
