@@ -4418,6 +4418,19 @@ func _run_roster_runtime_checks(main) -> void:
 		and str(quick_battle._player_fleet_name) == str(quick_config.get("player_fleet_name", "")),
 		"Quick Battle launches the data-driven stock fleet matchup at the default mode size."
 	)
+	quick_battle.advance_simulation(4.0)
+	var quick_player_shots := 0
+	var quick_enemy_shots := 0
+	for raw_player_ship in quick_battle._player_ships:
+		for mount in (raw_player_ship as ShipController).mount_components:
+			quick_player_shots += mount.total_shots
+	for raw_enemy_ship in quick_battle._enemy_ships:
+		for mount in (raw_enemy_ship as ShipController).mount_components:
+			quick_enemy_shots += mount.total_shots
+	_check(
+		quick_player_shots > 0 and quick_enemy_shots > 0,
+		"Quick Battle stock fleets engage and exchange fire instead of holding out-of-arc deck mounts."
+	)
 	quick_battle._on_menu_pressed()
 	RosterStore.remember_design(created_id)
 	RosterStore.remember_fleet(player_fleet_id)
@@ -5386,10 +5399,26 @@ func _scenario_structural_severing_detachment(main) -> void:
 		for raw_section in sections_snapshot:
 			raw_section.apply_damage(raw_section.hull_max + 1.0)
 		_check(sections_snapshot.size() >= 2 and battle.get_detached_sections().is_empty(), "Detached sections can be destroyed separately from their parent ship.")
+	target.velocity = Vector3(3.0, 0.0, -2.0)
+	target.angular_velocity = Vector3(0.0, 0.2, 0.0)
 	target.apply_damage(999999.0, target.global_position, Vector3.ZERO, "kinetic")
 	_check(
 		not target.alive and battle._enemy_ships.size() == 1 and not battle._finished,
 		"Destroying the core section ends that ship while victory waits on the remaining hostile fleet."
+	)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var wrecks: Array = battle.get_wrecks()
+	var wreck = wrecks[0] if not wrecks.is_empty() else null
+	var wreck_state: Dictionary = wreck.get_debug_state() if wreck != null else {}
+	_check(
+		wreck != null and wreck is Node3D and wreck.is_in_group("wrecks")
+		and wreck.get_parent() == battle._world and not wreck.is_in_group("combat_ships")
+		and not is_instance_valid(target) and bool(wreck_state.get("has_visual_root", false))
+		and bool(wreck_state.get("visual_visible", false))
+		and (wreck_state.get("velocity", Vector3.ZERO) as Vector3).length() > 0.1
+		and (wreck_state.get("angular_velocity", Vector3.ZERO) as Vector3).length() > 0.05,
+		"Destroying a ship leaves persistent drifting wreckage in the world after the combat ship is freed."
 	)
 
 func _scenario_structural_subsystem_loss(main) -> void:

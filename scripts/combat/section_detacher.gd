@@ -10,6 +10,7 @@ const SkeletonGraphScript = preload("res://scripts/shipbuilding/skeleton_graph.g
 const ModuleMountSystemScript = preload("res://scripts/shipbuilding/module_mount_system.gd")
 const PanelSystemScript = preload("res://scripts/shipbuilding/panel_system.gd")
 const DetachedSectionScript = preload("res://scripts/combat/detached_section.gd")
+const WreckageScript = preload("res://scripts/combat/wreckage.gd")
 const ShipVisualBuilderScript = preload("res://scripts/shipbuilding/ship_visual_builder.gd")
 
 var _world: Node3D
@@ -19,6 +20,8 @@ var _detachment_config: Dictionary = {}
 var _shipbuilding_config: Dictionary = {}
 var _components: Dictionary = {}
 var _sections: Array = []
+var _wrecks: Array = []
+var _wreck_counter: int = 0
 
 func setup(world: Node3D, combat_config: Dictionary, shipbuilding_config: Dictionary, components: Dictionary) -> void:
 	_world = world
@@ -159,6 +162,77 @@ func _build_visuals(body: RigidBody3D, design, pivot_local: Vector3, team: int, 
 
 func _on_section_destroyed(section) -> void:
 	_sections.erase(section)
+
+func spawn_wreckage(parent_ship) -> Node3D:
+	if _world == null or parent_ship == null or not is_instance_valid(parent_ship):
+		return null
+	var parent_basis: Basis = parent_ship.global_transform.basis.orthonormalized()
+	var source_key := str(parent_ship._telemetry_id()) if parent_ship.has_method("_telemetry_id") else str(parent_ship.get_instance_id())
+	var visual_root = null
+	if parent_ship.has_method("take_visual_root_for_wreckage"):
+		visual_root = parent_ship.take_visual_root_for_wreckage()
+	var simulation: Dictionary = _combat_config.get("simulation", {}) if _combat_config.get("simulation", {}) is Dictionary else {}
+	_wreck_counter += 1
+	var wreck := WreckageScript.new()
+	wreck.name = "Wreckage_%d" % _wreck_counter
+	_world.add_child(wreck)
+	wreck.global_transform = Transform3D(parent_basis, parent_ship.global_position)
+	wreck.configure(
+		parent_ship.velocity,
+		parent_ship.angular_velocity,
+		{
+			"half_x": float(simulation.get("arena_half_x", 0.0)),
+			"half_z": float(simulation.get("arena_half_z", 0.0))
+		},
+		_detachment_config,
+		{
+			"ship_key": source_key,
+			"display_name": str(parent_ship.display_name),
+			"team": int(parent_ship.team)
+		}
+	)
+	if visual_root != null and is_instance_valid(visual_root):
+		wreck.set_visual_root(visual_root)
+	else:
+		_build_wreckage_visuals(wreck, parent_ship)
+	wreck.add_to_group("wrecks")
+	_wrecks.append(wreck)
+	return wreck
+
+func _build_wreckage_visuals(wreck, parent_ship) -> void:
+	var design = parent_ship.design
+	if design == null:
+		return
+	var team_color := ShipVisualBuilderScript.team_color(_shipbuilding_config, int(parent_ship.team))
+	var panel_states: Dictionary = {}
+	if parent_ship.structural_state is Dictionary:
+		var raw_panels = parent_ship.structural_state.get("panel_state", {})
+		if raw_panels is Dictionary:
+			panel_states = (raw_panels as Dictionary).duplicate(true)
+	var root := Node3D.new()
+	root.name = "WreckVisuals"
+	var result: Dictionary = ShipVisualBuilderScript.build(root, {
+		"design": design,
+		"config": _shipbuilding_config,
+		"combat_config": _combat_config,
+		"components": _components,
+		"detail": ShipVisualBuilderScript.DETAIL_FULL,
+		"team_color": team_color,
+		"panel_states": panel_states,
+		"name": "ShipVisuals",
+		"metrics": parent_ship.compiled.get("geometry", {}) if parent_ship.compiled is Dictionary else {}
+	})
+	if result.is_empty():
+		root.queue_free()
+		return
+	wreck.set_visual_root(root)
+
+func get_wrecks() -> Array:
+	var result: Array = []
+	for raw_wreck in _wrecks:
+		if raw_wreck != null and is_instance_valid(raw_wreck) and raw_wreck.alive:
+			result.append(raw_wreck)
+	return result
 
 func get_sections() -> Array:
 	var result: Array = []

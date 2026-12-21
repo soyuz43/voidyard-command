@@ -944,7 +944,8 @@ static func _build_module(module: Dictionary, ordinal: int, visuals: Dictionary,
 	var graph_basis: Basis = module.get("basis", Basis.IDENTITY)
 	var holder := Node3D.new()
 	holder.name = "Module_%s" % str(module.get("id", ""))
-	holder.transform = Transform3D(_combat_basis_from_graph(graph_basis), center - offset)
+	var holder_basis := _combat_basis_from_graph(graph_basis)
+	holder.transform = Transform3D(holder_basis, center - offset)
 	var shape := str(spec.get("shape", "slab"))
 	var pivot_info := {}
 	match shape:
@@ -981,11 +982,14 @@ static func _build_module(module: Dictionary, ordinal: int, visuals: Dictionary,
 			holder.add_child(pivot)
 			var barrel_length := maxf(size.z * 0.64, size.z * 0.34)
 			var barrel := _add_box(pivot, Vector3(size.x * 0.28, maxf(size.y * 0.30, 0.05), barrel_length), Transform3D(Basis.IDENTITY, Vector3(0.0, 0.0, -barrel_length * 0.42)), material)
-			# The holder already carries the mount-normal orientation, so the pivot's
-			# own rest basis is identity and callers can apply aim rotation directly.
+			# The holder carries the mount-normal placement, while the pivot's rest
+			# basis points the barrel along the combat aim forward. Top/bottom deck
+			# mounts aim horizontally (ship-forward) instead of straight up.
+			var combat_normal: Vector3 = module.get("combat_normal", Vector3(0.0, 0.0, -1.0))
+			var aim_basis := ModuleMountSystem.basis_for_forward(ModuleMountSystem.aim_forward_for_normal(combat_normal))
 			pivot_info = {
 				"pivot": pivot,
-				"base_basis": Basis.IDENTITY,
+				"base_basis": holder_basis.inverse() * aim_basis,
 				"muzzle_offset": Vector3(0.0, 0.0, -barrel_length * 0.92),
 				"base_node": base,
 				"barrel_node": barrel,
