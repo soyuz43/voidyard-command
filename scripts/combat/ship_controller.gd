@@ -1264,11 +1264,28 @@ func _update_mount_visual(mount_index: int, mount: MountComponentScript) -> void
 	var base_basis: Basis = _mount_base_bases.get(visual_index, Basis.IDENTITY)
 	pivot.basis = base_basis * Basis.from_euler(Vector3(mount.current_pitch, -mount.current_yaw, 0.0))
 
+func take_visual_root_for_wreckage() -> Node3D:
+	var root := _ship_visual_root
+	_ship_visual_root = null
+	_mount_pivots.clear()
+	_mount_base_bases.clear()
+	_mount_muzzle_offsets.clear()
+	_mount_local_origins.clear()
+	_mount_base_visuals_by_module.clear()
+	_engine_visuals_by_module.clear()
+	if root != null and is_instance_valid(root):
+		if root.get_parent() == self:
+			remove_child(root)
+		return root
+	return null
+
 func _die() -> void:
 	if not alive:
 		return
 	alive = false
 	_telemetry().record_kill(_telemetry_id(), _simulation_time())
+	if section_detacher != null and section_detacher.has_method("spawn_wreckage"):
+		section_detacher.spawn_wreckage(self)
 	velocity = Vector3.ZERO
 	angular_velocity = Vector3.ZERO
 	order_queue.clear()

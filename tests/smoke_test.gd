@@ -1370,7 +1370,7 @@ func _run_graph_structure_checks(hulls: Array, components: Dictionary, combat: D
 	mount_component.setup(weapon, combat.get("fire_control", {}))
 	var up_basis: Basis = ModuleMountSystemScript.basis_for_forward(Vector3.UP)
 	var down_basis: Basis = ModuleMountSystemScript.basis_for_forward(Vector3.DOWN)
-	_check(mount_component.is_direction_in_arc(Vector3.UP), "A vertical hardpoint rotates its firing-arc frame to match the mount normal.")
+	_check(mount_component.is_direction_in_arc(Vector3.FORWARD) and not mount_component.is_direction_in_arc(Vector3.UP), "A vertical deck hardpoint aims horizontally along ship-forward so planar combat targets stay inside its firing arc.")
 	_check((up_basis * Vector3.FORWARD).distance_to(Vector3.UP) < 0.001 and (down_basis * Vector3.FORWARD).distance_to(Vector3.DOWN) < 0.001, "Mount orientation bases are valid for vertical normals.")
 
 	_check(MaterialLibraryScript.classify_stress("steel", 0.39, shipbuilding) == "safe" and MaterialLibraryScript.classify_stress("steel", 0.4, shipbuilding) == "marginal", "Steel stress below the endurance threshold is safe and at the threshold is marginal.")

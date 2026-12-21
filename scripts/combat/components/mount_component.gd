@@ -55,6 +55,7 @@ func setup(p_spec: Dictionary, fire_control: Dictionary) -> void:
 	elif raw_mount_normal is Vector3:
 		mount_forward = raw_mount_normal
 	mount_forward = mount_forward.normalized() if mount_forward.length_squared() > 0.000001 else Vector3(0.0, 0.0, -1.0)
+	mount_forward = ModuleMountSystem.aim_forward_for_normal(mount_forward)
 	mount_basis = ModuleMountSystem.basis_for_forward(mount_forward)
 	cooldown_state_time = maxf(float(fire_control.get("cooldown_state_time", 0.0)), 0.0)
 	fire_interval = 1.0 / maxf(float(spec.get("fire_rate", 0.0)), 0.001)

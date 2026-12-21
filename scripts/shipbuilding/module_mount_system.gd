@@ -716,6 +716,17 @@ static func basis_for_forward(forward: Vector3) -> Basis:
 		up = Vector3.FORWARD
 	return Basis.looking_at(direction, up)
 
+## Vertical surface normals (top/bottom deck hardpoints) describe the mounting
+## axis, not the resting gun direction. Combat is planar, so those mounts aim
+## along ship-forward in their horizontal firing plane instead of straight up.
+static func aim_forward_for_normal(normal: Vector3) -> Vector3:
+	if normal.length_squared() <= 0.000001:
+		return Vector3.FORWARD
+	var direction := normal.normalized()
+	if absf(direction.y) > 0.99:
+		return Vector3.FORWARD
+	return direction
+
 static func supported_normal_faces(config: Dictionary = {}) -> Array[String]:
 	var result: Array[String] = []
 	for raw in MaterialLibrary.load_config(config).get("mount_normal_options", []):

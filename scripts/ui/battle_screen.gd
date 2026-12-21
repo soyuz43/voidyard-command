@@ -1287,6 +1287,11 @@ func get_detached_sections() -> Array:
 		return []
 	return _section_detacher.get_sections()
 
+func get_wrecks() -> Array:
+	if _section_detacher == null:
+		return []
+	return _section_detacher.get_wrecks()
+
 func get_hover_text() -> String:
 	return _hover_text
 
