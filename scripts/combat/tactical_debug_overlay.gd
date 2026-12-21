@@ -4,6 +4,7 @@ extends Node3D
 const MountComponentScript = preload("res://scripts/combat/components/mount_component.gd")
 const OrderQueueComponentScript = preload("res://scripts/combat/components/order_queue_component.gd")
 const StructuralCombatScript = preload("res://scripts/combat/structural_combat.gd")
+const PressureSystemScript = preload("res://scripts/combat/pressure_system.gd")
 
 var debug_enabled: bool = false
 var _battle = null
@@ -15,6 +16,19 @@ var _debug_instance: MeshInstance3D
 var _order_instance: MeshInstance3D
 var _debug_material: StandardMaterial3D
 var _order_material: StandardMaterial3D
+var _compartment_config: Dictionary = {}
+var _compartment_mesh: ImmediateMesh
+var _compartment_instance: MeshInstance3D
+var _compartment_material: StandardMaterial3D
+var _compartment_labels_root: Node3D
+var _compartment_label_signature: String = ""
+var _compartment_debug_state: Dictionary = {
+	"compartments": 0,
+	"openings": 0,
+	"arrows": 0,
+	"labels": [],
+	"pressure_range": [0.0, 0.0]
+}
 
 func setup(p_battle) -> void:
 	_battle = p_battle
@@ -22,7 +36,10 @@ func setup(p_battle) -> void:
 		var combat: Dictionary = _battle.get_combat_config()
 		_debug_config = combat.get("debug", {})
 		_structural_debug_config = combat.get("structural", {}).get("debug", {})
+		var pressure_cfg: Dictionary = combat.get("pressure", {}) if combat.get("pressure", {}) is Dictionary else {}
+		_compartment_config = pressure_cfg.get("debug", {}) if pressure_cfg.get("debug", {}) is Dictionary else {}
 	_debug_material = _make_line_material()
+	_compartment_material = _make_compartment_material()
 	_order_material = _make_line_material()
 	_debug_mesh = ImmediateMesh.new()
 	_order_mesh = ImmediateMesh.new()
@@ -36,6 +53,15 @@ func setup(p_battle) -> void:
 	_order_instance.material_override = _order_material
 	_order_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_order_instance)
+	_compartment_mesh = ImmediateMesh.new()
+	_compartment_instance = MeshInstance3D.new()
+	_compartment_instance.mesh = _compartment_mesh
+	_compartment_instance.material_override = _compartment_material
+	_compartment_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_compartment_instance.visible = false
+	add_child(_compartment_instance)
+	_compartment_labels_root = Node3D.new()
+	add_child(_compartment_labels_root)
 
 func _process(_delta: float) -> void:
 	refresh()
@@ -70,7 +96,10 @@ func refresh() -> void:
 			if not selected.has(ship):
 				_append_order_queue(order_lines, ship)
 		_append_structural_debug(debug_lines)
+		_append_compartment_debug(debug_lines)
 		_append_detached_sections(debug_lines)
+	else:
+		_hide_compartment_visuals()
 	_commit(_debug_instance, _debug_mesh, debug_lines)
 	_commit(_order_instance, _order_mesh, order_lines)
 
@@ -207,6 +236,202 @@ func _append_structural_debug(lines: Array) -> void:
 					var island_node: Dictionary = raw_island_node
 					var node_position: Vector3 = ship_transform * (island_node.get("position", Vector3.ZERO) as Vector3)
 					_diamond(lines, node_position, marker_radius, island_color)
+
+func _append_compartment_debug(lines: Array) -> void:
+	var third := _compartment_debug_state
+	third["compartments"] = 0
+	third["openings"] = 0
+	third["arrows"] = 0
+	third["labels"] = []
+	_compartment_mesh.clear_surfaces()
+	_compartment_instance.visible = false
+	if _compartment_labels_root == null:
+		return
+	var label_signature_parts := PackedStringArray()
+	var total_compartments := 0
+	var total_openings := 0
+	var arrow_count := 0
+	var min_pressure := INF
+	var max_pressure := -INF
+	var has_geometry := false
+	var fill_alpha := clampf(float(_compartment_config.get("fill_alpha", 0.16)), 0.0, 1.0)
+	var arrow_length := maxf(float(_compartment_config.get("arrow_length", 1.6)), 0.0)
+	var arrow_threshold := maxf(float(_compartment_config.get("arrow_threshold_flow", 0.01)), 0.0)
+	var low_color := _compartment_color("pressure_low_color", "debug.compartment.low")
+	var mid_color := _compartment_color("pressure_mid_color", "debug.compartment.mid")
+	var high_color := _compartment_color("pressure_high_color", "debug.compartment.high")
+	var leak_color := _compartment_color("leak_color", "debug.compartment.leak")
+	var label_color := _compartment_color("opening_label_color", "debug.compartment.label")
+	var label_nodes: Array[Label3D] = []
+	if _compartment_mesh.get_surface_count() == 0:
+		_compartment_mesh.clear_surfaces()
+	var started_surface := false
+	for node in get_tree().get_nodes_in_group("combat_ships"):
+		var ship := node as ShipController
+		if ship == null or not ship.alive or ship.structural_state.is_empty():
+			continue
+		var topology = ship.structural_state.get("compartments", {})
+		if not (topology is Dictionary) or not bool((topology as Dictionary).get("enabled", false)):
+			continue
+		var compartments: Dictionary = (topology as Dictionary).get("compartments", {})
+		if compartments.is_empty():
+			continue
+		var grid: Dictionary = (topology as Dictionary).get("grid", {}) if (topology as Dictionary).get("grid", {}) is Dictionary else {}
+		if grid.is_empty():
+			continue
+		var ship_transform := ship.global_transform
+		var nx := int(grid.get("nx", 0))
+		var ny := int(grid.get("ny", 0))
+		var cell_size := float(grid.get("cell_size", 1.0))
+		var origin: Vector3 = grid.get("origin", Vector3.ZERO)
+		var order: Array = (topology as Dictionary).get("order", [])
+		if not started_surface:
+			_compartment_mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+			started_surface = true
+		for raw_id in order:
+			var compartment_id := str(raw_id)
+			var comp = compartments.get(compartment_id, null)
+			if not (comp is Dictionary):
+				continue
+			total_compartments += 1
+			var pressure := float((comp as Dictionary).get("pressure", 0.0))
+			min_pressure = minf(min_pressure, pressure)
+			max_pressure = maxf(max_pressure, pressure)
+			var tint := _pressure_tint(pressure, low_color, mid_color, high_color)
+			tint.a = fill_alpha
+			for raw_cell in (comp as Dictionary).get("cells", []):
+				var index := int(raw_cell)
+				var ix := index % nx
+				var iy := (index / nx) % ny
+				var iz := index / (nx * ny)
+				var cell_min := Vector3(origin.x + float(ix) * cell_size, origin.y + float(iy) * cell_size, origin.z + float(iz) * cell_size)
+				_append_cell_fill(ship_transform, cell_min, cell_size, tint)
+				has_geometry = true
+		for raw_opening in PressureSystemScript.get_openings(ship.structural_state):
+			if not (raw_opening is Dictionary):
+				continue
+			var opening: Dictionary = raw_opening
+			if not str(opening.get("neighbor", "")).is_empty():
+				continue
+			var area := float(opening.get("area", 0.0))
+			if area <= 0.0001:
+				continue
+			total_openings += 1
+			var center_local: Vector3 = opening.get("center", Vector3.ZERO)
+			var normal_local: Vector3 = opening.get("outward_normal", Vector3.UP)
+			if normal_local.length_squared() <= 0.000001:
+				normal_local = Vector3.UP
+			normal_local = normal_local.normalized()
+			var center_world: Vector3 = ship_transform * center_local
+			var normal_world := (ship_transform.basis * normal_local).normalized()
+			var pressure := float(opening.get("pressure_kpa", 0.0))
+			var flow_rate := float(opening.get("flow_rate", 0.0))
+			if pressure > 0.01 and (flow_rate >= arrow_threshold or pressure > 0.5):
+				var scale := arrow_length * clampf(0.35 + flow_rate * 0.25, 0.45, 1.6)
+				_arrow(lines, center_world, center_world + normal_world * scale, leak_color)
+				arrow_count += 1
+			label_signature_parts.append("%s|%s|%.2f|%.2f|%.2f|%.2f|%.2f" % [
+				str(opening.get("compartment_id", "")), str(opening.get("panel_id", "")), area, center_world.x, center_world.y, center_world.z, pressure])
+			if label_signature_parts.size() <= 64:
+				var label := Label3D.new()
+				label.text = "%.2f m2" % area
+				label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+				label.no_depth_test = true
+				label.font_size = 32
+				label.pixel_size = 0.0026
+				label.modulate = label_color
+				label.outline_size = 6
+				label.position = center_world + normal_world * 0.42
+				label_nodes.append(label)
+	if started_surface:
+		_compartment_mesh.surface_end()
+	if has_geometry and fill_alpha > 0.0:
+		_compartment_instance.visible = true
+	var signature := "|".join(label_signature_parts)
+	if signature != _compartment_label_signature:
+		_compartment_label_signature = signature
+		for child in _compartment_labels_root.get_children():
+			child.queue_free()
+		for label in label_nodes:
+			_compartment_labels_root.add_child(label)
+	else:
+		for label in label_nodes:
+			if label != null and is_instance_valid(label):
+				label.free()
+	third["compartments"] = total_compartments
+	third["openings"] = total_openings
+	third["arrows"] = arrow_count
+	third["labels"] = []
+	for child in _compartment_labels_root.get_children():
+		if child is Label3D:
+			(third["labels"] as Array).append((child as Label3D).text)
+	if total_compartments > 0:
+		third["pressure_range"] = [min_pressure, max_pressure]
+	else:
+		third["pressure_range"] = [0.0, 0.0]
+
+func _append_cell_fill(transform: Transform3D, cell_min: Vector3, size: float, color: Color) -> void:
+	var x0 := cell_min.x
+	var y0 := cell_min.y
+	var z0 := cell_min.z
+	var x1 := x0 + size
+	var y1 := y0 + size
+	var z1 := z0 + size
+	var p000 := transform * Vector3(x0, y0, z0)
+	var p100 := transform * Vector3(x1, y0, z0)
+	var p110 := transform * Vector3(x1, y1, z0)
+	var p010 := transform * Vector3(x0, y1, z0)
+	var p001 := transform * Vector3(x0, y0, z1)
+	var p101 := transform * Vector3(x1, y0, z1)
+	var p111 := transform * Vector3(x1, y1, z1)
+	var p011 := transform * Vector3(x0, y1, z1)
+	_append_quad(p000, p100, p110, p010, color)
+	_append_quad(p001, p011, p111, p101, color)
+	_append_quad(p000, p001, p101, p100, color)
+	_append_quad(p010, p110, p111, p011, color)
+	_append_quad(p000, p010, p011, p001, color)
+	_append_quad(p100, p101, p111, p110, color)
+
+func _append_quad(a: Vector3, b: Vector3, c: Vector3, d: Vector3, color: Color) -> void:
+	_compartment_mesh.surface_set_color(color)
+	_compartment_mesh.surface_add_vertex(a)
+	_compartment_mesh.surface_set_color(color)
+	_compartment_mesh.surface_add_vertex(b)
+	_compartment_mesh.surface_set_color(color)
+	_compartment_mesh.surface_add_vertex(c)
+	_compartment_mesh.surface_set_color(color)
+	_compartment_mesh.surface_add_vertex(a)
+	_compartment_mesh.surface_set_color(color)
+	_compartment_mesh.surface_add_vertex(c)
+	_compartment_mesh.surface_set_color(color)
+	_compartment_mesh.surface_add_vertex(d)
+
+func _pressure_tint(pressure: float, low: Color, mid: Color, high: Color) -> Color:
+	var initial := 101.3
+	var config = _battle.get_combat_config() if _battle != null and _battle.has_method("get_combat_config") else {}
+	var pressure_cfg: Dictionary = (config as Dictionary).get("pressure", {}) if (config as Dictionary).get("pressure", {}) is Dictionary else {}
+	initial = maxf(float(pressure_cfg.get("initial_kpa", 101.3)), 0.001)
+	var ratio := clampf(pressure / initial, 0.0, 1.0)
+	if ratio <= 0.5:
+		return low.lerp(mid, ratio * 2.0)
+	return mid.lerp(high, (ratio - 0.5) * 2.0)
+
+func _compartment_color(config_key: String, fallback_token: String) -> Color:
+	var token := str(_compartment_config.get(config_key, "palette:" + fallback_token))
+	return PaletteData.resolve(token, PaletteData.color(fallback_token))
+
+func _hide_compartment_visuals() -> void:
+	if _compartment_mesh != null:
+		_compartment_mesh.clear_surfaces()
+	if _compartment_instance != null:
+		_compartment_instance.visible = false
+	if _compartment_labels_root != null:
+		for child in _compartment_labels_root.get_children():
+			child.visible = false
+	_compartment_label_signature = ""
+
+func get_compartment_debug_state() -> Dictionary:
+	return _compartment_debug_state.duplicate(true)
 
 func _append_detached_sections(lines: Array) -> void:
 	var scale := float(_structural_debug_config.get("detached_velocity_scale", 2.0))
@@ -369,6 +594,16 @@ func _mount_color(state: String) -> Color:
 
 func _flat(value: Vector3) -> Vector3:
 	return Vector3(value.x, 0.0, value.z)
+
+func _make_compartment_material() -> StandardMaterial3D:
+	var material := StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.vertex_color_use_as_albedo = true
+	material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	material.no_depth_test = true
+	material.render_priority = -1
+	return material
 
 func _make_line_material() -> StandardMaterial3D:
 	var material := StandardMaterial3D.new()

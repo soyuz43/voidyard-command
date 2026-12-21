@@ -17,6 +17,8 @@ const LoadSolverScript = preload("res://scripts/shipbuilding/load_solver.gd")
 const BlueprintSerializerScript = preload("res://scripts/shipbuilding/blueprint_serializer.gd")
 const StructuralCombatScript = preload("res://scripts/combat/structural_combat.gd")
 const StructuralGeometryScript = preload("res://scripts/combat/structural_geometry.gd")
+const CompartmentSystemScript = preload("res://scripts/combat/compartment_system.gd")
+const PressureSystemScript = preload("res://scripts/combat/pressure_system.gd")
 const CombatTelemetryScript = preload("res://scripts/combat/combat_telemetry.gd")
 const DebrisMathScript = preload("res://scripts/combat/debris_math.gd")
 const ShipVisualBuilderScript = preload("res://scripts/shipbuilding/ship_visual_builder.gd")
@@ -345,6 +347,7 @@ func _initialize() -> void:
 	_run_exposure_and_stock_checks(hulls, components, shipbuilding)
 	_run_resource_network_checks(hulls, components, combat, shipbuilding)
 	_run_live_systems_checks(hulls, components, combat, shipbuilding)
+	_run_pressure_checks(hulls, components, combat, shipbuilding)
 	_run_roster_formula_checks.call_deferred(hulls, components, combat, shipbuilding)
 
 func _run_visual_and_tuning_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
@@ -568,8 +571,10 @@ func _run_palette_and_dry_dock_checks(shipbuilding: Dictionary, components: Dict
 	var exceptions: Dictionary = guardrail.get("exceptions", {}) if guardrail.get("exceptions", {}) is Dictionary else {}
 
 	_check(
-		int(palette.get("schema_version", 0)) == 1 and colors.size() >= 198
+		int(palette.get("schema_version", 0)) == 1 and colors.size() >= 204
 		and colors.has("ship.mount.offline") and colors.has("fx.system.flicker") and colors.has("ui.badge.offline")
+		and colors.has("fx.debris.steel") and colors.has("fx.spark")
+		and colors.has("fx.vapor")
 		and colors.has("ui.accent") and colors.has("ship.team.player")
 		and colors.has("ship.team.enemy") and colors.has("ship.module.shield")
 		and colors.has("fx.debris.hot") and colors.has("fx.debris.steel")
@@ -2013,6 +2018,381 @@ func _resource_route_fixture() -> Dictionary:
 		],
 		{},
 		"bastion_frigate"
+	)
+
+func _pressure_volumetric_design(hull_id: String, components: Dictionary, shipbuilding: Dictionary):
+	var blueprint: Dictionary = HullTemplateGeneratorScript.generate_blueprint(hull_id, components)
+	return ShipDesignScript.from_dict(blueprint, shipbuilding)
+
+func _pressure_state_for(design, hull_id: String, hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> Dictionary:
+	var hull: Dictionary = _hull_by_id(hulls, hull_id)
+	var stats: Dictionary = ShipCalculatorScript.calculate_design(hull, design, components, combat, shipbuilding)
+	return StructuralCombatScript.initialize_state(design, stats.get("load_result", {}), shipbuilding, combat, hull, components)
+
+func _pressure_box_graph(prefix: String, hx: float, hy: float, hz: float, include_core: bool = false, module_type: String = "") -> Dictionary:
+	var nodes: Array = []
+	var edges: Array = []
+	var panels: Array = []
+	if include_core:
+		nodes.append({"id": "core", "pos": [0.0, 0.0, 0.0]})
+	if module_type != "":
+		pass
+	var top_a := {"id": prefix + "_top_a", "pos": [-hx, hy, 0.0]}
+	var top_b := {"id": prefix + "_top_b", "pos": [hx, hy, 0.0]}
+	var bot_a := {"id": prefix + "_bot_a", "pos": [-hx, -hy, 0.0]}
+	var bot_b := {"id": prefix + "_bot_b", "pos": [hx, -hy, 0.0]}
+	var sp_a := {"id": prefix + "_sp_a", "pos": [-hx, 0.0, hz]}
+	var sp_b := {"id": prefix + "_sp_b", "pos": [hx, 0.0, hz]}
+	var sn_a := {"id": prefix + "_sn_a", "pos": [-hx, 0.0, -hz]}
+	var sn_b := {"id": prefix + "_sn_b", "pos": [hx, 0.0, -hz]}
+	var bp_a := {"id": prefix + "_bp_a", "pos": [hx, 0.0, -hz]}
+	var bp_b := {"id": prefix + "_bp_b", "pos": [hx, 0.0, hz]}
+	var bs_a := {"id": prefix + "_bs_a", "pos": [-hx, 0.0, -hz]}
+	var bs_b := {"id": prefix + "_bs_b", "pos": [-hx, 0.0, hz]}
+	nodes.append_array([top_a, top_b, bot_a, bot_b, sp_a, sp_b, sn_a, sn_b, bp_a, bp_b, bs_a, bs_b])
+	var defs: Array = [
+		[top_a, top_b, "+y", 2.0 * hz], [bot_a, bot_b, "-y", 2.0 * hz],
+		[sp_a, sp_b, "+z", 2.0 * hy], [sn_a, sn_b, "-z", 2.0 * hy],
+		[bp_a, bp_b, "+x", 2.0 * hy], [bs_a, bs_b, "-x", 2.0 * hy]
+	]
+	var edge_index := 0
+	var panel_index := 0
+	for raw_def in defs:
+		var entry: Array = raw_def
+		var edge_id := "%s_e%d" % [prefix, edge_index]
+		edge_index += 1
+		edges.append({"id": edge_id, "a": str((entry[0] as Dictionary).id), "b": str((entry[1] as Dictionary).id), "material": "steel", "girder_type": "i_beam", "section_rating": 0.0})
+		panels.append({"id": "%s_p%d" % [prefix, panel_index], "edge": edge_id, "face": str(entry[2]), "material": "steel", "thickness": 0.05, "span": float(entry[3]), "shell": true})
+		panel_index += 1
+	return {"nodes": nodes, "edges": edges, "panels": panels}
+
+func _pressure_box_design(components: Dictionary, shipbuilding: Dictionary, double_hull: bool = false):
+	var graph := {
+		"version": 4,
+		"hull_class": "bastion_frigate",
+		"grid_unit": 0.5,
+		"nodes": [{"id": "core", "pos": [0.0, 0.0, 0.0]}],
+		"edges": [],
+		"panels": [],
+		"modules": [{"id": "m000", "node": "core", "type": "fusion_core", "normal": [0.0, 1.0, 0.0]}],
+		"links": [],
+		"fatigue": {}
+	}
+	var outer := _pressure_box_graph("o", 6.0, 2.0, 4.0)
+	(graph["nodes"] as Array).append_array(outer["nodes"])
+	(graph["edges"] as Array).append_array(outer["edges"])
+	(graph["panels"] as Array).append_array(outer["panels"])
+	if double_hull:
+		var inner := _pressure_box_graph("i", 2.0, 1.0, 1.5)
+		(graph["nodes"] as Array).append_array(inner["nodes"])
+		(graph["edges"] as Array).append_array(inner["edges"])
+		(graph["panels"] as Array).append_array(inner["panels"])
+	var host_nodes: Array = []
+	for raw_node in graph["nodes"]:
+		if raw_node is Dictionary and not str((raw_node as Dictionary).get("id", "")).begins_with("core"):
+			if str((raw_node as Dictionary).get("id", "")).ends_with("_a"):
+				host_nodes.append(str((raw_node as Dictionary).get("id", "")))
+	var connect_index := 0
+	for node_id in host_nodes:
+		(graph["edges"] as Array).append({"id": "c_%d" % connect_index, "a": "core", "b": node_id, "material": "steel", "girder_type": "truss_strut", "section_rating": 0.0})
+		connect_index += 1
+	return ShipDesignScript.from_dict(graph, shipbuilding)
+
+func _pressure_compartment_signature(state: Dictionary) -> String:
+	var topology: Dictionary = state.get("compartments", {})
+	var parts := PackedStringArray()
+	for raw_id in topology.get("order", []):
+		var comp_id := str(raw_id)
+		var comp: Dictionary = (topology.get("compartments", {}) as Dictionary).get(comp_id, {})
+		var boundary_ids := PackedStringArray()
+		for raw_boundary in comp.get("boundaries", []):
+			if raw_boundary is Dictionary:
+				boundary_ids.append(str((raw_boundary as Dictionary).get("panel_id", "")))
+		parts.append("%s:V=%.3f:P=%.3f:seed=%s:mods=%s:cells=%d:bnd=%s" % [
+			comp_id, float(comp.get("volume", 0.0)), float(comp.get("pressure", 0.0)),
+			str(bool(comp.get("seeded", false))), str(comp.get("module_ids", [])),
+			(comp.get("cells", []) as Array).size(), ",".join(boundary_ids)])
+	return "|".join(parts)
+
+func _pressure_largest_external_panel(state: Dictionary, compartment_id: String, smallest: bool = false) -> Dictionary:
+	var comp: Dictionary = state.get("compartments", {}).get("compartments", {}).get(compartment_id, {})
+	var best: Dictionary = {}
+	var best_area := -1.0 if not smallest else INF
+	for raw_boundary in comp.get("boundaries", []):
+		if not (raw_boundary is Dictionary):
+			continue
+		var boundary: Dictionary = raw_boundary
+		if not str(boundary.get("neighbor", "")).is_empty():
+			continue
+		var area := float(boundary.get("area", 0.0))
+		if (not smallest and area > best_area) or (smallest and area < best_area):
+			best_area = area
+			best = boundary
+	return best
+
+func _run_pressure_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
+	var pressure_cfg: Dictionary = combat.get("pressure", {}) if combat.get("pressure", {}) is Dictionary else {}
+	var explosive_cfg: Dictionary = pressure_cfg.get("explosive", {}) if pressure_cfg.get("explosive", {}) is Dictionary else {}
+	var shock_cfg: Dictionary = pressure_cfg.get("shock", {}) if pressure_cfg.get("shock", {}) is Dictionary else {}
+	var load_cfg: Dictionary = pressure_cfg.get("pressure_load", {}) if pressure_cfg.get("pressure_load", {}) is Dictionary else {}
+	var fx_cfg: Dictionary = pressure_cfg.get("fx", {}) if pressure_cfg.get("fx", {}) is Dictionary else {}
+	_check(
+		bool(pressure_cfg.get("enabled", false))
+		and absf(float(pressure_cfg.get("cell_size", 0.0)) - 1.0) < 0.001
+		and int(pressure_cfg.get("max_cells", 0)) == 4096
+		and (pressure_cfg.get("pressurized_seeds", []) as Array).has("crew")
+		and (pressure_cfg.get("pressurized_seeds", []) as Array).has("bridge")
+		and (pressure_cfg.get("pressurized_seeds", []) as Array).has("reactor")
+		and absf(float(pressure_cfg.get("initial_kpa", 0.0)) - 101.3) < 0.001
+		and float(pressure_cfg.get("discharge_coefficient", 0.0)) > 0.0
+		and float(pressure_cfg.get("equalization_conductance", 0.0)) > 0.0
+		and float(pressure_cfg.get("breach_area_fraction", 0.0)) > 0.0
+		and float(pressure_cfg.get("breach_area_min_fraction", 0.0)) > 0.0
+		and float(pressure_cfg.get("breach_area_max_fraction", 0.0)) > 0.0
+		and absf(float(pressure_cfg.get("max_impulse_dv", 0.0)) - 6.0) < 0.001
+		and int(pressure_cfg.get("max_cascade_depth", 0)) == 2
+		and explosive_cfg.has("min_drop_rate_kpa_per_s") and explosive_cfg.has("min_area_volume_ratio")
+		and absf(float(shock_cfg.get("duration", 0.0)) - 4.0) < 0.001
+		and absf(float(shock_cfg.get("accuracy_multiplier", 0.0)) - 0.8) < 0.001
+		and absf(float(shock_cfg.get("turn_multiplier", 0.0)) - 0.7) < 0.001
+		and load_cfg.has("base_damage") and load_cfg.has("damaged_weight") and load_cfg.has("max_damage")
+		and fx_cfg.has("max_vapor_per_tick") and fx_cfg.has("emission_rate_scale") and fx_cfg.has("color"),
+		"data/combat.json pressure block declares cell grid, seeds, flow constants, thresholds, impulse cap, cascade depth, shock, loads, and FX caps."
+	)
+	# Derivation determinism on the volumetric Leviathan shell.
+	var leviathan_design = _pressure_volumetric_design("leviathan_destroyer", components, shipbuilding)
+	var leviathan_blueprint: Dictionary = HullTemplateGeneratorScript.generate_blueprint("leviathan_destroyer", components)
+	var reversed_blueprint: Dictionary = leviathan_blueprint.duplicate(true)
+	(reversed_blueprint["nodes"] as Array).reverse()
+	(reversed_blueprint["edges"] as Array).reverse()
+	(reversed_blueprint["panels"] as Array).reverse()
+	(reversed_blueprint["modules"] as Array).reverse()
+	var reversed_design = ShipDesignScript.from_dict(reversed_blueprint, shipbuilding)
+	var leviathan_state: Dictionary = _pressure_state_for(leviathan_design, "leviathan_destroyer", hulls, components, combat, shipbuilding)
+	var reversed_state: Dictionary = _pressure_state_for(reversed_design, "leviathan_destroyer", hulls, components, combat, shipbuilding)
+	var leviathan_sig := _pressure_compartment_signature(leviathan_state)
+	var reversed_sig := _pressure_compartment_signature(reversed_state)
+	_check(
+		not leviathan_sig.is_empty() and leviathan_sig == reversed_sig
+		and (leviathan_state.get("compartments", {}).get("order", []) as Array).size() == 1
+		and bool(leviathan_state.get("compartments", {}).get("compartments", {}).get("A", {}).get("seeded", false)),
+		"Compartment derivation is deterministic under blueprint ordering and seeds the enclosed Leviathan volume at 101.3 kPa."
+	)
+	# Double-hull: seeded inner compartment plus 0 kPa confined void.
+	var double_design = _pressure_box_design(components, shipbuilding, true)
+	var double_state: Dictionary = _pressure_state_for(double_design, "bastion_frigate", hulls, components, combat, shipbuilding)
+	var double_compartments: Dictionary = double_state.get("compartments", {}).get("compartments", {})
+	var seeded_id := ""
+	var void_id := ""
+	for raw_id in double_state.get("compartments", {}).get("order", []):
+		var comp_id := str(raw_id)
+		var comp: Dictionary = double_compartments.get(comp_id, {})
+		if bool(comp.get("seeded", false)):
+			seeded_id = comp_id
+		else:
+			void_id = comp_id
+	_check(
+		not seeded_id.is_empty() and not void_id.is_empty()
+		and absf(float(double_compartments[seeded_id].get("pressure", 0.0)) - 101.3) < 0.001
+		and absf(float(double_compartments[void_id].get("pressure", 0.0))) < 0.001
+		and float(double_compartments[seeded_id].get("volume", 0.0)) > 0.0
+		and float(double_compartments[void_id].get("volume", 0.0)) > 0.0,
+		"Double-hull derivation separates a seeded 101.3 kPa inner compartment from a 0 kPa confined void."
+	)
+	# Breach-area scaling: intact 0, breached fraction scales with damage, destroyed is full area.
+	var area_design = _pressure_box_design(components, shipbuilding, false)
+	var area_state: Dictionary = _pressure_state_for(area_design, "bastion_frigate", hulls, components, combat, shipbuilding)
+	var area_panel := _pressure_largest_external_panel(area_state, "A", false)
+	var area_pid := str(area_panel.get("panel_id", ""))
+	var area_metric: Dictionary = area_state.get("panel_metrics", {}).get(area_pid, {})
+	var full_area := float(area_metric.get("length", 0.0)) * float(area_metric.get("span", 0.0))
+	var area_base := float(area_state.get("panel_base_integrity", {}).get(area_pid, 0.0))
+	var intact_opening := PressureSystemScript.opening_area(area_state, area_pid)
+	StructuralCombatScript.apply_panel_damage(area_state, area_pid, area_base * 0.45, {"weapon": "Pressure Test"})
+	var breached_open_small := PressureSystemScript.opening_area(area_state, area_pid)
+	StructuralCombatScript.apply_panel_damage(area_state, area_pid, area_base * 0.25, {"weapon": "Pressure Test"})
+	var breached_open_large := PressureSystemScript.opening_area(area_state, area_pid)
+	StructuralCombatScript.apply_panel_damage(area_state, area_pid, area_base * 2.0, {"weapon": "Pressure Test"})
+	var destroyed_open := PressureSystemScript.opening_area(area_state, area_pid)
+	var min_fraction := float(pressure_cfg.get("breach_area_min_fraction", 0.0))
+	var max_fraction := float(pressure_cfg.get("breach_area_max_fraction", 1.0))
+	_check(
+		intact_opening == 0.0 and breached_open_small > 0.0 and breached_open_small < breached_open_large
+		and breached_open_large <= full_area * max_fraction + 0.001
+		and breached_open_small >= full_area * min_fraction - 0.001
+		and absf(destroyed_open - full_area) < 0.001,
+		"Opening area is zero intact, scales monotonically with breach damage within configured fraction bounds, and is full panel area when destroyed."
+	)
+	# Monotonic exponential decay to vacuum.
+	var decay_design = _pressure_box_design(components, shipbuilding, false)
+	var decay_state: Dictionary = _pressure_state_for(decay_design, "bastion_frigate", hulls, components, combat, shipbuilding)
+	var decay_panel := _pressure_largest_external_panel(decay_state, "A", false)
+	var decay_pid := str(decay_panel.get("panel_id", ""))
+	var decay_base := float(decay_state.get("panel_base_integrity", {}).get(decay_pid, 0.0))
+	StructuralCombatScript.apply_panel_damage(decay_state, decay_pid, decay_base * 2.0, {"weapon": "Pressure Test"})
+	var decay_eval: Dictionary = PressureSystemScript.evaluate_topology(decay_state, {"tick": 1})
+	var decay_area := PressureSystemScript.opening_area(decay_state, decay_pid)
+	var decay_volume := float(decay_state["compartments"]["compartments"]["A"].get("volume", 1.0))
+	var decay_p0 := float(decay_state["compartments"]["compartments"]["A"].get("pressure", 0.0))
+	var decay_k := float(pressure_cfg.get("discharge_coefficient", 0.0))
+	var monotonic := true
+	var previous_pressure := decay_p0
+	for step in range(60):
+		PressureSystemScript.tick(decay_state, 1.0 / 60.0, step)
+		var current_pressure := float(decay_state["compartments"]["compartments"]["A"].get("pressure", 0.0))
+		if current_pressure > previous_pressure + 0.000001:
+			monotonic = false
+		previous_pressure = current_pressure
+	var expected_p := decay_p0 * exp(-decay_k * decay_area / maxf(decay_volume, 0.000001) * 1.0)
+	_check(
+		not (decay_eval.get("explosives", []) as Array).is_empty()
+		and absf(previous_pressure - expected_p) < 0.01 and monotonic and previous_pressure < decay_p0,
+		"Vent-to-vacuum follows p_next = p * exp(-k * A_open / V * dt) monotonically across fixed ticks."
+	)
+	# Connected equalization conserves p*V and never overshoots.
+	var equal_design = _pressure_box_design(components, shipbuilding, true)
+	var equal_state: Dictionary = _pressure_state_for(equal_design, "bastion_frigate", hulls, components, combat, shipbuilding)
+	var equal_inner_id := ""
+	var equal_void_id := ""
+	for raw_id in equal_state.get("compartments", {}).get("order", []):
+		var comp_id := str(raw_id)
+		if bool(equal_state["compartments"]["compartments"][comp_id].get("seeded", false)):
+			equal_inner_id = comp_id
+		else:
+			equal_void_id = comp_id
+	var exchange_panel_id := ""
+	var inner_comp: Dictionary = equal_state["compartments"]["compartments"][equal_inner_id]
+	for raw_boundary in inner_comp.get("boundaries", []):
+		if raw_boundary is Dictionary and str((raw_boundary as Dictionary).get("neighbor", "")) == equal_void_id:
+			exchange_panel_id = str((raw_boundary as Dictionary).get("panel_id", ""))
+			break
+	var exchange_base := float(equal_state.get("panel_base_integrity", {}).get(exchange_panel_id, 0.0))
+	StructuralCombatScript.apply_panel_damage(equal_state, exchange_panel_id, exchange_base * 2.0, {"weapon": "Pressure Test"})
+	var equal_eval: Dictionary = PressureSystemScript.evaluate_topology(equal_state, {"tick": 1})
+	var total_gas_before := 0.0
+	for raw_key in equal_state["compartments"]["compartments"].keys():
+		total_gas_before += float(equal_state["compartments"]["compartments"][raw_key].get("gas_mass", 0.0))
+	var high_before := float(inner_comp.get("pressure", 0.0))
+	var low_before := float(equal_state["compartments"]["compartments"][equal_void_id].get("pressure", 0.0))
+	var no_overshoot := true
+	for step in range(600):
+		PressureSystemScript.tick(equal_state, 1.0 / 60.0, step)
+		var high_now := float(equal_state["compartments"]["compartments"][equal_inner_id].get("pressure", 0.0))
+		var low_now := float(equal_state["compartments"]["compartments"][equal_void_id].get("pressure", 0.0))
+		if high_now < low_before - 0.0001 or low_now > high_before + 0.0001 or high_now < low_now - 0.001:
+			no_overshoot = false
+	var total_gas_after := 0.0
+	for raw_key in equal_state["compartments"]["compartments"].keys():
+		total_gas_after += float(equal_state["compartments"]["compartments"][raw_key].get("gas_mass", 0.0))
+	var final_diff := absf(float(equal_state["compartments"]["compartments"][equal_inner_id].get("pressure", 0.0)) - float(equal_state["compartments"]["compartments"][equal_void_id].get("pressure", 0.0)))
+	_check(
+		not (equal_eval.get("events", []) as Array).is_empty()
+		and absf(total_gas_after - total_gas_before) < 0.001
+		and no_overshoot and final_diff < 0.1 and high_before > low_before,
+		"Connected compartments equalize through a breached internal panel conserving p*V without overshoot."
+	)
+	# Threshold classification: small breach leaks, destroyed panel blows out once per crossing.
+	var class_design = _pressure_volumetric_design("bastion_frigate", components, shipbuilding)
+	var class_state: Dictionary = _pressure_state_for(class_design, "bastion_frigate", hulls, components, combat, shipbuilding)
+	var class_panel := _pressure_largest_external_panel(class_state, "A", true)
+	var class_pid := str(class_panel.get("panel_id", ""))
+	var class_base := float(class_state.get("panel_base_integrity", {}).get(class_pid, 0.0))
+	StructuralCombatScript.apply_panel_damage(class_state, class_pid, class_base * 0.45, {"weapon": "Pressure Test"})
+	var small_eval: Dictionary = PressureSystemScript.evaluate_topology(class_state, {"tick": 1})
+	var small_explosives := (small_eval.get("explosives", []) as Array).size()
+	var small_kinds: Array = []
+	for raw_event in small_eval.get("events", []):
+		if raw_event is Dictionary:
+			small_kinds.append(str((raw_event as Dictionary).get("kind", "")))
+	StructuralCombatScript.apply_panel_damage(class_state, class_pid, class_base * 2.0, {"weapon": "Pressure Test"})
+	var blow_eval: Dictionary = PressureSystemScript.evaluate_topology(class_state, {"tick": 2})
+	var blow_kinds: Array = []
+	for raw_event in blow_eval.get("events", []):
+		if raw_event is Dictionary:
+			blow_kinds.append(str((raw_event as Dictionary).get("kind", "")))
+	var repeat_eval: Dictionary = PressureSystemScript.evaluate_topology(class_state, {"tick": 3})
+	_check(
+		small_explosives == 0 and small_kinds.has("compartment_breached") and small_kinds.has("venting_started")
+		and (blow_eval.get("explosives", []) as Array).size() == 1 and blow_kinds.has("explosive_decompression")
+		and (repeat_eval.get("explosives", []) as Array).is_empty(),
+		"A small breach never classifies explosive; destroying the shell blows out once and never retriggers per tick."
+	)
+	# Double-hull vacuum buffer: outer breach vents only the void, inner holds until its shell breaches.
+	var buffer_design = _pressure_box_design(components, shipbuilding, true)
+	var buffer_state: Dictionary = _pressure_state_for(buffer_design, "bastion_frigate", hulls, components, combat, shipbuilding)
+	var buffer_seeded_id := ""
+	var buffer_void_id := ""
+	for raw_id in buffer_state.get("compartments", {}).get("order", []):
+		var comp_id := str(raw_id)
+		if bool(buffer_state["compartments"]["compartments"][comp_id].get("seeded", false)):
+			buffer_seeded_id = comp_id
+		else:
+			buffer_void_id = comp_id
+	var outer_panel := _pressure_largest_external_panel(buffer_state, buffer_void_id, false)
+	var outer_pid := str(outer_panel.get("panel_id", ""))
+	var outer_base := float(buffer_state.get("panel_base_integrity", {}).get(outer_pid, 0.0))
+	StructuralCombatScript.apply_panel_damage(buffer_state, outer_pid, outer_base * 2.0, {"weapon": "Pressure Test", "tick": 1})
+	var outer_finalize: Dictionary = StructuralCombatScript.finalize_pending_severing(buffer_state, {"weapon": "Pressure Test", "tick": 1})
+	var outer_kinds: Array = []
+	for raw_event in outer_finalize.get("pressure_events", []):
+		if raw_event is Dictionary:
+			outer_kinds.append(str((raw_event as Dictionary).get("kind", "")))
+	var inner_pressure_after_outer := float(buffer_state["compartments"]["compartments"][buffer_seeded_id].get("pressure", 0.0))
+	var inner_before_inner_breach := inner_pressure_after_outer
+	for step in range(120):
+		PressureSystemScript.tick(buffer_state, 1.0 / 60.0, step)
+	inner_pressure_after_outer = float(buffer_state["compartments"]["compartments"][buffer_seeded_id].get("pressure", 0.0))
+	var inner_panel := _pressure_largest_external_panel(buffer_state, buffer_seeded_id, false)
+	var inner_boundary: Dictionary = {}
+	var inner_comp_lookup: Dictionary = buffer_state["compartments"]["compartments"][buffer_seeded_id]
+	for raw_boundary in inner_comp_lookup.get("boundaries", []):
+		if raw_boundary is Dictionary and str((raw_boundary as Dictionary).get("neighbor", "")) == buffer_void_id:
+			inner_boundary = raw_boundary
+			break
+	var inner_pid := str(inner_boundary.get("panel_id", ""))
+	var inner_base := float(buffer_state.get("panel_base_integrity", {}).get(inner_pid, 0.0))
+	StructuralCombatScript.apply_panel_damage(buffer_state, inner_pid, inner_base * 2.0, {"weapon": "Pressure Test", "tick": 2})
+	var inner_finalize: Dictionary = StructuralCombatScript.finalize_pending_severing(buffer_state, {"weapon": "Pressure Test", "tick": 2})
+	var inner_kinds: Array = []
+	for raw_event in inner_finalize.get("pressure_events", []):
+		if raw_event is Dictionary:
+			inner_kinds.append(str((raw_event as Dictionary).get("kind", "")))
+	for step in range(120):
+		PressureSystemScript.tick(buffer_state, 1.0 / 60.0, step)
+	var inner_pressure_after_inner_breach := float(buffer_state["compartments"]["compartments"][buffer_seeded_id].get("pressure", 0.0))
+	_check(
+		outer_kinds.has("compartment_breached") and not outer_kinds.has("explosive_decompression")
+		and absf(inner_before_inner_breach - 101.3) < 0.001
+		and absf(inner_pressure_after_outer - 101.3) < 0.001
+		and inner_kinds.has("compartment_breached")
+		and inner_pressure_after_inner_breach < inner_before_inner_breach - 0.01,
+		"Outer shell breach vents only the 0 kPa void; the inner seeded compartment holds until its own shell breaches."
+	)
+	# Pressure load uses existing damage functions with pressure_load cause and bounded cascade depth.
+	var load_design = _pressure_box_design(components, shipbuilding, false)
+	var load_state: Dictionary = _pressure_state_for(load_design, "bastion_frigate", hulls, components, combat, shipbuilding)
+	var load_panel := _pressure_largest_external_panel(load_state, "A", false)
+	var load_pid := str(load_panel.get("panel_id", ""))
+	var load_base := float(load_state.get("panel_base_integrity", {}).get(load_pid, 0.0))
+	StructuralCombatScript.apply_panel_damage(load_state, load_pid, load_base * 2.0, {"weapon": "Pressure Test", "tick": 7})
+	var load_finalize: Dictionary = StructuralCombatScript.finalize_pending_severing(load_state, {"weapon": "Pressure Test", "tick": 7})
+	var load_records: Array = load_finalize.get("pressure_loads", [])
+	var max_depth_seen := 0
+	var has_pressure_cause := false
+	for raw_load in load_records:
+		if raw_load is Dictionary:
+			max_depth_seen = maxi(max_depth_seen, int((raw_load as Dictionary).get("cascade_depth", 0)))
+			if str((raw_load as Dictionary).get("cause", "")) == "pressure_load":
+				has_pressure_cause = true
+	for raw_panel_id in load_state.get("panel_last_damage", {}).keys():
+		if raw_panel_id != load_pid and str((load_state["panel_last_damage"][raw_panel_id] as Dictionary).get("cause", "")) == "pressure_load":
+			has_pressure_cause = true
+			break
+	_check(
+		not load_records.is_empty() and has_pressure_cause
+		and max_depth_seen <= int(pressure_cfg.get("max_cascade_depth", 2))
+		and not (load_finalize.get("explosive_events", []) as Array).is_empty(),
+		"Explosive decompression applies pressure_load damage through existing panel/edge functions within the cascade depth cap."
 	)
 
 func _run_impact_fx_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:

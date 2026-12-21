@@ -206,6 +206,12 @@
     "fx.scorch": "#1b1715",
     "ship.mount.offline": "#c05a50",
     "fx.system.flicker": "#ffb066",
-    "ui.badge.offline": "#b5524b"
+    "ui.badge.offline": "#b5524b",
+    "fx.vapor": "#d8cfc0",
+    "debug.compartment.low": "#5a5347",
+    "debug.compartment.mid": "#b08a48",
+    "debug.compartment.high": "#d9aa4a",
+    "debug.compartment.leak": "#d9954e",
+    "debug.compartment.label": "#d6c5a8"
   }
 }

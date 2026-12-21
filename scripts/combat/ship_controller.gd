@@ -14,6 +14,7 @@ const ShipVisualBuilderScript = preload("res://scripts/shipbuilding/ship_visual_
 const CombatTelemetryScript = preload("res://scripts/combat/combat_telemetry.gd")
 const StructuralCombatScript = preload("res://scripts/combat/structural_combat.gd")
 const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_network.gd")
+const PressureSystemScript = preload("res://scripts/combat/pressure_system.gd")
 
 const TEAM_PLAYER := 0
 const TEAM_ENEMY := 1
@@ -90,6 +91,12 @@ var _debug_visual_mode: bool = false
 var _reroute_timers: Dictionary = {}
 var _reroute_attempted: Dictionary = {}
 var system_events: Array[Dictionary] = []
+var last_external_impulse: Vector3 = Vector3.ZERO
+var _external_impulse_cause: String = ""
+var _external_impulse_budget: float = 0.0
+var _pressure_config: Dictionary = {}
+var crew_shock_time_left: float = 0.0
+var crew_shock_active: bool = false
 
 func _ready() -> void:
 	_null_telemetry.enabled = false
@@ -102,6 +109,12 @@ func setup(p_team: int, p_design: ShipDesign, p_stats: Dictionary, p_hull: Dicti
 	battle = p_battle
 	combat_config = ShipCalculator.get_combat_data(p_combat_config)
 	_systems_config = combat_config.get("systems", {}) if combat_config.get("systems", {}) is Dictionary else {}
+	_pressure_config = combat_config.get("pressure", {}) if combat_config.get("pressure", {}) is Dictionary else {}
+	_external_impulse_budget = maxf(float(_pressure_config.get("max_impulse_dv", 6.0)), 0.0)
+	last_external_impulse = Vector3.ZERO
+	_external_impulse_cause = ""
+	crew_shock_time_left = 0.0
+	crew_shock_active = false
 	compiled = p_compiled.duplicate(true) if not p_compiled.is_empty() else {}
 	if compiled.is_empty() and design != null:
 		compiled = BlueprintCompiler.compile(design, {
@@ -428,6 +441,18 @@ func _resolve_structural_impact(amount: float, hit_position: Vector3, impact_dir
 	result["structural"] = structural_result
 	last_damage_result = result
 	context_weapon_id = str(context.get("weapon_id", ""))
+	var now_time := _simulation_time()
+	for raw_consequence in structural_result.get("pressure_consequences", []):
+		if not (raw_consequence is Dictionary):
+			continue
+		var consequence: Dictionary = raw_consequence
+		var local_impulse := PressureSystemScript.compute_impulse_dv_local(structural_state, consequence)
+		if local_impulse.length_squared() > 0.0000001:
+			var world_impulse := global_transform.basis * local_impulse
+			apply_external_impulse(world_impulse, "pressure_load")
+		var shock_cfg: Dictionary = _pressure_config.get("shock", {}) if _pressure_config.get("shock", {}) is Dictionary else {}
+		apply_crew_shock(float(shock_cfg.get("duration", 4.0)))
+	_record_pressure_load_telemetry(structural_result, now_time)
 	var structural_events: Array = []
 	var panel_state_changed := false
 	var destroyed_panels: Array[String] = []
@@ -442,6 +467,14 @@ func _resolve_structural_impact(amount: float, hit_position: Vector3, impact_dir
 				var destroyed_id := str(enriched.get("part_id", ""))
 				if not destroyed_id.is_empty() and not destroyed_panels.has(destroyed_id):
 					destroyed_panels.append(destroyed_id)
+	for raw_load in structural_result.get("pressure_loads", []):
+		if raw_load is Dictionary and str((raw_load as Dictionary).get("kind", "")) == "panel":
+			var load_panel_id := str((raw_load as Dictionary).get("id", ""))
+			var load_state := str(structural_state.get("panel_state", {}).get(load_panel_id, "intact"))
+			if load_state != "intact":
+				panel_state_changed = true
+			if load_state == "destroyed" and not destroyed_panels.has(load_panel_id):
+				destroyed_panels.append(load_panel_id)
 	# Classify heavy keel hits from the weapon's raw damage, not the hull
 	# damage that survived shields and armor.
 	_record_structural_telemetry(structural_result, weapon_damage if weapon_damage >= 0.0 else amount)
@@ -481,6 +514,10 @@ func _resolve_structural_impact(amount: float, hit_position: Vector3, impact_dir
 				break
 		if panel_route_affected and not structural_state.is_empty():
 			live_update = StructuralCombatScript.refresh_live_state(structural_state, context, "route_severed")
+			live_update["system_events"] = (live_update.get("system_events", []) as Array).duplicate()
+			live_update["system_log_lines"] = (live_update.get("system_log_lines", []) as Array).duplicate()
+			(live_update["system_events"] as Array).append_array(structural_result.get("system_events", []))
+			(live_update["system_log_lines"] as Array).append_array(structural_result.get("system_log_lines", []))
 			var panel_live_eval: Dictionary = live_update.get("live_evaluation", {})
 			if not panel_live_eval.is_empty():
 				design = structural_state.get("design")
@@ -492,6 +529,12 @@ func _resolve_structural_impact(amount: float, hit_position: Vector3, impact_dir
 				_build_graph_visuals(_team_color())
 		else:
 			_build_graph_visuals(_team_color())
+			if not (structural_result.get("system_events", []) as Array).is_empty() or not (structural_result.get("system_log_lines", []) as Array).is_empty():
+				live_update = {
+					"live_evaluation": {},
+					"system_events": structural_result.get("system_events", []),
+					"system_log_lines": structural_result.get("system_log_lines", [])
+				}
 	if not live_update.is_empty():
 		_emit_system_transitions(live_update.get("system_events", []), live_update.get("system_log_lines", []))
 		if structural_batch:
@@ -684,6 +727,61 @@ func _record_structural_telemetry(structural_result: Dictionary, hit_amount: flo
 
 var context_weapon_id: String = ""
 
+func _record_pressure_load_telemetry(structural_result: Dictionary, time: float) -> void:
+	var telemetry := _telemetry()
+	if telemetry == null:
+		return
+	var target_id := _telemetry_id()
+	for raw_load in structural_result.get("pressure_loads", []):
+		if raw_load is Dictionary:
+			var load: Dictionary = raw_load
+			telemetry.record_pressure_load(
+				target_id, str(load.get("id", "")), str(load.get("kind", "")),
+				float(load.get("amount", 0.0)), float(load.get("applied", 0.0)),
+				str(load.get("compartment_id", "")), time)
+
+func apply_external_impulse(delta_v: Vector3, cause: String = "") -> Vector3:
+	if not alive or delta_v.length_squared() <= 0.000000001:
+		return Vector3.ZERO
+	var max_dv := maxf(float(_pressure_config.get("max_impulse_dv", 6.0)), 0.0)
+	if max_dv <= 0.0:
+		return Vector3.ZERO
+	var budget := minf(_external_impulse_budget, max_dv)
+	if budget <= 0.0:
+		return Vector3.ZERO
+	var applied := delta_v
+	if applied.length() > budget:
+		applied = applied.normalized() * budget
+	velocity += applied
+	_external_impulse_budget = maxf(_external_impulse_budget - applied.length(), 0.0)
+	last_external_impulse = applied
+	_external_impulse_cause = cause
+	return applied
+
+func apply_crew_shock(duration: float = -1.0) -> void:
+	var shock_cfg: Dictionary = _pressure_config.get("shock", {}) if _pressure_config.get("shock", {}) is Dictionary else {}
+	var configured := float(shock_cfg.get("duration", 4.0))
+	var resolved := duration if duration > 0.0 else configured
+	if resolved <= 0.0:
+		return
+	crew_shock_time_left = maxf(crew_shock_time_left, resolved)
+	crew_shock_active = true
+
+func get_crew_shock_time_left() -> float:
+	return crew_shock_time_left
+
+func _shock_accuracy_multiplier() -> float:
+	if not crew_shock_active:
+		return 1.0
+	var shock_cfg: Dictionary = _pressure_config.get("shock", {}) if _pressure_config.get("shock", {}) is Dictionary else {}
+	return clampf(float(shock_cfg.get("accuracy_multiplier", 1.0)), 0.0, 2.0)
+
+func _shock_turn_multiplier() -> float:
+	if not crew_shock_active:
+		return 1.0
+	var shock_cfg: Dictionary = _pressure_config.get("shock", {}) if _pressure_config.get("shock", {}) is Dictionary else {}
+	return clampf(float(shock_cfg.get("turn_multiplier", 1.0)), 0.0, 2.0)
+
 func _source_id_for(attacker) -> String:
 	if attacker == null or not is_instance_valid(attacker):
 		return ""
@@ -779,8 +877,21 @@ func simulation_tick(delta: float) -> void:
 		return
 	_simulation_tick += 1
 	_engaged_this_tick = false
+	_external_impulse_budget = maxf(float(_pressure_config.get("max_impulse_dv", 6.0)), 0.0)
+	if crew_shock_time_left > 0.0:
+		crew_shock_time_left = maxf(crew_shock_time_left - delta, 0.0)
+	crew_shock_active = crew_shock_time_left > 0.0
 	_update_visual_detail()
 	_tick_reroute_timers()
+	if not structural_state.is_empty():
+		var pressure_tick: Dictionary = PressureSystemScript.tick(structural_state, delta, _simulation_tick)
+		var pressure_events: Array = pressure_tick.get("events", [])
+		var pressure_logs: Array = pressure_tick.get("log_lines", [])
+		if not pressure_events.is_empty() or not pressure_logs.is_empty():
+			_emit_system_transitions(pressure_events, pressure_logs)
+		var topology = structural_state.get("compartments", {})
+		if topology is Dictionary and bool((topology as Dictionary).get("enabled", false)):
+			_telemetry().record_pressure_state(_telemetry_id(), PressureSystemScript.get_snapshot(structural_state))
 	defense.tick(delta)
 	if design != null and bool(stats.get("graph_mode", false)) and velocity.length_squared() > 0.0001:
 		# Fatigue only modifies effective structural integrity in combat; it never severs edges on its own.
@@ -1050,7 +1161,7 @@ func _update_weapons(delta: float, target: ShipController) -> void:
 		var mount_result := mount.tick(delta, fire_target, local_direction, distance, los_clear, can_fire)
 		_update_mount_visual(index, mount)
 		if bool(mount_result.get("fire", false)) and fire_target != null:
-			var accuracy := float(spec.get("accuracy", 0.0))
+			var accuracy := float(spec.get("accuracy", 0.0))* _shock_accuracy_multiplier()
 			var did_hit := _roll_hit(accuracy)
 			var muzzle := _get_mount_muzzle_world(index)
 			var bolt_color := PaletteData.resolve(str(spec.get("color", "")), _team_color())
@@ -1189,7 +1300,7 @@ func _turn_towards(direction: Vector3, delta: float) -> void:
 		return
 	var desired_yaw := atan2(-direction.x, -direction.z)
 	var difference := wrapf(desired_yaw - rotation.y, -PI, PI)
-	var max_step := deg_to_rad(turn_rate) * delta
+	var max_step := deg_to_rad(turn_rate)* _shock_turn_multiplier()* delta
 	var previous_yaw := rotation.y
 	rotation.y = wrapf(rotation.y + clampf(difference, -max_step, max_step), -PI, PI)
 	if delta > 0.000001:
@@ -1283,7 +1394,7 @@ func _die() -> void:
 	if not alive:
 		return
 	alive = false
-	_telemetry().record_kill(_telemetry_id(), _simulation_time())
+	_telemetry().record_kill(_telemetry_id(), _simulation_time(), PressureSystemScript.get_max_pressure(structural_state))
 	if section_detacher != null and section_detacher.has_method("spawn_wreckage"):
 		section_detacher.spawn_wreckage(self)
 	velocity = Vector3.ZERO
@@ -1315,6 +1426,10 @@ func get_debug_state() -> Dictionary:
 		"position": global_position,
 		"velocity": velocity,
 		"engaged": _engaged_this_tick,
+		"crew_shock_active": crew_shock_active,
+		"crew_shock_time_left": crew_shock_time_left,
+		"last_external_impulse": last_external_impulse,
+		"external_impulse_cause": _external_impulse_cause,
 		"mounts": mount_states,
 		"defense": defense.arcs if defense != null else [],
 		"roe": roe.get_debug_state() if roe != null else {},

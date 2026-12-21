@@ -9,6 +9,8 @@ const PanelSystemScript = preload("res://scripts/shipbuilding/panel_system.gd")
 const SkeletonGraphScript = preload("res://scripts/shipbuilding/skeleton_graph.gd")
 const BlueprintCompilerScript = preload("res://scripts/shipbuilding/blueprint_compiler.gd")
 const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_network.gd")
+const CompartmentSystemScript = preload("res://scripts/combat/compartment_system.gd")
+const PressureSystemScript = preload("res://scripts/combat/pressure_system.gd")
 
 const EPSILON := 0.000001
 const PANEL_INTACT := "intact"
@@ -113,7 +115,7 @@ static func initialize_state(
 	var initial_live: Dictionary = {}
 	if design != null and _systems_enabled_from_config(combat_config):
 		initial_live = ResourceNetworkScript.evaluate_live(design, link_records, components, data)
-	return {
+	var initial_state := {
 		"design": design,
 		"hull": hull,
 		"components": components,
@@ -148,8 +150,12 @@ static func initialize_state(
 		"pending_severed": [],
 		"last_islands": [],
 		"event_sequence": 0,
-		"next_section_serial": 0
+		"next_section_serial": 0,
+		"compartments": {},
+		"pressure_dirty": false
 	}
+	initial_state["compartments"] = CompartmentSystemScript.derive(initial_state, {})
+	return initial_state
 
 static func _raw_edge_base(edge: Dictionary, data: Dictionary, integrity_config: Dictionary) -> float:
 	var material := str(edge.get("material", ""))
@@ -215,6 +221,7 @@ static func apply_edge_damage(state: Dictionary, edge_id: String, amount: float,
 		"weapon": str(event.get("weapon", "unknown")),
 		"weapon_id": str(event.get("weapon_id", "")),
 		"source_id": str(event.get("source_id", "")),
+		"cause": str(event.get("cause", "")),
 		"tick": int(event.get("tick", 0)),
 		"sequence": int(event.get("sequence", 0)),
 		"amount": amount,
@@ -238,6 +245,7 @@ static func apply_panel_damage(state: Dictionary, panel_id: String, amount: floa
 	if str(state.get("panel_state", {}).get(panel_id, PANEL_INTACT)) == PANEL_DESTROYED:
 		return {"panel_id": panel_id, "damage": 0.0, "destroyed": true, "state": PANEL_DESTROYED}
 	var before := float(state.get("panel_integrity", {}).get(panel_id, 0.0))
+	var previous_state_name := str(state.get("panel_state", {}).get(panel_id, PANEL_INTACT))
 	var after := maxf(before - amount, 0.0)
 	state["panel_integrity"][panel_id] = after
 	var state_name := PANEL_INTACT
@@ -252,11 +260,14 @@ static func apply_panel_damage(state: Dictionary, panel_id: String, amount: floa
 	elif ratio <= breach_ratio + EPSILON:
 		state_name = PANEL_BREACHED
 	state["panel_state"][panel_id] = state_name
+	if state_name != previous_state_name:
+		state["pressure_dirty"] = true
 	var event := _damage_event(state, amount, context)
 	state["panel_last_damage"][panel_id] = {
 		"weapon": str(event.get("weapon", "unknown")),
 		"weapon_id": str(event.get("weapon_id", "")),
 		"source_id": str(event.get("source_id", "")),
+		"cause": str(event.get("cause", "")),
 		"tick": int(event.get("tick", 0)),
 		"sequence": int(event.get("sequence", 0)),
 		"amount": amount,
@@ -279,6 +290,7 @@ static func _damage_event(state: Dictionary, amount: float, context: Dictionary)
 		"weapon": str(context.get("weapon", context.get("weapon_id", "unknown"))),
 		"weapon_id": str(context.get("weapon_id", "")),
 		"source_id": str(context.get("source_id", "")),
+		"cause": str(context.get("cause", "")),
 		"tick": int(context.get("tick", 0)),
 		"sequence": int(state.get("event_sequence", 0)),
 		"amount": amount
@@ -317,7 +329,11 @@ static func resolve_ray_damage(
 		"system_log_lines": [],
 		"live_evaluation": {},
 		"has_detachment": false,
-		"impact_events": []
+		"impact_events": [],
+		"pressure_events": [],
+		"explosive_events": [],
+		"pressure_loads": [],
+		"pressure_consequences": []
 	}
 	if state.is_empty() or amount <= 0.0 or direction.length_squared() <= EPSILON:
 		return summary
@@ -352,6 +368,7 @@ static func resolve_ray_damage(
 	var advance_epsilon := maxf(float(geometry.get("ray_advance_epsilon", 0.001)), 0.0001)
 	var impact_arc := str(context.get("impact_arc", ""))
 	var last_panel_exit := -1.0
+	var panel_state_changed := false
 	var guard := 0
 	while remaining_damage >= minimum_damage and remaining_distance > 0.0 and guard < 128:
 		guard += 1
@@ -420,6 +437,8 @@ static func resolve_ray_damage(
 				if ap_at_armor <= stop_threshold + EPSILON:
 					var chip := remaining_damage * stopped_multiplier
 					var panel_result := apply_panel_damage(state, hit_id, chip, context)
+					if str(panel_result.get("state", PANEL_INTACT)) != panel_state_name:
+						panel_state_changed = true
 					panel_hit["stopped"] = true
 					panel_hit["damage_applied"] = float(panel_result.get("damage", 0.0))
 					panel_hit["destroyed"] = bool(panel_result.get("destroyed", false))
@@ -447,6 +466,8 @@ static func resolve_ray_damage(
 				else:
 					retention = clampf(0.0, retention_floor, retention_cap)
 				var panel_result := apply_panel_damage(state, hit_id, remaining_damage, context)
+				if str(panel_result.get("state", PANEL_INTACT)) != panel_state_name:
+					panel_state_changed = true
 				var damage_before := remaining_damage
 				residual_ap = ap_after
 				remaining_damage *= retention
@@ -510,7 +531,7 @@ static func resolve_ray_damage(
 		remaining_distance -= advance_local
 		ray_origin += ray_direction * advance_local
 	summary["damage_remaining"] = remaining_damage
-	if finalize and not (state.get("pending_severed", []) as Array).is_empty():
+	if finalize and (panel_state_changed or not (state.get("pending_severed", []) as Array).is_empty() or bool(state.get("pressure_dirty", false))):
 		var severing := finalize_pending_severing(state, context)
 		summary["severed_edges"] = severing.get("severed_edges", [])
 		summary["detached_sections"] = severing.get("detached_sections", [])
@@ -520,6 +541,10 @@ static func resolve_ray_damage(
 		summary["system_events"] = severing.get("system_events", [])
 		summary["system_log_lines"] = severing.get("system_log_lines", [])
 		summary["live_evaluation"] = severing.get("live_evaluation", {})
+		summary["pressure_events"] = severing.get("pressure_events", [])
+		summary["explosive_events"] = severing.get("explosive_events", [])
+		summary["pressure_loads"] = severing.get("pressure_loads", [])
+		summary["pressure_consequences"] = severing.get("pressure_consequences", [])
 		if severing.has("core_design"):
 			summary["core_design"] = severing.get("core_design")
 		if severing.has("core_stats"):
@@ -560,7 +585,7 @@ static func _impact_event(
 		"tick": int(context.get("tick", 0))
 	}
 
-static func finalize_pending_severing(state: Dictionary, context: Dictionary = {}) -> Dictionary:
+static func finalize_pending_severing(state: Dictionary, context: Dictionary = {}, cascade_depth: int = -1) -> Dictionary:
 	var result := {
 		"severed_edges": [],
 		"islands": [],
@@ -569,7 +594,12 @@ static func finalize_pending_severing(state: Dictionary, context: Dictionary = {
 		"system_events": [],
 		"system_log_lines": [],
 		"live_evaluation": {},
-		"has_detachment": false
+		"has_detachment": false,
+		"pressure_events": [],
+		"pressure_log_lines": [],
+		"explosive_events": [],
+		"pressure_loads": [],
+		"pressure_consequences": []
 	}
 	if state.is_empty():
 		return result
@@ -581,7 +611,10 @@ static func finalize_pending_severing(state: Dictionary, context: Dictionary = {
 	pending.sort()
 	(state["pending_severed"] as Array).clear()
 	if pending.is_empty():
+		if bool(state.get("pressure_dirty", false)):
+			_run_pressure_stage(state, context, result, maxi(cascade_depth, 0))
 		return result
+	state["pressure_dirty"] = true
 	var weapon := str(context.get("weapon", context.get("weapon_id", "unknown")))
 	var source_id := str(context.get("source_id", ""))
 	var tick := int(context.get("tick", 0))
@@ -769,7 +802,88 @@ static func finalize_pending_severing(state: Dictionary, context: Dictionary = {
 		result["system_events"] = live_update.get("system_events", [])
 		result["system_log_lines"] = live_update.get("system_log_lines", [])
 		_prune_state_to_core(state, core_island, core_design, core_stats, core_geometry, core_compiled)
+	if bool(state.get("pressure_dirty", false)) or cascade_depth >= 0:
+		_run_pressure_stage(state, context, result, maxi(cascade_depth, 0))
 	return result
+
+static func _max_cascade_depth(state: Dictionary) -> int:
+	var combat: Dictionary = state.get("combat_config", {}) if state.get("combat_config", {}) is Dictionary else {}
+	var pressure: Dictionary = combat.get("pressure", {}) if combat.get("pressure", {}) is Dictionary else {}
+	return maxi(int(pressure.get("max_cascade_depth", 0)), 0)
+
+static func _merge_finalize_results(result: Dictionary, nested: Dictionary) -> void:
+	for key in ["severed_edges", "islands", "detached_sections", "battle_log_lines", "system_events", "system_log_lines", "pressure_events", "pressure_log_lines", "explosive_events", "pressure_loads", "pressure_consequences"]:
+		if nested.get(key, null) is Array:
+			(result[key] as Array).append_array(nested.get(key, []))
+	for key in ["core_design", "core_stats", "core_compiled", "core_geometry", "live_evaluation"]:
+		if nested.has(key):
+			result[key] = nested.get(key)
+	if bool(nested.get("has_detachment", false)):
+		result["has_detachment"] = true
+
+static func _run_pressure_stage(state: Dictionary, context: Dictionary, result: Dictionary, depth: int) -> void:
+	if not PressureSystemScript.is_enabled(state):
+		state["pressure_dirty"] = false
+		return
+	var max_depth := _max_cascade_depth(state)
+	if depth > max_depth:
+		state["pressure_dirty"] = false
+		return
+	state["pressure_dirty"] = false
+	var topology := CompartmentSystemScript.refresh(state)
+	if not bool(topology.get("enabled", false)):
+		return
+	var evaluation := PressureSystemScript.evaluate_topology(state, context)
+	var events: Array = evaluation.get("events", [])
+	var log_lines: Array = evaluation.get("log_lines", [])
+	(result["pressure_events"] as Array).append_array(events)
+	(result["pressure_log_lines"] as Array).append_array(log_lines)
+	(result["system_events"] as Array).append_array(events)
+	(result["system_log_lines"] as Array).append_array(log_lines)
+	var explosives: Array = evaluation.get("explosives", [])
+	for raw_descriptor in explosives:
+		if not (raw_descriptor is Dictionary):
+			continue
+		var descriptor: Dictionary = raw_descriptor
+		var consequence_copy: Dictionary = descriptor.duplicate(true)
+		consequence_copy["cascade_depth"] = depth
+		(result["explosive_events"] as Array).append(descriptor.duplicate(true))
+		(result["pressure_consequences"] as Array).append(consequence_copy)
+		var loads := PressureSystemScript.build_pressure_loads(state, descriptor, context)
+		for raw_load in loads:
+			if not (raw_load is Dictionary):
+				continue
+			var load: Dictionary = raw_load
+			var kind := str(load.get("kind", ""))
+			var load_id := str(load.get("id", ""))
+			var amount := float(load.get("amount", 0.0))
+			if amount <= 0.0:
+				continue
+			var damage_context := {
+				"weapon": "Pressure load",
+				"weapon_id": "pressure_load",
+				"source_id": str(descriptor.get("compartment_id", "")),
+				"cause": "pressure_load",
+				"tick": int(context.get("tick", 0))
+			}
+			var applied := 0.0
+			if kind == "panel":
+				var panel_result := apply_panel_damage(state, load_id, amount, damage_context)
+				applied = float(panel_result.get("damage", 0.0))
+			elif kind == "edge":
+				var edge_result := apply_edge_damage(state, load_id, amount, damage_context)
+				applied = float(edge_result.get("amount", 0.0))
+			if applied <= 0.0 and kind != "panel":
+				continue
+			var load_record: Dictionary = load.duplicate(true)
+			load_record["applied"] = applied
+			load_record["cascade_depth"] = depth
+			(result["pressure_loads"] as Array).append(load_record)
+	var has_pending := not (state.get("pending_severed", []) as Array).is_empty()
+	if has_pending or bool(state.get("pressure_dirty", false)):
+		if depth < max_depth or has_pending:
+			var nested := finalize_pending_severing(state, context, depth + 1)
+			_merge_finalize_results(result, nested)
 
 static func _systems_enabled_from_config(combat_config: Dictionary) -> bool:
 	var systems: Dictionary = combat_config.get("systems", {}) if combat_config.get("systems", {}) is Dictionary else {}

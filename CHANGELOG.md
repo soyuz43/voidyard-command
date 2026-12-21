@@ -1,5 +1,34 @@
 # Changelog
 
+## [0.13.0] - 2026-12-20
+
+### Added
+
+- Pure compartment derivation (`scripts/combat/compartment_system.gd`) at `StructuralCombat.initialize_state()`: uniform 1.0 m cell graph from hull bounds + active panel OBBs (cap 4096 cells), exterior flood-fill to vacuum, enclosed components grouped into deterministic sorted compartments `A, B, ...`, and pressure seeded from `pressure.pressurized_seeds` module categories (`crew`/`bridge`/`reactor`) at 101.3 kPa with unseeded voids at 0 kPa. Each compartment stores volume, cells, boundary panel IDs/areas, contained module IDs, pressure, and gas mass. Geometry-signature caching skips re-derivation on panel-state-only mutations; topology refresh runs only on structural mutation batches via `finalize_pending_severing()`.
+- Pure pressure flow (`scripts/combat/pressure_system.gd`): opening area (`breached = breach_area_fraction * damage_ratio` clamped 0.05–0.6; `destroyed = full panel area`), vent-to-vacuum `p_next = p * exp(-k * A_open / V * dt)`, conservative no-overshoot equalization across breached internal boundaries (`equalization_conductance`), active-set-only per-tick integration with zero per-tick topology rebuild, gas-vented/peak-rate tracking, and deterministic opening emitter queries.
+- Analytic explosive decompression classification at topology change (initial drop rate >= `explosive.min_drop_rate_kpa_per_s` AND `A_open/V >= min_area_volume_ratio`), one event per compartment crossing and never per-tick retrigger. Consequences: one-time capped `ShipController.apply_external_impulse()` kick opposite the area-weighted vent normal (delta-v <= `max_impulse_dv` 6.0, vented momentum / ship mass), weighted boundary `pressure_load` damage through the existing `apply_panel_damage`/`apply_edge_damage` functions with stable ID order and `max_cascade_depth` 2 before connectivity, and a timed 4 s crew-shock debuff (accuracy x0.8, turn x0.7). No new RNG draws.
+- `system_events` extended with `compartment_breached`, `explosive_decompression`, `venting_started`, `venting_ended` and battle-log lines including `Explosive decompression — compartment B (large shell breach).` CombatTelemetry pressure counters (compartments breached, explosive count, time to first decompression, peak vent rate, gas vented, pressure at kill, pressure_load count/amount) surface in reports and F3 HUD. F3 overlay adds compartment pressure-fill tint (palette gradient), leak-direction arrows at external openings, and opening-area labels. `ImpactEffects` adds a deterministic third MultiMesh vapor bucket (`shaders/vapor_fx.gdshader`) with soft quads along the vent normal, hash-sampled spread, flow-proportional emission capped per tick, and TTL fade.
+- `data/combat.json` `pressure` block holds cell size/max cells/bounds margin, seeds/initial pressure, discharge/equalization constants, breach-area bounds, vent end pressure, explosive thresholds, impulse/momentum constants, cascade depth, pressure-load tuning, shock debuff, vapor FX caps, and F3 debug palette tokens. Six new non-blue palette tokens `fx.vapor`, `debug.compartment.low/mid/high/leak/label` (palette now 204 tokens, 2 blue exceptions unchanged).
+- New windowed harness `tests/pressure_gui_verification.gd/.tscn` (5 checks, 4 captures): slow-leak vapor plume, blowout plume + kick, F3 pressure view, battle-log/telemetry lines, plus `.userdata/captures/pressure_gui_verification_report.json`.
+
+### Changed
+
+- `StructuralCombat.apply_panel_damage()`/`apply_edge_damage()` record optional `cause` (e.g. `pressure_load`) on last-damage records; structural finalization refreshes pressure topology/classification only on mutation batches and merges pressure events/logs/loads/sever cascade results before connectivity refresh. `ShipController` ticks the active pressure set once per fixed simulation tick, applies pressure consequences/kick/shock, and records pressure snapshots/events; `BattleScreen` emits vapor from active openings per tick and reports pressure telemetry.
+- Deck-test leakage false positives fixed by treating cell centers inside panel slabs as excluded solid cells, barrier masks only across opposite plane sides, and a small panel-footprint tolerance for coarse 1 m cells; all three stock volumetric hulls derive one sealed seeded compartment (Kestrel 14 m³, Bastion 67 m³, Leviathan 186 m³).
+- Focus-fire probe now prints time-to-first-decompression/explosive-count/pressure telemetry and runs deterministic same-class stock 2v2 trials: Kestrel **32.15 s**, Bastion **144.90 s**, Leviathan **107.77 s** (Bastion first decompression 21.15 s, 2 explosives; steel/aluminum keel severs unchanged at 21.22 s / 13.25 s; no HP retune). README adds the Compartment Pressure & Venting section, `pressure` schema note, architecture tree, limits, tests, and tuning snapshot.
+- 0.12.0 replay and impact fx-on/off determinism tests remain green; pressure events/log/telemetry/kick replay byte-identically with no combat RNG consumption and no new save format (pressure/compartments runtime-only, never written to blueprints v4 or records v3).
+
+### Deferred
+
+- No module OBB ray hits, module HP, fuel runtime state, or permanent crew/module decompression injury (deferred to 0.14.0). Crew-shock is a temporary 4 s accuracy/turn debuff only. No new RigidBody3D spawners, no per-tick topology rebuild, no AI/ROE/builder/launch-validation changes, no audio, no hull-HP retune.
+
+### Tests
+
+- `tests/smoke_test.gd`: **515** checks (+9) covering pressure data constants, derivation determinism under blueprint ordering, seeded vs confined 0 kPa double-hull compartments, breach-area scaling (intact/breached/destroyed), exponential decay against the analytic formula, equalization conservation/no-overshoot, small-breach vs blowout classification and one-crossing non-retrigger, double-hull vacuum buffer, and `pressure_load` cause/cascade depth cap; palette guardrail updated to 204 tokens.
+- `tests/runtime_smoke.gd`: **464** checks (+10 incl. updated 3-MultiMesh FX budget) covering live seeded compartment derivation, slow breach venting/vapor without explosive classification, blowout log/kick/shock/pressure-load cascade/telemetry, F3 pressure view labels/arrows, byte-identical pressure replay signatures, victory resolution after pressure damage, and a separate vapor MultiMesh draw-call check.
+- `tests/pressure_gui_verification.gd/.tscn`: **5 checks, 0 failed, 4 captures** with `Godot_v4.7.2-stable_win64.exe` (`pressure_01_slow_leak_plume.png` through `pressure_04_log_lines.png` + report JSON).
+- `tests/focus_fire_probe.gd` reports pressure metrics and same-class stock 2v2 timings; `.\run.ps1 -Mode test` green (515 formula + 464 runtime).
+
 ## [0.12.0] - 2026-12-20
 
 ### Added
