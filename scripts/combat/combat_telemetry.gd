@@ -27,6 +27,16 @@ var _fx: Dictionary = {
 	"live": 0,
 	"by_kind": {}
 }
+var _pressure: Dictionary = {
+	"compartments_breached": 0,
+	"explosive_count": 0,
+	"first_decompression_time": -1.0,
+	"peak_vent_rate": 0.0,
+	"gas_vented": 0.0,
+	"pressure_at_kill": -1.0,
+	"pressure_load_count": 0,
+	"pressure_load_amount": 0.0
+}
 
 func configure(config: Dictionary) -> void:
 	var telemetry_config: Dictionary = config.get("telemetry", {})
@@ -64,7 +74,15 @@ func begin_engagement(target_id: String, target_name: String, time: float) -> vo
 		"module_offline_duration": {},
 		"module_offline_since": {},
 		"reroute_attempts": 0,
-		"reroute_successes": 0
+		"reroute_successes": 0,
+		"compartments_breached": 0,
+		"explosive_count": 0,
+		"first_decompression_time": -1.0,
+		"peak_vent_rate": 0.0,
+		"gas_vented": 0.0,
+		"pressure_at_kill": -1.0,
+		"pressure_load_count": 0,
+		"pressure_load_amount": 0.0
 	}
 	_order.append(target_id)
 
@@ -130,6 +148,32 @@ func record_system_event(target_id: String, event: Dictionary, time: float) -> v
 	_sim_time = maxf(_sim_time, time)
 	var kind := str(event.get("kind", ""))
 	var module_id := str(event.get("module_id", ""))
+	if kind == "compartment_breached" or kind == "explosive_decompression":
+		_sim_time = maxf(_sim_time, time)
+		if kind == "compartment_breached":
+			record["compartments_breached"] = int(record.get("compartments_breached", 0)) + 1
+			_pressure["compartments_breached"] = int(_pressure.get("compartments_breached", 0)) + 1
+		else:
+			record["explosive_count"] = int(record.get("explosive_count", 0)) + 1
+			_pressure["explosive_count"] = int(_pressure.get("explosive_count", 0)) + 1
+			if float(record.get("first_decompression_time", -1.0)) < 0.0:
+				record["first_decompression_time"] = time
+			if float(_pressure.get("first_decompression_time", -1.0)) < 0.0:
+				_pressure["first_decompression_time"] = time
+		var drop_rate := float(event.get("drop_rate", event.get("initial_drop_rate", 0.0)))
+		if drop_rate > float(record.get("peak_vent_rate", 0.0)):
+			record["peak_vent_rate"] = drop_rate
+		if drop_rate > float(_pressure.get("peak_vent_rate", 0.0)):
+			_pressure["peak_vent_rate"] = drop_rate
+		return
+	if kind == "venting_started" or kind == "venting_ended":
+		_sim_time = maxf(_sim_time, time)
+		var rate := float(event.get("drop_rate", 0.0))
+		if rate > float(record.get("peak_vent_rate", 0.0)):
+			record["peak_vent_rate"] = rate
+		if rate > float(_pressure.get("peak_vent_rate", 0.0)):
+			_pressure["peak_vent_rate"] = rate
+		return
 	if module_id.is_empty():
 		return
 	if kind == "module_offline":
@@ -168,6 +212,40 @@ func record_reroute(target_id: String, attempts: int, successes: int, time: floa
 	_systems["reroute_attempts"] = int(_systems.get("reroute_attempts", 0)) + maxi(attempts, 0)
 	_systems["reroute_successes"] = int(_systems.get("reroute_successes", 0)) + maxi(successes, 0)
 
+func record_pressure_load(target_id: String, load_id: String, kind: String, amount: float, applied: float, compartment_id: String, time: float) -> void:
+	var record := _record(target_id)
+	if record.is_empty():
+		return
+	_sim_time = maxf(_sim_time, time)
+	record["pressure_load_count"] = int(record.get("pressure_load_count", 0)) + 1
+	record["pressure_load_amount"] = float(record.get("pressure_load_amount", 0.0)) + maxf(applied, 0.0)
+	_pressure["pressure_load_count"] = int(_pressure.get("pressure_load_count", 0)) + 1
+	_pressure["pressure_load_amount"] = float(_pressure.get("pressure_load_amount", 0.0)) + maxf(applied, 0.0)
+
+func record_pressure_state(target_id: String, snapshot: Dictionary) -> void:
+	var record := _record(target_id)
+	if record.is_empty() or snapshot.is_empty():
+		return
+	var gas_vented := float(snapshot.get("gas_vented", 0.0))
+	if gas_vented > float(record.get("gas_vented", 0.0)):
+		record["gas_vented"] = gas_vented
+	if gas_vented > float(_pressure.get("gas_vented", 0.0)):
+		_pressure["gas_vented"] = gas_vented
+	var peak := float(snapshot.get("peak_vent_rate", 0.0))
+	if peak > float(record.get("peak_vent_rate", 0.0)):
+		record["peak_vent_rate"] = peak
+	if peak > float(_pressure.get("peak_vent_rate", 0.0)):
+		_pressure["peak_vent_rate"] = peak
+
+func time_to_first_decompression(target_id: String) -> float:
+	var record: Dictionary = _engagements.get(target_id, {})
+	if record.is_empty():
+		return -1.0
+	var first := float(record.get("first_decompression_time", -1.0))
+	if first < 0.0:
+		return -1.0
+	return maxf(first - float(record.get("start_time", 0.0)), 0.0)
+
 func time_to_first_offline(target_id: String) -> float:
 	var record: Dictionary = _engagements.get(target_id, {})
 	if record.is_empty():
@@ -188,12 +266,16 @@ func module_offline_duration(target_id: String, module_id: String) -> float:
 		total += maxf(_sim_time - float(since[module_id]), 0.0)
 	return total
 
-func record_kill(target_id: String, time: float) -> void:
+func record_kill(target_id: String, time: float, pressure_at_kill: float = -1.0) -> void:
 	var record := _record(target_id)
 	if record.is_empty():
 		return
 	if float(record["kill_time"]) < 0.0:
 		record["kill_time"] = time
+	if pressure_at_kill >= 0.0:
+		record["pressure_at_kill"] = pressure_at_kill
+		if pressure_at_kill > float(_pressure.get("pressure_at_kill", -1.0)):
+			_pressure["pressure_at_kill"] = pressure_at_kill
 
 func record_fx_state(counters: Dictionary) -> void:
 	if counters.is_empty():
@@ -242,7 +324,16 @@ func report() -> Dictionary:
 		var module_id := str(raw_module_id)
 		if not (systems_summary["module_offline_duration"] as Dictionary).has(module_id):
 			(systems_summary["module_offline_duration"] as Dictionary)[module_id] = maxf(_sim_time - float(global_since[raw_module_id]), 0.0)
-	return {"engagements": engagements, "heavy_damage_threshold": heavy_damage_threshold, "fx": _fx.duplicate(true), "systems": systems_summary}
+	var pressure_summary := _pressure.duplicate(true)
+	var earliest := -1.0
+	for raw_engagement in engagements:
+		var engagement: Dictionary = raw_engagement
+		var first := float(engagement.get("first_decompression_time", -1.0))
+		if first >= 0.0 and (earliest < 0.0 or first < earliest):
+			earliest = first
+	pressure_summary["first_decompression_time"] = earliest
+	pressure_summary["time_to_first_decompression"] = maxf(earliest, 0.0) if earliest >= 0.0 else -1.0
+	return {"engagements": engagements, "heavy_damage_threshold": heavy_damage_threshold, "fx": _fx.duplicate(true), "systems": systems_summary, "pressure": pressure_summary}
 
 func _finalized_record(record: Dictionary) -> Dictionary:
 	var copy: Dictionary = record.duplicate(true)
@@ -255,6 +346,8 @@ func _finalized_record(record: Dictionary) -> Dictionary:
 	copy.erase("module_offline_since")
 	var first := float(record.get("first_offline_time", -1.0))
 	copy["time_to_first_offline"] = maxf(first - float(record.get("start_time", 0.0)), 0.0) if first >= 0.0 else -1.0
+	var first_decompression := float(record.get("first_decompression_time", -1.0))
+	copy["time_to_first_decompression"] = maxf(first_decompression - float(record.get("start_time", 0.0)), 0.0) if first_decompression >= 0.0 else -1.0
 	return copy
 
 func concentration(target_id: String) -> float:
@@ -319,6 +412,12 @@ func format_report() -> String:
 		lines.append("  systems offline=%d time_to_first_offline=%s durations=[%s] reroutes=%d/%d" % [
 			int(record.get("offline_count", 0)), _format_span(start, first_offline),
 			", ".join(duration_parts), int(record.get("reroute_attempts", 0)), int(record.get("reroute_successes", 0))])
+		lines.append("  pressure breached=%d explosive=%d first_decompression=%s peak_vent_rate=%.1f gas_vented=%.1f pressure_at_kill=%s loads=%d/%.1f" % [
+			int(record.get("compartments_breached", 0)), int(record.get("explosive_count", 0)),
+			_format_span(start, float(record.get("first_decompression_time", -1.0))),
+			float(record.get("peak_vent_rate", 0.0)), float(record.get("gas_vented", 0.0)),
+			("%.2f" % float(record.get("pressure_at_kill", 0.0))) if float(record.get("pressure_at_kill", -1.0)) >= 0.0 else "never",
+			int(record.get("pressure_load_count", 0)), float(record.get("pressure_load_amount", 0.0))])
 		lines.append("  edge_damage_concentration=%.1f%% overall, %.1f%% at first sever (share held by the single most-damaged girder)" % [
 			concentration(target_id) * 100.0, concentration_at_first_sever(target_id) * 100.0])
 		var edges: Dictionary = record.get("edge_damage", {})
@@ -326,6 +425,11 @@ func format_report() -> String:
 		keys.sort_custom(func(a, b): return float(edges[a]) > float(edges[b]))
 		for index in range(mini(5, keys.size())):
 			lines.append("    %s damage=%.1f hits=%d" % [str(keys[index]), float(edges[keys[index]]), int((record.get("edge_hits", {}) as Dictionary).get(keys[index], 0))])
+	lines.append("PRESSURE breached=%d explosive=%d peak_vent_rate=%.1f gas_vented=%.1f pressure_at_kill=%.2f loads=%d/%.1f" % [
+		int(_pressure.get("compartments_breached", 0)), int(_pressure.get("explosive_count", 0)),
+		float(_pressure.get("peak_vent_rate", 0.0)), float(_pressure.get("gas_vented", 0.0)),
+		float(_pressure.get("pressure_at_kill", -1.0)) if float(_pressure.get("pressure_at_kill", -1.0)) >= 0.0 else 0.0,
+		int(_pressure.get("pressure_load_count", 0)), float(_pressure.get("pressure_load_amount", 0.0))])
 	lines.append("FX spawned=%d despawned=%d peak_live=%d evictions=%d live=%d" % [
 		int(_fx.get("spawned", 0)), int(_fx.get("despawned", 0)),
 		int(_fx.get("peak_live", 0)), int(_fx.get("evictions", 0)), int(_fx.get("live", 0))])

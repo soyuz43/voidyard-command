@@ -72,6 +72,10 @@ static func sample_unit(tick: int, part_id: String, spawn_index: int, salt: int)
 static func sample_range(tick: int, part_id: String, spawn_index: int, salt: int, minimum_value: float, maximum_value: float) -> float:
 	return lerpf(minimum_value, maximum_value, sample_unit(tick, part_id, spawn_index, salt))
 
+## Deterministic channel sample sharing the same (tick, part_id, spawn_index, salt) seed.
+static func sample_channel(tick: int, part_id: String, spawn_index: int, salt: int, channel: int) -> float:
+	return _mix_unit(_seed_key(tick, part_id, spawn_index, salt), channel)
+
 static func _vector_field(source: Dictionary, key: String, fallback: Vector3) -> Vector3:
 	var value = source.get(key, fallback)
 	if value is Vector3:

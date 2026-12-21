@@ -13,6 +13,7 @@ const ModuleMountSystemScript = preload("res://scripts/shipbuilding/module_mount
 const PanelSystemScript = preload("res://scripts/shipbuilding/panel_system.gd")
 const StatChangePreviewScript = preload("res://scripts/shipbuilding/stat_change_preview.gd")
 const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_network.gd")
+const PressureSystemScript = preload("res://scripts/combat/pressure_system.gd")
 
 var _checks: int = 0
 var _failures: Array[String] = []
@@ -4459,6 +4460,7 @@ func _run_tactical_scenarios(main, trial_design: ShipDesign) -> void:
 	await _scenario_structural_subsystem_loss(main)
 	await _scenario_spaced_armor_penetration(main)
 	await _scenario_tuned_focus_fire(main)
+	await _scenario_pressure_decompression(main)
 	await _scenario_impact_fx(main)
 
 func _open_paused_battle(main, design: ShipDesign):
@@ -5575,6 +5577,238 @@ func _fire_armor_probe(ship: ShipController, attacker) -> Dictionary:
 	var impact_point := ship.global_position + Vector3(0.0, 0.0, -1.0)
 	return ship.apply_damage(32.0, impact_point, Vector3(-1.0, 0.0, 0.0), "kinetic", profile, attacker, ray_origin)
 
+func _runtime_pressure_design() -> ShipDesign:
+	var blueprint: Dictionary = HullTemplateGeneratorScript.generate_blueprint("bastion_frigate", Catalog.components)
+	return ShipDesign.from_dict(blueprint, Catalog.shipbuilding)
+
+func _runtime_pressure_panel(state: Dictionary, smallest: bool = true) -> Dictionary:
+	var topology: Dictionary = state.get("compartments", {})
+	var compartments: Dictionary = topology.get("compartments", {})
+	var best: Dictionary = {}
+	var best_area := INF if smallest else -1.0
+	for raw_id in topology.get("order", []):
+		var comp: Dictionary = compartments.get(str(raw_id), {})
+		if not bool(comp.get("seeded", false)):
+			continue
+		for raw_boundary in comp.get("boundaries", []):
+			if not (raw_boundary is Dictionary):
+				continue
+			var boundary: Dictionary = raw_boundary
+			if not str(boundary.get("neighbor", "")).is_empty():
+				continue
+			var area := float(boundary.get("area", 0.0))
+			if (smallest and area < best_area) or (not smallest and area > best_area):
+				best_area = area
+				best = boundary
+		break
+	return best
+
+func _runtime_pressure_ray(ship: ShipController, panel_id: String, amount: float) -> Array:
+	var state: Dictionary = ship.structural_state
+	var metric: Dictionary = state.get("panel_metrics", {}).get(panel_id, {})
+	if metric.is_empty():
+		return []
+	var center: Vector3 = metric.get("center", Vector3.ZERO)
+	var normal: Vector3 = metric.get("normal", Vector3.UP)
+	if normal.length_squared() <= 0.000001:
+		normal = Vector3.UP
+	normal = normal.normalized()
+	var local_origin := center + normal * 4.0
+	var local_direction := -normal
+	var world_origin := ship.to_global(local_origin)
+	var world_point := ship.to_global(center)
+	var world_direction := (ship.global_transform.basis * local_direction).normalized()
+	var profile := {
+		"shield_penetration": 1.0,
+		"armor_penetration": 1000.0,
+		"shield_damage_multiplier": 1.0,
+		"armor_damage_multiplier": 1.0,
+		"weapon_name": "Pressure Probe",
+		"weapon_id": "pressure_probe"
+	}
+	var result: Dictionary = {}
+	return ship._resolve_structural_impact(amount, world_point, world_direction, "kinetic", profile, null, world_origin, result, amount)
+
+func _stage_pressure_target(battle):
+	var target: ShipController = battle._player_ships[0]
+	for ship in battle._player_ships:
+		_park_ship(ship, Vector3(400.0, 0.0, 400.0) if ship != target else Vector3.ZERO)
+	for ship in battle._enemy_ships:
+		_park_ship(ship, Vector3(400.0, 0.0, 400.0))
+	_park_ship(target, Vector3.ZERO, 0.0)
+	target.set_roe_stance("hold_fire")
+	return target
+
+func _run_pressure_replay_signature(main) -> Dictionary:
+	main._show_battle(_runtime_pressure_design())
+	get_tree().paused = true
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var battle = main._current_screen
+	var target = _stage_pressure_target(battle)
+	var panel := _runtime_pressure_panel(target.structural_state, true)
+	var panel_id := str(panel.get("panel_id", ""))
+	var base := float(target.structural_state.get("panel_base_integrity", {}).get(panel_id, 0.0))
+	_runtime_pressure_ray(target, panel_id, base * 0.48)
+	battle.advance_simulation(0.2)
+	_runtime_pressure_ray(target, panel_id, base * 2.0)
+	battle.advance_simulation(0.5)
+	var pressure_events: Array = []
+	for raw_event in battle.get_system_events():
+		if raw_event is Dictionary and str((raw_event as Dictionary).get("kind", "")).begins_with("compartment") or raw_event is Dictionary and (str((raw_event as Dictionary).get("kind", "")) == "explosive_decompression" or str((raw_event as Dictionary).get("kind", "")).begins_with("venting")):
+			pressure_events.append(raw_event)
+	var report: Dictionary = battle.telemetry.report()
+	return {
+		"log": JSON.stringify(battle.get_battle_log()),
+		"events": JSON.stringify(pressure_events),
+		"telemetry_pressure": JSON.stringify(report.get("pressure", {})),
+		"pressure_snapshot": JSON.stringify(PressureSystemScript.get_snapshot(target.structural_state)),
+		"velocity": JSON.stringify(target.velocity)
+	}
+
+func _scenario_pressure_decompression(main) -> void:
+	# Headless runtime: force a small shell breach -> leak/venting/vapor -> blowout ->
+	# bounded kick + shock + pressure_load cascade -> telemetry/log/F3 -> victory.
+	var design := _runtime_pressure_design()
+	var battle = await _open_paused_battle(main, design)
+	var target = _stage_pressure_target(battle)
+	var pressure_cfg: Dictionary = Catalog.get_combat_config().get("pressure", {}) if Catalog.get_combat_config().get("pressure", {}) is Dictionary else {}
+	_check(
+		not target.structural_state.is_empty()
+		and bool((target.structural_state.get("compartments", {}) as Dictionary).get("enabled", false))
+		and not (target.structural_state.get("compartments", {}).get("compartments", {}) as Dictionary).is_empty(),
+		"Live battle ship derives sealed compartments at initialize_state."
+	)
+	var panel := _runtime_pressure_panel(target.structural_state, true)
+	var panel_id := str(panel.get("panel_id", ""))
+	var panel_base := float(target.structural_state.get("panel_base_integrity", {}).get(panel_id, 0.0))
+	var small_events: Array = _runtime_pressure_ray(target, panel_id, panel_base * 0.48)
+	var small_kinds: Dictionary = {}
+	for raw_event in small_events:
+		if raw_event is Dictionary:
+			small_kinds[str((raw_event as Dictionary).get("kind", ""))] = true
+	var small_log := "\n".join(battle.get_battle_log())
+	var small_pressure := PressureSystemScript.get_snapshot(target.structural_state)
+	var velocity_before_leak: Vector3 = target.velocity
+	_check(
+		str(target.structural_state.get("panel_state", {}).get(panel_id, "")) == "breached"
+		and target.system_events.any(func(event): return str(event.get("kind", "")) == "compartment_breached")
+		and target.system_events.any(func(event): return str(event.get("kind", "")) == "venting_started")
+		and not target.system_events.any(func(event): return str(event.get("kind", "")) == "explosive_decompression")
+		and small_log.contains("Venting started")
+		and absf(float(small_pressure.get("max_pressure_kpa", 0.0)) - 101.3) < 0.01
+		and velocity_before_leak.length() < 0.001,
+		"A small shell breach starts venting and compartment_breached events without explosive classification or kick."
+	)
+	battle.advance_simulation(0.25)
+	var pressure_after_leak := float(_first_compartment_pressure(target))
+	var snapshot_after_leak: Dictionary = PressureSystemScript.get_snapshot(target.structural_state)
+	var vapor_counters_after_leak: Dictionary = battle.get_impact_fx_counters()
+	_check(
+		pressure_after_leak < 101.3 and pressure_after_leak > 20.0
+		and float(snapshot_after_leak.get("gas_vented", 0.0)) > 0.0
+		and int((vapor_counters_after_leak.get("by_kind", {}) as Dictionary).get("vapor", 0)) > 0,
+		"A slow leak vents monotonically and emits deterministic vapor soft quads through the impact FX service."
+	)
+	var blow_events: Array = _runtime_pressure_ray(target, panel_id, panel_base * 2.0)
+	var blow_consequence: Dictionary = {}
+	var blow_structural: Dictionary = target.last_damage_result.get("structural", {}) if target.last_damage_result.get("structural", {}) is Dictionary else {}
+	var consequences: Array = blow_structural.get("pressure_consequences", [])
+	if not consequences.is_empty():
+		blow_consequence = consequences[0]
+	var explosive_event: Dictionary = {}
+	for raw_event in target.system_events:
+		if raw_event is Dictionary and str((raw_event as Dictionary).get("kind", "")) == "explosive_decompression":
+			explosive_event = raw_event
+	var max_impulse := float(pressure_cfg.get("max_impulse_dv", 6.0))
+	var vent_normal_local: Vector3 = blow_consequence.get("vent_normal", Vector3.ZERO)
+	var vent_normal_world: Vector3 = (target.global_transform.basis * vent_normal_local).normalized() if vent_normal_local.length_squared() > 0.000001 else Vector3.ZERO
+	var applied_impulse: Vector3 = target.last_external_impulse
+	var kick_bounded := applied_impulse.length() > 0.0 and applied_impulse.length() <= max_impulse + 0.0001
+	var kick_opposite := vent_normal_world.length_squared() > 0.000001 and applied_impulse.dot(vent_normal_world) < -0.0001
+	var blow_log := "\n".join(battle.get_battle_log())
+	var expected_log := "Explosive decompression \u2014 compartment %s (large shell breach)." % str(explosive_event.get("label", "A"))
+	_check(
+		not explosive_event.is_empty()
+		and target.system_events.any(func(event): return str(event.get("kind", "")) == "compartment_breached")
+		and blow_structural.get("pressure_consequences", []).size() == 1
+		and kick_bounded and kick_opposite
+		and blow_log.contains(expected_log)
+		and target.crew_shock_active and target.crew_shock_time_left > 0.0
+		and absf(target._shock_accuracy_multiplier() - 0.8) < 0.001
+		and absf(target._shock_turn_multiplier() - 0.7) < 0.001,
+		"Large opening classifies explosive decompression, emits the log line, kicks opposite the vent normal within the cap, and applies crew shock."
+	)
+	var loads: Array = blow_structural.get("pressure_loads", [])
+	var max_load_depth := 0
+	var load_causes := 0
+	for raw_load in loads:
+		if raw_load is Dictionary:
+			max_load_depth = maxi(max_load_depth, int((raw_load as Dictionary).get("cascade_depth", 0)))
+			if str((raw_load as Dictionary).get("cause", "")) == "pressure_load":
+				load_causes += 1
+	var cause_on_member := false
+	for raw_panel_id in target.structural_state.get("panel_last_damage", {}).keys():
+		if str((target.structural_state["panel_last_damage"][raw_panel_id] as Dictionary).get("cause", "")) == "pressure_load":
+			cause_on_member = true
+			break
+	var telemetry_record: Dictionary = battle.telemetry.get_engagement(target._telemetry_id())
+	var pressure_report: Dictionary = battle.telemetry.report().get("pressure", {})
+	_check(
+		not loads.is_empty() and load_causes > 0 and max_load_depth <= int(pressure_cfg.get("max_cascade_depth", 2))
+		and cause_on_member
+		and int(telemetry_record.get("compartments_breached", 0)) >= 1
+		and int(telemetry_record.get("explosive_count", 0)) >= 1
+		and float(telemetry_record.get("time_to_first_decompression", -1.0)) >= 0.0
+		and float(telemetry_record.get("peak_vent_rate", 0.0)) > 0.0
+		and float(telemetry_record.get("gas_vented", 0.0)) > 0.0
+		and int(telemetry_record.get("pressure_load_count", 0)) > 0
+		and int(pressure_report.get("compartments_breached", 0)) >= 1
+		and int(pressure_report.get("explosive_count", 0)) >= 1,
+		"Pressure load damage uses cause pressure_load within the cascade depth cap and surfaces in combat telemetry."
+	)
+	battle.advance_simulation(0.25)
+	var post_snapshot: Dictionary = PressureSystemScript.get_snapshot(target.structural_state)
+	var vent_ended_seen := false
+	battle._toggle_debug_overlay()
+	battle._debug_overlay.refresh()
+	var f3_state: Dictionary = battle._debug_overlay.get_compartment_debug_state()
+	_check(
+		float(post_snapshot.get("max_pressure_kpa", 101.3)) < pressure_after_leak
+		and int(f3_state.get("compartments", 0)) >= 1
+		and int(f3_state.get("openings", 0)) >= 1
+		and int(f3_state.get("arrows", 0)) >= 1
+		and not (f3_state.get("labels", []) as Array).is_empty()
+		and (f3_state.get("labels", []) as Array)[0].contains("m2"),
+		"F3 exposes compartment fill/leak arrows/opening-area labels while venting continues."
+	)
+	battle._toggle_debug_overlay()
+	var replay_a = await _run_pressure_replay_signature(main)
+	var replay_b = await _run_pressure_replay_signature(main)
+	_check(
+		JSON.stringify(replay_a) == JSON.stringify(replay_b) and not str(replay_a.get("events", "")).is_empty(),
+		"Same seeded pressure fixture produces byte-identical logs, pressure system_events, telemetry, snapshots, and kick."
+	)
+	# Return to the main pressure battle and confirm victory still resolves.
+	battle = main._current_screen
+	await get_tree().process_frame
+	for enemy in battle._enemy_ships.duplicate():
+		if enemy != null and is_instance_valid(enemy) and enemy.alive:
+			enemy.apply_damage(999999.0, enemy.global_position, Vector3(0.0, 0.0, 1.0), "kinetic")
+	battle.advance_simulation(1.0 / 60.0)
+	_check(
+		battle._finished and battle._result_title.text == "VICTORY",
+		"Victory still resolves after explosive decompression and pressure cascade damage."
+	)
+
+func _first_compartment_pressure(ship: ShipController) -> float:
+	var topology: Dictionary = ship.structural_state.get("compartments", {})
+	for raw_id in topology.get("order", []):
+		var comp: Dictionary = (topology.get("compartments", {}) as Dictionary).get(str(raw_id), {})
+		if bool(comp.get("seeded", false)):
+			return float(comp.get("pressure", 0.0))
+	return 0.0
+
 func _scenario_impact_fx(main) -> void:
 	var design: ShipDesign = Catalog.make_default_design("leviathan_destroyer")
 	var battle = await _open_paused_battle(main, design)
@@ -5588,13 +5822,21 @@ func _scenario_impact_fx(main) -> void:
 	for child in service.get_children():
 		if child is MultiMeshInstance3D:
 			fx_render_nodes.append(child)
+	var vapor_render_node: MultiMeshInstance3D = null
+	var debris_shared_material: Material = null
+	for raw_node in fx_render_nodes:
+		var mm_node: MultiMeshInstance3D = raw_node
+		if str(mm_node.name) == "ImpactVapor":
+			vapor_render_node = mm_node
+		elif debris_shared_material == null:
+			debris_shared_material = mm_node.material_override
 	_check(
-		fx_render_nodes.size() == 2
-		and (fx_render_nodes[0] as MultiMeshInstance3D).multimesh != null
-		and (fx_render_nodes[1] as MultiMeshInstance3D).multimesh != null
-		and (fx_render_nodes[0] as MultiMeshInstance3D).material_override == (fx_render_nodes[1] as MultiMeshInstance3D).material_override
-		and (fx_render_nodes[0] as MultiMeshInstance3D).material_override is ShaderMaterial,
-		"Debris renders through exactly two MultiMeshInstance3D nodes sharing one ShaderMaterial (at most two added draw calls)."
+		fx_render_nodes.size() == 3
+		and debris_shared_material != null and debris_shared_material is ShaderMaterial
+		and vapor_render_node != null and vapor_render_node.multimesh != null
+		and vapor_render_node.material_override is ShaderMaterial
+		and vapor_render_node.material_override != debris_shared_material,
+		"Debris renders through two shared-material MultiMesh nodes plus one separate vapor MultiMesh node."
 	)
 	var target: ShipController = battle._player_ships[0]
 	for ship in battle._player_ships:

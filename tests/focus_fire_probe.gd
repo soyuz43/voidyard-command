@@ -39,6 +39,7 @@ func _run() -> void:
 	for keel_material in ["steel", "aluminum"]:
 		await _run_scenario(CAPITAL_HULL_ID, keel_material)
 	_run_hull_layer_comparison()
+	await _run_stock_2v2_timings()
 	get_tree().quit()
 
 func _run_scenario(hull_id: String, keel_material: String) -> void:
@@ -124,6 +125,60 @@ func _run_scenario(hull_id: String, keel_material: String) -> void:
 		str(cascade_durations),
 		int(target_record.get("reroute_attempts", 0)),
 		int(target_record.get("reroute_successes", 0))])
+	print("  pressure: compartments_breached=%d explosive_count=%d time_to_first_decompression=%s peak_vent_rate=%.1f gas_vented=%.1f loads=%d" % [
+		int(target_record.get("compartments_breached", 0)),
+		int(target_record.get("explosive_count", 0)),
+		("%.2fs" % float(target_record.get("time_to_first_decompression", 0.0))) if float(target_record.get("time_to_first_decompression", -1.0)) >= 0.0 else "never",
+		float(target_record.get("peak_vent_rate", 0.0)),
+		float(target_record.get("gas_vented", 0.0)),
+		int(target_record.get("pressure_load_count", 0))])
+
+func _run_stock_2v2_timings() -> void:
+	print("\n=== STOCK 2v2 TRIALS (same-class, deterministic fixed ticks) ===")
+	for hull_id in ["kestrel_corvette", "bastion_frigate", "leviathan_destroyer"]:
+		var record: Dictionary = RosterStore.get_stock_design_for_hull(hull_id)
+		if record.is_empty():
+			print("  %s: missing stock design" % hull_id)
+			continue
+		var arena_id: String = RosterStore.get_default_arena_id()
+		var config := {
+			"ok": true,
+			"mode_size": 2,
+			"arena_id": arena_id,
+			"arena": RosterStore.get_arena(arena_id),
+			"player_fleet_id": "",
+			"player_fleet_name": "Stock %s Line" % hull_id,
+			"enemy_fleet_id": "",
+			"enemy_fleet_name": "Stock %s Line" % hull_id,
+			"player_slots": [record.duplicate(true), record.duplicate(true)],
+			"enemy_slots": [record.duplicate(true), record.duplicate(true)],
+			"player_summary": {},
+			"enemy_summary": {}
+		}
+		_main._show_battle_config(config)
+		get_tree().paused = true
+		await get_tree().process_frame
+		await get_tree().process_frame
+		var battle = _main._current_screen
+		if battle == null or not battle.has_method("advance_simulation"):
+			print("  %s: battle fixture unavailable" % hull_id)
+			continue
+		var ticks := 0
+		var max_ticks := 400 * 60
+		while not battle._finished and ticks < max_ticks:
+			battle.advance_simulation(1.0 / 60.0)
+			ticks += 1
+		var report: Dictionary = battle.telemetry.report()
+		var pressure_summary: Dictionary = report.get("pressure", {}) if report.get("pressure", {}) is Dictionary else {}
+		print("  %-18s resolved=%s time=%.2fs title=%s explosive=%d first_decompression=%s breached=%d peak_vent_rate=%.1f gas_vented=%.1f" % [
+			hull_id, str(battle._finished), float(ticks) / 60.0, str(battle._result_title.text),
+			int(pressure_summary.get("explosive_count", 0)),
+			("%.2fs" % float(pressure_summary.get("time_to_first_decompression", 0.0))) if float(pressure_summary.get("time_to_first_decompression", -1.0)) >= 0.0 else "never",
+			int(pressure_summary.get("compartments_breached", 0)),
+			float(pressure_summary.get("peak_vent_rate", 0.0)),
+			float(pressure_summary.get("gas_vented", 0.0))])
+		battle._on_back_pressed()
+		await get_tree().process_frame
 
 func _describe_first_sever(battle, target: ShipController) -> String:
 	var record: Dictionary = battle.telemetry.get_engagement(target._telemetry_id())

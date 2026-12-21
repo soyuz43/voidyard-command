@@ -3,84 +3,84 @@
     "tick_rate": 60,
     "max_ticks_per_frame": 4,
     "rng_seed": 1337,
-    "arena_half_x": 70.0,
-    "arena_half_z": 55.0,
-    "arena_grid_step": 10.0,
+    "arena_half_x": 70,
+    "arena_half_z": 55,
+    "arena_grid_step": 10,
     "arrival_radius": 1.4,
     "obstacles": [
       {
         "id": "derelict_alpha",
         "position": [
-          -33.0,
-          -8.0
+          -33,
+          -8
         ],
         "radius": 4.5
       },
       {
         "id": "derelict_beta",
         "position": [
-          31.0,
-          12.0
+          31,
+          12
         ],
-        "radius": 4.0
+        "radius": 4
       }
     ],
     "scenario": {
       "player_spawns": [
         [
-          -14.0,
-          28.0
+          -14,
+          28
         ],
         [
-          14.0,
-          28.0
+          14,
+          28
         ]
       ],
       "enemy_spawns": [
         [
-          -14.0,
-          -28.0
+          -14,
+          -28
         ],
         [
-          14.0,
-          -28.0
+          14,
+          -28
         ]
       ],
-      "player_yaw_deg": 0.0,
-      "enemy_yaw_deg": 180.0
+      "player_yaw_deg": 0,
+      "enemy_yaw_deg": 180
     }
   },
   "engagement": {
     "standoff_fraction": 0.82,
     "minimum_range_fraction": 0.42,
     "orbit_speed_fraction": 0.42,
-    "approach_speed_fraction": 1.0,
+    "approach_speed_fraction": 1,
     "retreat_speed_fraction": 0.75,
     "chase_speed_fraction": 0.85,
     "guard_return_speed_fraction": 0.8,
-    "target_scan_los_penalty": 120.0,
-    "min_retreat_distance": 3.0
+    "target_scan_los_penalty": 120,
+    "min_retreat_distance": 3
   },
   "mount_classes": {
     "fixed_forward": {
       "label": "Fixed Forward",
-      "yaw_limit_deg": 6.0,
-      "pitch_limit_deg": 3.0,
-      "traversal_deg_per_sec": 48.0,
-      "tracking_tolerance_deg": 2.0,
+      "yaw_limit_deg": 6,
+      "pitch_limit_deg": 3,
+      "traversal_deg_per_sec": 48,
+      "tracking_tolerance_deg": 2,
       "acquire_time": 0.12,
-      "acquiring_timeout": 1.0,
-      "rest_yaw_deg": 0.0
+      "acquiring_timeout": 1,
+      "rest_yaw_deg": 0
     },
     "turret": {
       "label": "Turreted",
-      "yaw_limit_deg": 170.0,
-      "pitch_limit_deg": 35.0,
-      "traversal_deg_per_sec": 105.0,
-      "tracking_tolerance_deg": 3.0,
+      "yaw_limit_deg": 170,
+      "pitch_limit_deg": 35,
+      "traversal_deg_per_sec": 105,
+      "tracking_tolerance_deg": 3,
       "acquire_time": 0.18,
       "acquiring_timeout": 1.2,
-      "rest_yaw_deg": 0.0
+      "rest_yaw_deg": 0
     }
   },
   "fire_control": {
@@ -89,21 +89,21 @@
   "damage_types": {
     "energy": {
       "shield_penetration": 0.05,
-      "armor_penetration": 6.0,
-      "shield_damage_multiplier": 1.0,
-      "armor_damage_multiplier": 1.0
+      "armor_penetration": 6,
+      "shield_damage_multiplier": 1,
+      "armor_damage_multiplier": 1
     },
     "kinetic": {
       "shield_penetration": 0.18,
-      "armor_penetration": 18.0,
-      "shield_damage_multiplier": 1.0,
-      "armor_damage_multiplier": 1.0
+      "armor_penetration": 18,
+      "shield_damage_multiplier": 1,
+      "armor_damage_multiplier": 1
     },
     "explosive": {
       "shield_penetration": 0.1,
-      "armor_penetration": 10.0,
+      "armor_penetration": 10,
       "shield_damage_multiplier": 0.9,
-      "armor_damage_multiplier": 1.0
+      "armor_damage_multiplier": 1
     }
   },
   "structural": {
@@ -111,42 +111,42 @@
       "per_strength_point": 0.001,
       "girder_multipliers": {
         "keel_beam": 1.25,
-        "i_beam": 1.0,
+        "i_beam": 1,
         "truss_strut": 0.8,
         "cross_brace": 0.65
       },
       "material_multipliers": {
-        "steel": 1.0,
+        "steel": 1,
         "aluminum": 0.9,
         "titanium": 1.05,
         "composite": 1.15
       },
       "overstress_multiplier": 0.55,
-      "fatigue_modifier_scale": 1.0,
+      "fatigue_modifier_scale": 1,
       "fatigue_modifier_cap": 0.65,
-      "severing_threshold": 0.0,
-      "panel_integrity_per_mass": 4.0,
-      "minimum_panel_integrity": 1.0,
+      "severing_threshold": 0,
+      "panel_integrity_per_mass": 4,
+      "minimum_panel_integrity": 1,
       "panel_breach_ratio": 0.6,
-      "panel_destroyed_ratio": 0.0
+      "panel_destroyed_ratio": 0
     },
     "penetration": {
-      "armor_class_scale": 1.0,
-      "ap_stop_ratio": 1.0,
+      "armor_class_scale": 1,
+      "ap_stop_ratio": 1,
       "retention_floor": 0.05,
       "retention_cap": 0.95,
       "stopped_panel_damage_multiplier": 0.35,
       "spaced_gap_min_distance": 0.15,
-      "spaced_gap_ap_cost_per_unit": 4.0,
+      "spaced_gap_ap_cost_per_unit": 4,
       "minimum_penetrating_damage": 0.5,
       "edge_damage_retention": 0.35,
       "max_edges_per_impact": 2,
       "breached_armor_multiplier": 0.5
     },
     "geometry": {
-      "edge_hit_radius_multiplier": 1.0,
-      "edge_panel_hit_envelope_factor": 1.0,
-      "default_ray_length": 200.0,
+      "edge_hit_radius_multiplier": 1,
+      "edge_panel_hit_envelope_factor": 1,
+      "default_ray_length": 200,
       "ray_advance_epsilon": 0.001,
       "aim_height_fraction": 0.45,
       "aim_height_fractions": [
@@ -155,8 +155,8 @@
       ]
     },
     "detachment": {
-      "minimum_section_mass": 1.0,
-      "separation_impulse": 6.0,
+      "minimum_section_mass": 1,
+      "separation_impulse": 6,
       "separation_spin_rad_per_sec": 0.8,
       "separation_spin_axis": [
         0.35,
@@ -165,24 +165,24 @@
       ],
       "fallback_separation_directions": [
         [
-          0.0,
-          0.0,
-          1.0
+          0,
+          0,
+          1
         ],
         [
-          1.0,
-          0.0,
-          0.0
+          1,
+          0,
+          0
         ],
         [
-          -1.0,
-          0.0,
-          0.0
+          -1,
+          0,
+          0
         ],
         [
-          0.0,
-          0.0,
-          -1.0
+          0,
+          0,
+          -1
         ]
       ],
       "linear_damp": 0.02,
@@ -193,7 +193,7 @@
     "battle_log_max_lines": 6,
     "telemetry": {
       "enabled": true,
-      "heavy_damage_threshold": 70.0
+      "heavy_damage_threshold": 70
     },
     "debug": {
       "integrity_low_color": "palette:ui.danger",
@@ -211,8 +211,8 @@
         "palette:fx.island.4",
         "palette:fx.island.5"
       ],
-      "detached_velocity_scale": 2.0,
-      "hover_max_distance": 12.0,
+      "detached_velocity_scale": 2,
+      "hover_max_distance": 12,
       "island_marker_radius": 0.35
     }
   },
@@ -306,12 +306,12 @@
     },
     "ttl": {
       "chunk": [
-        5.0,
-        7.0
+        5,
+        7
       ],
       "chip": [
         2.5,
-        4.0
+        4
       ],
       "spark": [
         0.25,
@@ -323,9 +323,9 @@
       ]
     },
     "cone_deg": {
-      "ejecta": 34.0,
-      "spall": 22.0,
-      "spark": 26.0
+      "ejecta": 34,
+      "spall": 22,
+      "spark": 26
     },
     "speed": {
       "chunk": [
@@ -333,23 +333,23 @@
         6.5
       ],
       "chip": [
-        4.0,
-        11.0
+        4,
+        11
       ],
       "spark": [
-        9.0,
-        22.0
+        9,
+        22
       ],
       "tracer": [
-        28.0,
-        42.0
+        28,
+        42
       ]
     },
     "damping": {
       "chunk": 0.06,
       "chip": 0.12,
-      "spark": 0.0,
-      "tracer": 0.0
+      "spark": 0,
+      "tracer": 0
     },
     "spin": {
       "chunk": 1.4,
@@ -357,14 +357,14 @@
     },
     "visible_aabb": {
       "min": [
-        -220.0,
-        -80.0,
-        -220.0
+        -220,
+        -80,
+        -220
       ],
       "size": [
-        440.0,
-        160.0,
-        440.0
+        440,
+        160,
+        440
       ]
     }
   },
@@ -373,37 +373,37 @@
       {
         "id": "fore",
         "label": "Fore",
-        "center_deg": 0.0,
-        "width_deg": 90.0,
+        "center_deg": 0,
+        "width_deg": 90,
         "shield_share": 0.32,
-        "armor_multiplier": 1.0
+        "armor_multiplier": 1
       },
       {
         "id": "starboard",
         "label": "Starboard",
-        "center_deg": 90.0,
-        "width_deg": 90.0,
+        "center_deg": 90,
+        "width_deg": 90,
         "shield_share": 0.24,
         "armor_multiplier": 0.85
       },
       {
         "id": "aft",
         "label": "Aft",
-        "center_deg": 180.0,
-        "width_deg": 90.0,
+        "center_deg": 180,
+        "width_deg": 90,
         "shield_share": 0.2,
         "armor_multiplier": 0.65
       },
       {
         "id": "port",
         "label": "Port",
-        "center_deg": -90.0,
-        "width_deg": 90.0,
+        "center_deg": -90,
+        "width_deg": 90,
         "shield_share": 0.24,
         "armor_multiplier": 0.85
       }
     ],
-    "armor_half_value": 60.0,
+    "armor_half_value": 60,
     "armor_mitigation_cap": 0.5,
     "shield_regen_delay": 4.5,
     "shield_flash_duration": 0.12,
@@ -413,25 +413,25 @@
     }
   },
   "steering": {
-    "max_acceleration": 180.0,
-    "stop_deceleration": 260.0,
+    "max_acceleration": 180,
+    "stop_deceleration": 260,
     "arrival_radius": 1.4,
-    "slowdown_radius": 8.0,
+    "slowdown_radius": 8,
     "arrival_speed_floor": 0.12,
-    "neighbor_radius": 18.0,
+    "neighbor_radius": 18,
     "separation_padding": 4.8,
     "radius_weight": 0.12,
     "separation_weight": 1.25,
     "cohesion_weight": 0.22,
     "alignment_weight": 0.35,
     "avoidance_weight": 1.6,
-    "obstacle_lookahead": 12.0,
+    "obstacle_lookahead": 12,
     "obstacle_margin": 2.2,
     "ship_collision_radius_factor": 0.35
   },
   "formations": {
     "default_template": "line",
-    "footprint_clearance": 2.0,
+    "footprint_clearance": 2,
     "templates": {
       "line": {
         "label": "Line",
@@ -444,16 +444,16 @@
       "wedge": {
         "label": "Wedge",
         "columns": 2,
-        "spacing": 9.0,
-        "row_spacing": 7.0,
+        "spacing": 9,
+        "row_spacing": 7,
         "cohesion": 0.65,
         "speed_factor": 0.86
       },
       "diamond": {
         "label": "Diamond",
         "columns": 3,
-        "spacing": 9.0,
-        "row_spacing": 8.0,
+        "spacing": 9,
+        "row_spacing": 8,
         "cohesion": 0.7,
         "speed_factor": 0.88
       }
@@ -482,13 +482,13 @@
         "pursue_guard": true,
         "pursue_attack_move": true,
         "pursue_move": false,
-        "guard_pursuit_radius": 38.0,
-        "idle_leash_radius": 0.0,
-        "attack_move_pursuit_radius": 0.0
+        "guard_pursuit_radius": 38,
+        "idle_leash_radius": 0,
+        "attack_move_pursuit_radius": 0
       },
       "defensive": {
         "label": "Defensive",
-        "acquire_range_multiplier": 1.0,
+        "acquire_range_multiplier": 1,
         "can_fire": true,
         "retaliate_only": false,
         "scan_idle": true,
@@ -499,13 +499,13 @@
         "pursue_guard": true,
         "pursue_attack_move": false,
         "pursue_move": false,
-        "guard_pursuit_radius": 18.0,
-        "idle_leash_radius": 18.0,
-        "attack_move_pursuit_radius": 0.0
+        "guard_pursuit_radius": 18,
+        "idle_leash_radius": 18,
+        "attack_move_pursuit_radius": 0
       },
       "stand_ground": {
         "label": "Stand Ground",
-        "acquire_range_multiplier": 1.0,
+        "acquire_range_multiplier": 1,
         "can_fire": true,
         "retaliate_only": false,
         "scan_idle": true,
@@ -516,13 +516,13 @@
         "pursue_guard": false,
         "pursue_attack_move": false,
         "pursue_move": false,
-        "guard_pursuit_radius": 0.0,
-        "idle_leash_radius": 0.0,
-        "attack_move_pursuit_radius": 0.0
+        "guard_pursuit_radius": 0,
+        "idle_leash_radius": 0,
+        "attack_move_pursuit_radius": 0
       },
       "hold_fire": {
         "label": "Hold Fire",
-        "acquire_range_multiplier": 0.0,
+        "acquire_range_multiplier": 0,
         "can_fire": false,
         "retaliate_only": false,
         "scan_idle": false,
@@ -533,13 +533,13 @@
         "pursue_guard": false,
         "pursue_attack_move": false,
         "pursue_move": false,
-        "guard_pursuit_radius": 0.0,
-        "idle_leash_radius": 0.0,
-        "attack_move_pursuit_radius": 0.0
+        "guard_pursuit_radius": 0,
+        "idle_leash_radius": 0,
+        "attack_move_pursuit_radius": 0
       },
       "return_fire": {
         "label": "Return Fire",
-        "acquire_range_multiplier": 1.0,
+        "acquire_range_multiplier": 1,
         "can_fire": true,
         "retaliate_only": true,
         "scan_idle": true,
@@ -550,14 +550,14 @@
         "pursue_guard": true,
         "pursue_attack_move": false,
         "pursue_move": false,
-        "guard_pursuit_radius": 14.0,
-        "idle_leash_radius": 14.0,
-        "attack_move_pursuit_radius": 0.0
+        "guard_pursuit_radius": 14,
+        "idle_leash_radius": 14,
+        "attack_move_pursuit_radius": 0
       }
     }
   },
   "debug": {
-    "arc_preview_radius": 12.0,
+    "arc_preview_radius": 12,
     "arc_segments": 10,
     "shield_radius_factor": 1.28,
     "armor_tick_scale": 0.24,
@@ -578,8 +578,76 @@
     "reroute": {
       "enabled": true,
       "requires_damage_control": true,
-      "delay_seconds": 8.0,
+      "delay_seconds": 8,
       "respect_manual_links": true
+    }
+  },
+  "pressure": {
+    "enabled": true,
+    "cell_size": 1,
+    "max_cells": 4096,
+    "bounds_margin": 1,
+    "pressurized_seeds": [
+      "crew",
+      "bridge",
+      "reactor"
+    ],
+    "initial_kpa": 101.3,
+    "discharge_coefficient": 20,
+    "equalization_conductance": 6,
+    "breach_area_fraction": 0.6,
+    "breach_area_min_fraction": 0.05,
+    "breach_area_max_fraction": 0.6,
+    "venting_end_kpa": 0.25,
+    "explosive": {
+      "min_drop_rate_kpa_per_s": 25,
+      "min_area_volume_ratio": 0.008
+    },
+    "max_impulse_dv": 6,
+    "vent_momentum_scale": 2.5,
+    "mass_unit_kg": 1000,
+    "max_cascade_depth": 2,
+    "pressure_load": {
+      "base_damage": 6,
+      "severity_scale": 0.04,
+      "damaged_weight": 2.5,
+      "intact_weight": 1,
+      "edge_damage_ratio": 0.5,
+      "max_damage": 18
+    },
+    "shock": {
+      "duration": 4,
+      "accuracy_multiplier": 0.8,
+      "turn_multiplier": 0.7
+    },
+    "fx": {
+      "color": "palette:fx.vapor",
+      "max_vapor_per_tick": 16,
+      "emission_rate_scale": 3,
+      "spread_deg": 22,
+      "speed": [
+        1.2,
+        3.4
+      ],
+      "ttl": [
+        0.7,
+        1.4
+      ],
+      "size": [
+        0.22,
+        0.62
+      ],
+      "damping": 0.5
+    },
+    "debug": {
+      "pressure_low_color": "palette:debug.compartment.low",
+      "pressure_mid_color": "palette:debug.compartment.mid",
+      "pressure_high_color": "palette:debug.compartment.high",
+      "leak_color": "palette:debug.compartment.leak",
+      "opening_label_color": "palette:debug.compartment.label",
+      "fill_alpha": 0.16,
+      "arrow_length": 1.6,
+      "arrow_threshold_flow": 0.01
     }
   }
 }

@@ -14,6 +14,7 @@ const ImpactEffectsScript = preload("res://scripts/combat/impact_effects.gd")
 const ShipVisualBuilderScript = preload("res://scripts/shipbuilding/ship_visual_builder.gd")
 const StructuralCombatScript = preload("res://scripts/combat/structural_combat.gd")
 const StructuralGeometryScript = preload("res://scripts/combat/structural_geometry.gd")
+const PressureSystemScript = preload("res://scripts/combat/pressure_system.gd")
 const FormationGroupScript = preload("res://scripts/combat/components/formation_group.gd")
 const OrderQueueComponentScript = preload("res://scripts/combat/components/order_queue_component.gd")
 const CombatTelemetryScript = preload("res://scripts/combat/combat_telemetry.gd")
@@ -1180,6 +1181,13 @@ func _telemetry_hud_text() -> String:
 		int(systems_report.get("offline_count", 0)),
 		("%.1fs" % float(systems_report.get("time_to_first_offline", 0.0))) if float(systems_report.get("time_to_first_offline", -1.0)) >= 0.0 else "never",
 		int(systems_report.get("reroute_attempts", 0)), int(systems_report.get("reroute_successes", 0))])
+	var pressure_report: Dictionary = report.get("pressure", {}) if report.get("pressure", {}) is Dictionary else {}
+	lines.append("PRESSURE breached %d | explosive %d | peak %.0f kPa/s | vented %.0f | loads %d" % [
+		int(pressure_report.get("compartments_breached", 0)),
+		int(pressure_report.get("explosive_count", 0)),
+		float(pressure_report.get("peak_vent_rate", 0.0)),
+		float(pressure_report.get("gas_vented", 0.0)),
+		int(pressure_report.get("pressure_load_count", 0))])
 	var fx_report: Dictionary = report.get("fx", {}) if report.get("fx", {}) is Dictionary else {}
 	lines.append("FX spawned %d | live %d | peak %d | despawned %d | evicted %d" % [
 		int(fx_report.get("spawned", 0)), int(fx_report.get("live", 0)),
@@ -1626,6 +1634,7 @@ func _simulation_step(delta: float) -> void:
 	for ship in ships:
 		if is_instance_valid(ship) and ship.alive:
 			ship.simulation_tick(delta)
+			_emit_pressure_vapor(ship, delta)
 	var live_bolts: Array = []
 	for bolt in _bolts:
 		if bolt != null and is_instance_valid(bolt) and not bolt.is_queued_for_deletion():
@@ -1634,6 +1643,21 @@ func _simulation_step(delta: float) -> void:
 				live_bolts.append(bolt)
 	_bolts = live_bolts
 	_sync_impact_telemetry()
+
+func _emit_pressure_vapor(ship, delta: float) -> void:
+	if _impact_effects == null or not is_instance_valid(_impact_effects):
+		return
+	if ship == null or not is_instance_valid(ship) or not ship.alive:
+		return
+	if ship.structural_state.is_empty():
+		return
+	var topology = ship.structural_state.get("compartments", {})
+	if not (topology is Dictionary) or not bool((topology as Dictionary).get("enabled", false)):
+		return
+	var emitters: Array = PressureSystemScript.get_emitters(ship.structural_state)
+	if emitters.is_empty():
+		return
+	_impact_effects.handle_pressure_emitters(emitters, ship, _simulation_tick, delta)
 
 func _step_impact_fx(delta: float) -> void:
 	if _impact_effects == null or not is_instance_valid(_impact_effects):
