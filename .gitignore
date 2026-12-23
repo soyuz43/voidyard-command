@@ -1,5 +1,6 @@
 .godot/
 .vscode/
+.pi/
 .userdata/
 *.tmp
 *.log
