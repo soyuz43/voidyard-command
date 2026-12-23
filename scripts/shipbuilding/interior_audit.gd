@@ -24,6 +24,32 @@ const RULE_BLOCKED_LINK := "blocked_link"
 const DEFAULT_SERVICE_CATEGORIES := ["reactor", "fuel_tank", "bridge", "crew"]
 const DEFAULT_SERVICE_COMPONENTS := ["damage_control", "capacitor_bank"]
 
+## Data-driven per-rule marker shape table from interior_audit.marker_shapes.
+static func marker_shapes(config: Dictionary = {}) -> Dictionary:
+	var data := MaterialLibraryScript.load_config(config)
+	var block = data.get("interior_audit", {})
+	if not (block is Dictionary):
+		return {}
+	var shapes = (block as Dictionary).get("marker_shapes", {})
+	return shapes if shapes is Dictionary else {}
+
+static func marker_spec(rule_id: String, config: Dictionary = {}) -> Dictionary:
+	var shapes := marker_shapes(config)
+	var raw = shapes.get(rule_id, {})
+	if raw is Dictionary:
+		return raw
+	return {"shape": "ring", "tone": "warn", "color": "palette:shipyard.preview.warning"}
+
+static func marker_shape(rule_id: String, config: Dictionary = {}) -> String:
+	return str(marker_spec(rule_id, config).get("shape", "ring"))
+
+static func marker_pick_radius(config: Dictionary = {}) -> float:
+	var data := MaterialLibraryScript.load_config(config)
+	var block = data.get("interior_audit", {})
+	if block is Dictionary:
+		return maxf(float((block as Dictionary).get("marker_pick_radius", 14.0)), 1.0)
+	return 14.0
+
 ## Returns the interior layout report:
 ## {
 ##   "findings": Array[Dictionary] sorted by id,

@@ -12,6 +12,7 @@ const LayoutTradeoffScript = preload("res://scripts/shipbuilding/layout_tradeoff
 const BlueprintCompilerScript = preload("res://scripts/shipbuilding/blueprint_compiler.gd")
 const ChangePreviewScript = preload("res://scripts/shipbuilding/change_preview.gd")
 const InteriorWorkOrdersScript = preload("res://scripts/shipbuilding/interior_work_orders.gd")
+const LinkChangePreviewScript = preload("res://scripts/shipbuilding/link_change_preview.gd")
 const BlueprintCommandStackScript = preload("res://scripts/shipbuilding/blueprint_command_stack.gd")
 const DryDockScene = preload("res://scenes/drydock/dry_dock.tscn")
 const OrbitalEnvironmentScene = preload("res://scenes/drydock/orbital_environment.tscn")
@@ -26,6 +27,7 @@ signal view_mode_changed(explode_enabled: bool, explode_amount: float)
 signal view_layout_changed(mode: String)
 signal audit_changed(report: Dictionary)
 signal placement_candidate_changed(candidate)
+signal audit_marker_clicked(finding_id: String)
 
 const TOOL_SELECT := "select"
 const TOOL_NODE := "node"
@@ -169,6 +171,73 @@ var _work_order_pulse_restore: Array[Dictionary] = []
 var _work_order_pulse_material: StandardMaterial3D
 var _work_order_pulse_phase: float = 0.0
 var _work_order_pulse_active: bool = false
+var _audit_marker_entries: Array[Dictionary] = []
+var _link_preview_cache: Dictionary = {}
+var _relocation_after_stats_cache: Dictionary = {}
+var _link_preview_hit_count: int = 0
+var _link_preview_eval_count: int = 0
+var _compile_count: int = 0
+var _audit_count: int = 0
+var _route_eval_count: int = 0
+var _drag_pending: bool = false
+var _drag_active: bool = false
+var _drag_module_id: String = ""
+var _drag_press_position: Vector2 = Vector2.ZERO
+var _drag_cursor_position: Vector2 = Vector2.ZERO
+var _drag_previous_selection_type: String = ""
+var _drag_previous_selection_id: String = ""
+var _drag_previous_tool: String = TOOL_SELECT
+var _drag_previous_selected_module_type: String = ""
+var _drag_previous_selected_mount_normal: String = "+x"
+var _drag_previous_relocating_id: String = ""
+var _drag_previous_last_placement_result: Dictionary = {}
+var _drag_snap_key: String = ""
+var _drag_candidate = null
+var _drag_candidate_cache: Dictionary = {}
+var _drag_port_candidates: Array[Dictionary] = []
+var _drag_port_screens: PackedVector2Array = PackedVector2Array()
+var _drag_port_ids: PackedStringArray = PackedStringArray()
+var _drag_port_hits: Array[Dictionary] = []
+var _drag_port_pick_radius_cached: float = 18.0
+var _drag_port_cache_ready: bool = false
+var _drag_required_port_type: String = ""
+var _drag_no_port_hit: Dictionary = {}
+var _candidate_emit_pending: bool = false
+var _candidate_emit_scheduled: bool = false
+var _last_relocation_preview: Dictionary = {}
+var _last_relocation_preview_signature: String = ""
+var _candidate_signature_cache: Dictionary = {}
+var _drag_start_world: Vector3 = Vector3.ZERO
+var _drag_pointer_move_count: int = 0
+var _drag_snap_eval_count: int = 0
+var _drag_cache_hit_count: int = 0
+var _drag_pointer_compile_count: int = 0
+var _drag_pointer_audit_count: int = 0
+var _drag_pointer_route_count: int = 0
+var _drag_hud: PanelContainer
+var _drag_hud_title: Label
+var _drag_hud_clearance: Label
+var _drag_hud_stress: Label
+var _drag_hud_mass: Label
+var _drag_hud_links: Label
+var _drag_hud_signature: String = ""
+var _last_preview_holder: Node3D
+var _preview_visual_key: String = ""
+var _preview_visual_holder: Node3D = null
+var _placement_part_preview_material: StandardMaterial3D = null
+var _placement_part_preview_color: Color
+var _placement_part_preview_alpha: float = -1.0
+var _placement_part_preview_emission: float = -1.0
+var _stress_tint_restore: Array[Dictionary] = []
+var _stress_tint_materials: Dictionary = {}
+var _stress_tint_active: bool = false
+var _stress_tint_stats: Dictionary = {}
+var _stress_tint_max_ratio: float = 0.0
+var _stress_tint_classes: Dictionary = {}
+var _stress_tint_silhouette: bool = false
+var _stress_tint_signature: String = ""
+var _stress_tint_targets: Array[Dictionary] = []
+var _stress_tint_silhouette_targets: Array[Dictionary] = []
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_PASS
@@ -234,6 +303,7 @@ func _build_viewport() -> void:
 	_status_banner.add_theme_color_override("font_color", UiKit.COL_MUTED)
 	_status_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_status_banner)
+	_build_drag_hud()
 
 func _build_placement_preview() -> void:
 	_placement_config = DryDockBuilderScript.config_dictionary(
@@ -295,7 +365,42 @@ func _make_preview_material(color: Color, alpha: float) -> StandardMaterial3D:
 	material.no_depth_test = true
 	return material
 
+func _build_drag_hud() -> void:
+	_drag_hud = PanelContainer.new()
+	_drag_hud.name = "DragCursorHud"
+	_drag_hud.visible = false
+	_drag_hud.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_drag_hud.z_index = 20
+	UiKit.apply_variation(_drag_hud, "HudPanel")
+	add_child(_drag_hud)
+	var content := VBoxContainer.new()
+	content.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	content.add_theme_constant_override("separation", 1)
+	_drag_hud.add_child(content)
+	_drag_hud_title = Label.new()
+	_drag_hud_title.theme_type_variation = &"HudHeaderLabel"
+	_drag_hud_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	content.add_child(_drag_hud_title)
+	_drag_hud_clearance = Label.new()
+	_drag_hud_clearance.theme_type_variation = &"DataLabel"
+	_drag_hud_clearance.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	content.add_child(_drag_hud_clearance)
+	_drag_hud_stress = Label.new()
+	_drag_hud_stress.theme_type_variation = &"DataLabel"
+	_drag_hud_stress.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	content.add_child(_drag_hud_stress)
+	_drag_hud_mass = Label.new()
+	_drag_hud_mass.theme_type_variation = &"DataLabel"
+	_drag_hud_mass.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	content.add_child(_drag_hud_mass)
+	_drag_hud_links = Label.new()
+	_drag_hud_links.theme_type_variation = &"DataSmallLabel"
+	_drag_hud_links.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	content.add_child(_drag_hud_links)
+
 func set_design(p_design: ShipDesign) -> void:
+	_clear_drag_session(false)
+	_clear_stress_tint()
 	_relocating_module_id = ""
 	clear_work_order_hover()
 	_reset_placement_preview_state()
@@ -339,6 +444,8 @@ func set_design(p_design: ShipDesign) -> void:
 func set_read_only(value: bool) -> void:
 	read_only = value
 	if read_only:
+		_clear_drag_session(false)
+		_clear_stress_tint()
 		_relocating_module_id = ""
 		active_tool = TOOL_SELECT
 		_edge_start_node = ""
@@ -362,6 +469,8 @@ func set_tool(tool: String) -> void:
 		_mark_pointer_exposure_dirty()
 		return
 	if TOOL_LABELS.has(tool):
+		_clear_drag_session(false)
+		_clear_stress_tint()
 		_relocating_module_id = ""
 		active_tool = tool
 		_edge_start_node = ""
@@ -377,8 +486,13 @@ func set_tool(tool: String) -> void:
 		_mark_pointer_exposure_dirty()
 
 func cancel_placement() -> bool:
+	if _drag_active or _drag_pending:
+		_cancel_module_drag(false)
+		return true
 	if active_tool == TOOL_SELECT and _edge_start_node.is_empty() and _link_start_port.is_empty() and _relocating_module_id.is_empty():
 		return false
+	_clear_drag_session(false)
+	_clear_stress_tint()
 	_relocating_module_id = ""
 	_edge_start_node = ""
 	_link_start_port = {}
@@ -471,6 +585,8 @@ func set_view_mode(mode: String) -> void:
 	var normalized := VIEW_COMPONENTS if str(mode).to_lower() == VIEW_COMPONENTS else VIEW_EXTERIOR
 	if normalized == view_mode:
 		return
+	_clear_drag_session(false)
+	_clear_stress_tint()
 	_dragging_roll = false
 	if normalized == VIEW_COMPONENTS:
 		_exterior_view_state = _camera.get_view_state() if _camera != null else {}
@@ -543,8 +659,16 @@ func _invalidate_preview_caches() -> void:
 	_before_state_revision = -1
 	_candidate_preview_cache.clear()
 	_work_order_preview_cache.clear()
+	_link_preview_cache.clear()
+	_relocation_after_stats_cache.clear()
+	_drag_candidate_cache.clear()
+	_candidate_signature_cache.clear()
+	_last_relocation_preview = {}
+	_last_relocation_preview_signature = ""
 	_before_state_build_count = 0
 	_before_state_hit_count = 0
+	_link_preview_hit_count = 0
+	_link_preview_eval_count = 0
 
 func _sync_preview_cache_revision() -> void:
 	var revision: int = _command_stack.revision if _command_stack != null else 0
@@ -554,6 +678,12 @@ func _sync_preview_cache_revision() -> void:
 	_before_state_cache = {}
 	_candidate_preview_cache.clear()
 	_work_order_preview_cache.clear()
+	_link_preview_cache.clear()
+	_relocation_after_stats_cache.clear()
+	_drag_candidate_cache.clear()
+	_candidate_signature_cache.clear()
+	_last_relocation_preview = {}
+	_last_relocation_preview_signature = ""
 
 func get_preview_cache_stats() -> Dictionary:
 	_sync_preview_cache_revision()
@@ -563,10 +693,18 @@ func get_preview_cache_stats() -> Dictionary:
 		"before_hits": _before_state_hit_count,
 		"before_cached": not _before_state_cache.is_empty(),
 		"candidate_entries": _candidate_preview_cache.size(),
-		"work_order_entries": _work_order_preview_cache.size()
+		"work_order_entries": _work_order_preview_cache.size(),
+		"link_entries": _link_preview_cache.size(),
+		"link_hits": _link_preview_hit_count,
+		"link_evals": _link_preview_eval_count,
+		"compile_count": _compile_count,
+		"audit_count": _audit_count,
+		"route_count": _route_eval_count
 	}
 
 func _compiled_state_for_source(source) -> Dictionary:
+	_compile_count += 1
+	_audit_count += 1
 	var compiled: Dictionary = BlueprintCompilerScript.compile(source, _preview_options())
 	var stats: Dictionary = {}
 	if compiled.get("stats", {}) is Dictionary:
@@ -589,25 +727,87 @@ func get_before_state() -> Dictionary:
 	return state
 
 func _candidate_preview_key(candidate) -> String:
-	var relocating := _relocating_module_id if active_tool == TOOL_MODULE else ""
-	return "%d|%s|%s" % [_before_state_revision, relocating, _placement_candidate_signature(candidate)]
+	if not _relocating_module_id.is_empty() and active_tool == TOOL_MODULE:
+		return "%d|relocate|%s|%s" % [_before_state_revision, _relocating_module_id, _placement_candidate_signature(candidate)]
+	return "%d|%s|%s" % [_before_state_revision, "", _placement_candidate_signature(candidate)]
+
+func get_relocation_link_changes(candidate) -> Dictionary:
+	if design == null or _graph == null or candidate == null or _relocating_module_id.is_empty():
+		return {}
+	_sync_preview_cache_revision()
+	var cache_key := "%d|%s|%s" % [_before_state_revision, _relocating_module_id, _placement_candidate_signature(candidate)]
+	if _link_preview_cache.has(cache_key):
+		_link_preview_hit_count += 1
+		return _link_preview_cache[cache_key]
+	var result: Dictionary = LinkChangePreviewScript.evaluate_relocation(
+		_graph, _relocating_module_id, candidate.parameters, Catalog.components, config
+	)
+	_link_preview_eval_count += 1
+	_route_eval_count += 1
+	_link_preview_cache[cache_key] = result
+	return result
+
+func get_candidate_link_changes(candidate) -> Dictionary:
+	return get_relocation_link_changes(candidate)
+
+func get_link_change_preview(candidate) -> Dictionary:
+	return get_relocation_link_changes(candidate)
+
+func get_audit_marker_entries() -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	for raw_entry in _audit_marker_entries:
+		if not (raw_entry is Dictionary):
+			continue
+		var entry: Dictionary = raw_entry
+		result.append({
+			"finding_id": str(entry.get("finding_id", "")),
+			"rule": str(entry.get("rule", "")),
+			"shape": str(entry.get("shape", "")),
+			"tone": str(entry.get("tone", "")),
+			"position": entry.get("position", Vector3.ZERO),
+			"object_type": str(entry.get("object_type", "")),
+			"object_id": str(entry.get("object_id", "")),
+			"related_type": str(entry.get("related_type", "")),
+			"related_id": str(entry.get("related_id", ""))
+		})
+	return result
+
+func get_candidate_signature(candidate) -> String:
+	return _placement_candidate_signature(candidate)
 
 func get_change_preview_for_candidate(candidate) -> Dictionary:
 	if design == null or _graph == null or candidate == null or not bool(candidate.valid):
+		if _relocating_module_id.is_empty() or candidate == null or not bool(candidate.valid):
+			_clear_stress_tint()
 		return {}
 	_sync_preview_cache_revision()
 	var cache_key := _candidate_preview_key(candidate)
 	if _candidate_preview_cache.has(cache_key):
-		return _candidate_preview_cache[cache_key]
+		var cached_preview: Dictionary = _candidate_preview_cache[cache_key]
+		if not _relocating_module_id.is_empty():
+			var cached_stats = _relocation_after_stats_cache.get(cache_key, {})
+			_apply_stress_tint_from_preview(cached_preview, cached_stats if cached_stats is Dictionary else {}, cache_key)
+		return cached_preview
+	var relocating := not _relocating_module_id.is_empty() and active_tool == TOOL_MODULE
+	var link_result: Dictionary = {}
+	if relocating:
+		link_result = get_relocation_link_changes(candidate)
 	var after_source := _build_after_source_for_candidate(candidate)
 	if after_source.is_empty():
 		return {}
 	var before_state := get_before_state()
 	var after_state := _compiled_state_for_source(after_source)
-	var action := "relocate_module" if (not _relocating_module_id.is_empty() and active_tool == TOOL_MODULE) else str(candidate.action)
+	var action := "relocate_module" if relocating else str(candidate.action)
 	var is_weapon := candidate.part != null and str(candidate.part.category).to_lower() == "weapon"
-	var preview := ChangePreviewScript.build(before_state, after_state, action, {"is_weapon": is_weapon})
+	var options := {"is_weapon": is_weapon}
+	if not link_result.is_empty():
+		options["link_changes"] = link_result
+	var preview := ChangePreviewScript.build(before_state, after_state, action, options)
 	_candidate_preview_cache[cache_key] = preview
+	if relocating:
+		var after_stats: Dictionary = after_state.get("stats", {}) if after_state.get("stats", {}) is Dictionary else {}
+		_relocation_after_stats_cache[cache_key] = after_stats
+		_apply_stress_tint_from_preview(preview, after_stats, cache_key)
 	return preview
 
 func get_work_order_preview(order: Dictionary) -> Dictionary:
@@ -792,16 +992,777 @@ func is_relocating_module() -> bool:
 func get_relocating_module_id() -> String:
 	return _relocating_module_id
 
+
+func _drag_threshold_px() -> float:
+	var interior := _interior_config()
+	return maxf(float(interior.get("drag_threshold_px", 6.0)), 1.0)
+
+func _drag_port_pick_radius() -> float:
+	var interior := _interior_config()
+	return maxf(float(interior.get("drag_port_pick_radius", 18.0)), 4.0)
+
+func is_drag_pending() -> bool:
+	return _drag_pending
+
+func is_dragging_module() -> bool:
+	return _drag_active
+
+func get_dragging_module_id() -> String:
+	if _drag_active or _drag_pending:
+		return _drag_module_id
+	return ""
+
+func get_drag_stats() -> Dictionary:
+	return {
+		"pending": _drag_pending,
+		"active": _drag_active,
+		"module_id": _drag_module_id,
+		"snap_key": _drag_snap_key,
+		"pointer_moves": _drag_pointer_move_count,
+		"snap_evals": _drag_snap_eval_count,
+		"cache_hits": _drag_cache_hit_count,
+		"pointer_compile_count": _drag_pointer_compile_count,
+		"pointer_audit_count": _drag_pointer_audit_count,
+		"pointer_route_count": _drag_pointer_route_count,
+		"compile_count": _compile_count,
+		"audit_count": _audit_count,
+		"route_count": _route_eval_count,
+		"hud_visible": _drag_hud != null and _drag_hud.visible,
+		"stress_tint_active": _stress_tint_active,
+		"relocating": _relocating_module_id
+	}
+
+func get_drag_hud_state() -> Dictionary:
+	if _drag_hud == null:
+		return {"visible": false}
+	return {
+		"visible": _drag_hud.visible,
+		"position": _drag_hud.position,
+		"size": _drag_hud.size,
+		"theme_variation": str(_drag_hud.theme_type_variation),
+		"title": _drag_hud_title.text if _drag_hud_title != null else "",
+		"clearance": _drag_hud_clearance.text if _drag_hud_clearance != null else "",
+		"stress": _drag_hud_stress.text if _drag_hud_stress != null else "",
+		"mass_cost": _drag_hud_mass.text if _drag_hud_mass != null else "",
+		"links": _drag_hud_links.text if _drag_hud_links != null else "",
+		"lines": [
+			_drag_hud_title.text if _drag_hud_title != null else "",
+			_drag_hud_clearance.text if _drag_hud_clearance != null else "",
+			_drag_hud_stress.text if _drag_hud_stress != null else "",
+			_drag_hud_mass.text if _drag_hud_mass != null else "",
+			_drag_hud_links.text if _drag_hud_links != null else ""
+		],
+		"signature": _drag_hud_signature
+	}
+
+func get_stress_tint_state() -> Dictionary:
+	var mesh_count := 0
+	for raw_target in _stress_tint_targets:
+		if raw_target is Dictionary:
+			mesh_count += ((raw_target as Dictionary).get("meshes", []) as Array).size()
+	for raw_sil in _stress_tint_silhouette_targets:
+		if raw_sil is Dictionary:
+			mesh_count += ((raw_sil as Dictionary).get("meshes", []) as Array).size()
+	return {
+		"active": _stress_tint_active,
+		"edge_meshes": mesh_count,
+		"edge_count": _stress_tint_targets.size(),
+		"classes": _stress_tint_classes.duplicate(true),
+		"max_stress_ratio": _stress_tint_max_ratio,
+		"silhouette_tinted": _stress_tint_silhouette,
+		"debug_enabled": debug_enabled
+	}
+
+func _is_internal_module_id(module_id: String) -> bool:
+	if module_id.is_empty() or _graph == null:
+		return false
+	var entry: Dictionary = _resolved_module_map().get(module_id, {})
+	if entry.is_empty():
+		return false
+	var rules: Dictionary = config.get("exposure_rules", {})
+	return _exposure_for_module_entry(entry, rules) == "internal"
+
+func _pick_internal_module_at_screen(screen_position: Vector2) -> String:
+	if _graph == null or _camera == null:
+		return ""
+	var part_hit := _pick_part_at_screen(screen_position)
+	if str(part_hit.get("type", "")) == "module":
+		var module_id := str(part_hit.get("id", ""))
+		if _is_internal_module_id(module_id):
+			return module_id
+	var projected := _projected_module_hit(screen_position, true)
+	if str(projected.get("type", "")) == "module":
+		var fallback_id := str(projected.get("id", ""))
+		if _is_internal_module_id(fallback_id):
+			return fallback_id
+	return ""
+
+func _capture_drag_previous_state() -> void:
+	_drag_previous_selection_type = selection_type
+	_drag_previous_selection_id = selection_id
+	_drag_previous_tool = active_tool
+	_drag_previous_selected_module_type = selected_module_type
+	_drag_previous_selected_mount_normal = selected_mount_normal
+	_drag_previous_relocating_id = _relocating_module_id
+	_drag_previous_last_placement_result = _last_placement_result.duplicate(true)
+
+func _try_begin_drag_press(screen_position: Vector2) -> bool:
+	if design == null or _graph == null or read_only:
+		return false
+	if view_mode != VIEW_COMPONENTS or active_tool != TOOL_SELECT:
+		return false
+	if not _hit_test_audit_marker(screen_position).is_empty():
+		return false
+	var module_id := _pick_internal_module_at_screen(screen_position)
+	if module_id.is_empty():
+		return false
+	_drag_pending = true
+	_drag_active = false
+	_drag_module_id = module_id
+	_drag_press_position = screen_position
+	_drag_cursor_position = screen_position
+	_capture_drag_previous_state()
+	return true
+
+## Scripted/public drag entry point (same path as pointer press + threshold).
+func begin_module_drag(module_id: String) -> bool:
+	if design == null or _graph == null or read_only or module_id.is_empty():
+		return false
+	if view_mode != VIEW_COMPONENTS:
+		return false
+	if not _is_internal_module_id(module_id):
+		return false
+	_capture_drag_previous_state()
+	_drag_pending = false
+	_drag_active = true
+	_drag_module_id = module_id
+	_drag_cursor_position = _last_mouse
+	_drag_press_position = _last_mouse
+	_drag_pointer_move_count = 0
+	_drag_snap_eval_count = 0
+	_drag_cache_hit_count = 0
+	_drag_pointer_compile_count = 0
+	_drag_pointer_audit_count = 0
+	_drag_pointer_route_count = 0
+	var resolved_entry: Dictionary = _resolved_module_map().get(module_id, {})
+	_drag_start_world = resolved_entry.get("center", Vector3.ZERO)
+	if not _enter_relocation_mode(module_id):
+		_clear_drag_session(true)
+		return false
+	_drag_snap_key = "__init__"
+	_drag_candidate = null
+	_candidate_emit_pending = false
+	_drag_port_cache_ready = false
+	_show_drag_hud()
+	return true
+
+func update_module_drag(screen_position: Vector2) -> Dictionary:
+	_update_module_drag(screen_position)
+	return get_drag_stats()
+
+func finish_module_drag() -> PlacementResult:
+	if not _drag_active:
+		return null
+	var candidate = _drag_candidate
+	if candidate != null and bool(candidate.valid):
+		var result: PlacementResult = commit_placement_candidate(candidate)
+		_clear_drag_session(false)
+		_hide_drag_hud()
+		_clear_stress_tint()
+		return result
+	UiSfx.play_deny()
+	var blocked := PlacementResult.new()
+	blocked.add_reason("TARGET_REQUIRED", "Release on a compatible mounting port.")
+	blocked.message = "Release on a compatible mounting port."
+	_cancel_module_drag(true)
+	_emit_placement_feedback("Relocation cancelled: no compatible mounting port.", false)
+	_present_placement_result(blocked)
+	return blocked
+
+func _start_module_drag(screen_position: Vector2) -> void:
+	if not _drag_pending:
+		return
+	_drag_pending = false
+	_drag_active = true
+	_drag_cursor_position = screen_position
+	_drag_pointer_move_count = 0
+	_drag_snap_eval_count = 0
+	_drag_cache_hit_count = 0
+	_drag_pointer_compile_count = 0
+	_drag_pointer_audit_count = 0
+	_drag_pointer_route_count = 0
+	var resolved_entry: Dictionary = _resolved_module_map().get(_drag_module_id, {})
+	_drag_start_world = resolved_entry.get("center", Vector3.ZERO)
+	if not _enter_relocation_mode(_drag_module_id):
+		_clear_drag_session(true)
+		return
+	_drag_snap_key = "__init__"
+	_drag_candidate = null
+	_drag_port_cache_ready = false
+	_show_drag_hud()
+	_update_module_drag(screen_position)
+
+func _rebuild_drag_port_cache() -> void:
+	_drag_port_candidates.clear()
+	_drag_port_screens = PackedVector2Array()
+	_drag_port_ids = PackedStringArray()
+	_drag_port_hits.clear()
+	_drag_port_pick_radius_cached = _drag_port_pick_radius()
+	_drag_port_cache_ready = true
+	if _camera == null or _port_targets.is_empty():
+		return
+	var part := PartCatalogScript.get_part("module:%s" % selected_module_type, config, Catalog.components)
+	_drag_required_port_type = _required_port_type_for_part(part)
+	for raw_target in _port_targets:
+		var target: Dictionary = raw_target
+		if str(target.get("host_type", "")) == "module" and str(target.get("host_id", "")) == _drag_module_id:
+			continue
+		if not _drag_required_port_type.is_empty() and str(target.get("type", "")) != _drag_required_port_type:
+			continue
+		var marker = target.get("marker", null)
+		if marker is MeshInstance3D and not (marker as MeshInstance3D).visible:
+			continue
+		var hit := _port_hit_from_target(target)
+		_drag_port_screens.append(_camera.unproject_position(target.get("position", Vector3.ZERO)))
+		_drag_port_ids.append(str(target.get("id", "")))
+		_drag_port_hits.append(hit)
+		_drag_port_candidates.append(hit)
+
+func _pick_drag_target_port(screen_position: Vector2) -> Dictionary:
+	if not _drag_port_cache_ready:
+		_rebuild_drag_port_cache()
+	var count := _drag_port_screens.size()
+	if count == 0:
+		return _drag_no_port_hit
+	var radius := _drag_port_pick_radius_cached
+	var best_index := -1
+	var best_distance := radius + 0.001
+	var best_id := ""
+	for index in range(count):
+		var distance: float = _drag_port_screens[index].distance_to(screen_position)
+		if distance > radius + 0.001:
+			continue
+		var candidate_id: String = _drag_port_ids[index]
+		if best_index < 0 or distance < best_distance - 0.001:
+			best_index = index
+			best_distance = distance
+			best_id = candidate_id
+		elif absf(distance - best_distance) <= 0.001 and candidate_id < best_id:
+			best_index = index
+			best_id = candidate_id
+	if best_index < 0:
+		return _drag_no_port_hit
+	return _drag_port_hits[best_index]
+
+func _port_hit_from_target(target: Dictionary) -> Dictionary:
+	var host_type := str(target.get("host_type", ""))
+	var host_id := str(target.get("host_id", ""))
+	return {
+		"type": "port",
+		"id": str(target.get("id", "")),
+		"host_type": host_type,
+		"host_id": host_id,
+		"node_id": host_id if host_type == "node" else "",
+		"port_id": str(target.get("port_id", "")),
+		"port_type": str(target.get("type", "")),
+		"resource_type": str(target.get("resource_type", "")),
+		"capacity": float(target.get("capacity", 0.0)),
+		"face": str(target.get("face", "")),
+		"normal": target.get("normal", Vector3.RIGHT),
+		"position": target.get("position", Vector3.ZERO)
+	}
+
+func _make_drag_free_candidate() -> PlacementCandidate:
+	var part := PartCatalogScript.get_part("module:%s" % selected_module_type, config, Catalog.components)
+	var candidate := PlacementCandidate.new()
+	candidate.part = part
+	candidate.part_id = part.id if part != null else ""
+	candidate.action = "add_module"
+	candidate.valid = false
+	candidate.context = {"action": "add_module", "component_id": selected_module_type, "normal": selected_mount_normal}
+	var normal := SkeletonGraph.face_normal(selected_mount_normal)
+	if normal.length_squared() <= 0.000001:
+		normal = Vector3.RIGHT
+	candidate.target = {
+		"type": "drag_free",
+		"id": "drag_free",
+		"position": Vector3.ZERO,
+		"center": Vector3.ZERO,
+		"normal": normal,
+		"face": selected_mount_normal,
+		"ordinal": 0
+	}
+	candidate.transform = Transform3D(ModuleMountSystem.basis_for_forward(normal), Vector3.ZERO)
+	candidate.preview = {
+		"kind": "module",
+		"component_id": selected_module_type,
+		"category": part.category if part != null else "",
+		"node_id": "preview",
+		"normal": normal,
+		"ordinal": 0
+	}
+	candidate.add_reason("TARGET_REQUIRED", "Release on a compatible mounting port.")
+	return candidate
+
+func _drag_plane_world_point(screen_position: Vector2) -> Vector3:
+	if _camera == null:
+		return _drag_start_world
+	var origin := _camera.project_ray_origin(screen_position)
+	var direction := _camera.project_ray_normal(screen_position)
+	var center := _viewport.size * 0.5 if _viewport != null else Vector2.ZERO
+	var plane_normal := _camera.project_ray_normal(center)
+	if plane_normal.length_squared() <= 0.000001:
+		return _drag_start_world
+	var plane := Plane(plane_normal.normalized(), _drag_start_world)
+	var hit = plane.intersects_ray(origin, direction)
+	if hit is Vector3:
+		return hit
+	return _drag_start_world
+
+func _update_module_drag(screen_position: Vector2) -> void:
+	if not _drag_active:
+		return
+	var compile_before := _compile_count
+	var audit_before := _audit_count
+	var route_before := _route_eval_count
+	_drag_cursor_position = screen_position
+	_drag_pointer_move_count += 1
+	var port := _pick_drag_target_port(screen_position)
+	var snap_key := str(port.get("id", "")) if not port.is_empty() else "free"
+	if snap_key == _drag_snap_key:
+		if port.is_empty():
+			_position_drag_free_ghost(_drag_plane_world_point(screen_position))
+		_sync_drag_hud_position()
+		_drag_pointer_compile_count += _compile_count - compile_before
+		_drag_pointer_audit_count += _audit_count - audit_before
+		_drag_pointer_route_count += _route_eval_count - route_before
+		return
+	_drag_snap_key = snap_key
+	_sync_preview_cache_revision()
+	var cache_key := "%d|%s|%s" % [_before_state_revision, _drag_module_id, snap_key]
+	var candidate = null
+	if _drag_candidate_cache.has(cache_key):
+		_drag_cache_hit_count += 1
+		candidate = _drag_candidate_cache[cache_key]
+	else:
+		_drag_snap_eval_count += 1
+		if port.is_empty():
+			candidate = _make_drag_free_candidate()
+		else:
+			candidate = _evaluate_placement_from(port.get("position", Vector3.ZERO), port)
+		_drag_candidate_cache[cache_key] = candidate
+	_drag_candidate = candidate
+	_present_drag_candidate(candidate, port, screen_position)
+	_sync_drag_hud_position()
+	_drag_pointer_compile_count += _compile_count - compile_before
+	_drag_pointer_audit_count += _audit_count - audit_before
+	_drag_pointer_route_count += _route_eval_count - route_before
+
+func _present_drag_candidate(candidate: PlacementCandidate, port: Dictionary, screen_position: Vector2) -> void:
+	_set_placement_candidate(candidate)
+	var is_free := port.is_empty()
+	if candidate == null:
+		_clear_stress_tint()
+		_update_drag_hud({})
+		return
+	var validity := "valid"
+	if not candidate.valid:
+		validity = "invalid"
+	elif not candidate.reasons.is_empty():
+		validity = "warning"
+	var color := _placement_color_for(validity)
+	_placement_preview_material.albedo_color = PaletteData.with_alpha(color, _placement_ghost_alpha)
+	var snap_position: Vector3 = _drag_plane_world_point(screen_position) if is_free else candidate.target.get("position", candidate.transform.origin)
+	if not is_free and not candidate.valid and candidate.target.has("position"):
+		snap_position = candidate.target.get("position", snap_position)
+	var display_candidate := _display_preview_candidate(candidate, snap_position)
+	if is_free:
+		var normal: Vector3 = candidate.target.get("normal", SkeletonGraph.face_normal(selected_mount_normal))
+		display_candidate.target["position"] = snap_position
+		display_candidate.target["center"] = snap_position
+		display_candidate.transform = Transform3D(ModuleMountSystem.basis_for_forward(normal), snap_position)
+	var has_part_preview := _apply_placement_preview_visuals(display_candidate, color, snap_position)
+	_placement_preview_state = {
+		"visible": true,
+		"tool": active_tool,
+		"position": snap_position,
+		"validity": validity,
+		"valid": candidate.valid,
+		"color": color,
+		"target_type": str(candidate.target.get("type", "")),
+		"target_id": str(candidate.target.get("id", candidate.target.get("node_id", ""))),
+		"snap_dots": _placement_preview_dots.size(),
+		"part_id": candidate.part_id,
+		"action": candidate.action,
+		"message": candidate.message(),
+		"reasons": candidate.blocking_codes(),
+		"has_part_preview": has_part_preview,
+		"drag": true
+	}
+	_dry_dock_work_active = true
+	_dry_dock_work_point = snap_position
+	var feedback_message := _contextual_instruction() if candidate.valid else candidate.message()
+	if feedback_message != _last_preview_feedback:
+		_emit_placement_feedback(feedback_message, candidate.valid)
+	if candidate.valid:
+		var preview: Dictionary = _last_relocation_preview
+		if _last_relocation_preview_signature != _last_candidate_preview_signature or preview.is_empty():
+			preview = get_change_preview_for_candidate(candidate)
+		_update_drag_hud(preview)
+	else:
+		_clear_stress_tint()
+		_update_drag_hud({})
+
+func _position_drag_free_ghost(world_point: Vector3) -> void:
+	if _placement_preview_state.is_empty():
+		return
+	_placement_preview_state["position"] = world_point
+	if _last_preview_holder != null and is_instance_valid(_last_preview_holder):
+		_last_preview_holder.position = world_point
+	if _placement_preview_mesh != null:
+		var ghost_size := DryDockBuilderScript.config_vector3(_placement_config, "ghost_node_size", "dry_dock.placement")
+		_placement_preview_mesh.transform = Transform3D(Basis.from_scale(ghost_size), world_point)
+	var dot_size := DryDockBuilderScript.config_float(_placement_config, "snap_dot_size", "dry_dock.placement")
+	var spacing := DryDockBuilderScript.config_float(_placement_config, "snap_dot_spacing", "dry_dock.placement")
+	var dot_count := maxi(_placement_preview_dots.size(), 1)
+	for index in range(_placement_preview_dots.size()):
+		var angle := TAU * float(index) / float(dot_count)
+		var offset := Vector3(cos(angle), sin(angle), 0.0) * spacing
+		var dot: MeshInstance3D = _placement_preview_dots[index]
+		if dot != null:
+			dot.transform = Transform3D(Basis.from_scale(Vector3.ONE * dot_size), world_point + offset)
+
+func _show_drag_hud() -> void:
+	if _drag_hud == null:
+		return
+	_drag_hud.visible = true
+	_drag_hud_signature = ""
+	if _drag_hud_title != null:
+		_drag_hud_title.text = "RELOCATE %s" % _drag_module_id
+	for label in [_drag_hud_clearance, _drag_hud_stress, _drag_hud_mass, _drag_hud_links]:
+		if label is Label:
+			(label as Label).text = ""
+	_sync_drag_hud_position()
+
+func _hide_drag_hud() -> void:
+	if _drag_hud == null:
+		return
+	_drag_hud.visible = false
+	_drag_hud_signature = ""
+	if _drag_hud_title != null:
+		_drag_hud_title.text = ""
+	for label in [_drag_hud_clearance, _drag_hud_stress, _drag_hud_mass, _drag_hud_links]:
+		if label is Label:
+			(label as Label).text = ""
+
+func _sync_drag_hud_position() -> void:
+	if _drag_hud == null or not _drag_hud.visible:
+		return
+	var desired := _drag_cursor_position + Vector2(18.0, 18.0)
+	var available := size
+	if available.x <= 1.0 or available.y <= 1.0:
+		available = _viewport_container.size if _viewport_container != null else Vector2(800.0, 600.0)
+	var hud_size := _drag_hud.size
+	if hud_size.x <= 1.0 or hud_size.y <= 1.0:
+		hud_size = _drag_hud.get_combined_minimum_size()
+	desired.x = clampf(desired.x, 4.0, maxf(4.0, available.x - hud_size.x - 4.0))
+	desired.y = clampf(desired.y, 4.0, maxf(4.0, available.y - hud_size.y - 4.0))
+	_drag_hud.position = desired
+
+func _apply_hud_direction(label: Label, verdict: String) -> void:
+	if label == null:
+		return
+	var color := UiKit.COL_TEXT
+	if verdict == "better":
+		color = UiKit.COL_GOOD
+	elif verdict == "worse":
+		color = UiKit.COL_DANGER
+	var last_direction_color = label.get_meta("hud_direction_color", null)
+	if not (last_direction_color is Color) or last_direction_color != color:
+		label.set_meta("hud_direction_color", color)
+		label.add_theme_color_override("font_color", color)
+
+func _set_label_text(label: Label, text: String) -> void:
+	if label != null and label.text != text:
+		label.text = text
+
+func _update_drag_hud(preview: Dictionary) -> void:
+	if _drag_hud == null:
+		return
+	_show_title_only_hud()
+	var rows: Dictionary = preview.get("rows_by_key", {}) if preview.get("rows_by_key", {}) is Dictionary else {}
+	if preview.is_empty() or rows.is_empty():
+		_set_label_text(_drag_hud_clearance, "No compatible mounting port")
+		_set_label_text(_drag_hud_stress, "")
+		_set_label_text(_drag_hud_mass, "")
+		_set_label_text(_drag_hud_links, "")
+		_drag_hud_signature = "invalid"
+		_apply_hud_direction(_drag_hud_clearance, "worse")
+		return
+	var errors_row: Dictionary = rows.get("clearance_errors", {})
+	var warnings_row: Dictionary = rows.get("clearance_warnings", {})
+	var error_verdict := str(errors_row.get("verdict", "even"))
+	var warning_verdict := str(warnings_row.get("verdict", "even"))
+	var clearance_verdict := error_verdict if error_verdict != "even" else warning_verdict
+	_set_label_text(_drag_hud_clearance, "Clearance %+d err / %+d warn" % [
+		int(errors_row.get("delta", 0.0)), int(warnings_row.get("delta", 0.0))])
+	_apply_hud_direction(_drag_hud_clearance, clearance_verdict)
+	var stress_row: Dictionary = rows.get("max_stress_ratio", {})
+	if not stress_row.is_empty():
+		_set_label_text(_drag_hud_stress, "Stress %.2f → %.2f (%+.2f)" % [
+			float(stress_row.get("before", 0.0)),
+			float(stress_row.get("after", 0.0)),
+			float(stress_row.get("delta", 0.0))])
+		_apply_hud_direction(_drag_hud_stress, str(stress_row.get("verdict", "even")))
+	var mass_row: Dictionary = rows.get("mass", {})
+	var cost_row: Dictionary = rows.get("cost", {})
+	if not mass_row.is_empty() or not cost_row.is_empty():
+		_set_label_text(_drag_hud_mass, "Mass %+.1f t · Cost %+d cr" % [
+			float(mass_row.get("delta", 0.0)), roundi(float(cost_row.get("delta", 0.0)))])
+		var mass_verdict := str(mass_row.get("verdict", "even"))
+		var cost_verdict := str(cost_row.get("verdict", "even"))
+		var combined := mass_verdict if mass_verdict != "even" else cost_verdict
+		_apply_hud_direction(_drag_hud_mass, combined)
+	var link_summary := str(preview.get("link_summary", ""))
+	if link_summary.is_empty():
+		_set_label_text(_drag_hud_links, "Links unchanged")
+	else:
+		_set_label_text(_drag_hud_links, "Links: %s" % link_summary)
+	_drag_hud_signature = "%s|%s|%s|%s" % [
+		_drag_hud_clearance.text, _drag_hud_stress.text, _drag_hud_mass.text, _drag_hud_links.text]
+	if _drag_hud_title != null:
+		_drag_hud_title.text = "RELOCATE %s" % _drag_module_id
+
+func _show_title_only_hud() -> void:
+	if _drag_hud == null:
+		return
+	_drag_hud.visible = true
+	if _drag_hud_title != null:
+		_drag_hud_title.text = "RELOCATE %s" % _drag_module_id
+
+func _finish_module_drag_release() -> bool:
+	if not _drag_active:
+		return false
+	var candidate = _drag_candidate
+	if candidate != null and bool(candidate.valid):
+		var result: PlacementResult = commit_placement_candidate(candidate)
+		_clear_drag_session(false)
+		_hide_drag_hud()
+		_clear_stress_tint()
+		return result != null and result.ok
+	UiSfx.play_deny()
+	_cancel_module_drag(true)
+	_emit_placement_feedback("Relocation cancelled: no compatible mounting port.", false)
+	return false
+
+func commit_module_drag() -> PlacementResult:
+	return finish_module_drag()
+
+func cancel_module_drag() -> bool:
+	if not _drag_active and not _drag_pending:
+		return false
+	_cancel_module_drag(false)
+	return true
+
+func _cancel_module_drag(_play_deny: bool = false) -> void:
+	var had_session := _drag_active or _drag_pending
+	_clear_drag_session(true)
+	if active_tool.is_empty():
+		active_tool = TOOL_SELECT
+	_edge_start_node = ""
+	_link_start_port = {}
+	_set_placement_candidate(null)
+	_clear_placement_preview()
+	_clear_stress_tint()
+	_update_status_banner()
+	_rebuild_port_indicators()
+	if had_session:
+		selection_changed.emit(selection_type, selection_id)
+		placement_feedback.emit("Relocation cancelled. Selection mode restored.", true)
+	_mark_pointer_exposure_dirty()
+
+func _clear_drag_session(restore_previous: bool) -> void:
+	var was_active := _drag_active or _drag_pending
+	if restore_previous and was_active:
+		selection_type = _drag_previous_selection_type
+		selection_id = _drag_previous_selection_id
+		active_tool = _drag_previous_tool
+		_relocating_module_id = _drag_previous_relocating_id
+		selected_module_type = _drag_previous_selected_module_type
+		selected_mount_normal = _drag_previous_selected_mount_normal
+		_last_placement_result = _drag_previous_last_placement_result.duplicate(true)
+	_drag_pending = false
+	_drag_active = false
+	_drag_module_id = ""
+	_drag_snap_key = ""
+	_drag_candidate = null
+	_drag_port_cache_ready = false
+	_drag_port_candidates.clear()
+	_drag_port_screens = PackedVector2Array()
+	_drag_port_ids = PackedStringArray()
+	_drag_port_hits.clear()
+	_drag_previous_selection_type = ""
+	_drag_previous_selection_id = ""
+	_drag_previous_tool = TOOL_SELECT
+	_drag_previous_relocating_id = ""
+	_drag_previous_last_placement_result = {}
+	_hide_drag_hud()
+
+## Temporary girder/silhouette material tint for live relocation candidates.
+## Reuses the F3 stress palette colors without enabling the full debug overlay.
+func _stress_tint_material_for(classification: String) -> StandardMaterial3D:
+	if _stress_tint_materials.has(classification):
+		return _stress_tint_materials[classification]
+	var color := MaterialLibrary.stress_color(classification, config)
+	var material := StandardMaterial3D.new()
+	material.albedo_color = color
+	material.metallic = 0.4
+	material.roughness = 0.3
+	material.emission_enabled = true
+	material.emission = color
+	material.emission_energy_multiplier = 0.55
+	_stress_tint_materials[classification] = material
+	return material
+
+func _apply_stress_tint_from_preview(_preview: Dictionary, after_stats: Dictionary = {}, signature: String = "") -> void:
+	if after_stats.is_empty():
+		return
+	_apply_stress_tint(after_stats, signature)
+
+func _build_stress_tint_ledger() -> void:
+	_stress_tint_targets.clear()
+	_stress_tint_silhouette_targets.clear()
+	var edge_nodes: Dictionary = _last_visual_result.get("edge_nodes", {}) if _last_visual_result.get("edge_nodes", {}) is Dictionary else {}
+	for raw_edge_id in edge_nodes.keys():
+		var holder = edge_nodes[raw_edge_id]
+		if not (holder is Node3D) or not is_instance_valid(holder):
+			continue
+		var meshes: Array[MeshInstance3D] = []
+		var originals: Array = []
+		_collect_stress_meshes(holder as Node3D, meshes, originals)
+		if not meshes.is_empty():
+			_stress_tint_targets.append({
+				"edge_id": str(raw_edge_id),
+				"meshes": meshes,
+				"originals": originals,
+				"material": null
+			})
+	var silhouette = _last_visual_result.get("silhouette_node", null)
+	if silhouette is Node3D and is_instance_valid(silhouette):
+		var sil_meshes: Array[MeshInstance3D] = []
+		var sil_originals: Array = []
+		_collect_stress_meshes(silhouette as Node3D, sil_meshes, sil_originals)
+		if not sil_meshes.is_empty():
+			_stress_tint_silhouette_targets.append({"meshes": sil_meshes, "originals": sil_originals})
+
+func _collect_stress_meshes(node: Node3D, meshes: Array[MeshInstance3D], originals: Array) -> void:
+	for child in node.get_children():
+		if child is MeshInstance3D:
+			var mesh_instance: MeshInstance3D = child
+			meshes.append(mesh_instance)
+			originals.append(mesh_instance.material_override)
+		elif child is Node3D:
+			_collect_stress_meshes(child as Node3D, meshes, originals)
+
+func _apply_stress_tint(after_stats: Dictionary, signature: String = "") -> void:
+	if _relocating_module_id.is_empty() or read_only or after_stats.is_empty():
+		_clear_stress_tint()
+		return
+	if not signature.is_empty() and signature == _stress_tint_signature and _stress_tint_active:
+		return
+	if _stress_tint_targets.is_empty():
+		_build_stress_tint_ledger()
+	if _stress_tint_targets.is_empty():
+		_clear_stress_tint()
+		return
+	var load_result: Dictionary = after_stats.get("load_result", {}) if after_stats.get("load_result", {}) is Dictionary else {}
+	var edge_result_map: Dictionary = {}
+	for raw_result in load_result.get("edge_results", []):
+		if raw_result is Dictionary:
+			edge_result_map[str((raw_result as Dictionary).get("edge_id", ""))] = raw_result
+	var classes: Dictionary = {}
+	for raw_target in _stress_tint_targets:
+		var target: Dictionary = raw_target
+		var edge_id := str(target.get("edge_id", ""))
+		var edge_result: Dictionary = edge_result_map.get(edge_id, {})
+		var stress_ratio := float(edge_result.get("stress_ratio", 0.0))
+		var classification := str(edge_result.get("classification", ""))
+		if classification.is_empty():
+			var edge := _graph.get_edge(edge_id) if _graph != null else {}
+			classification = MaterialLibrary.classify_stress(str(edge.get("material", "steel")), stress_ratio, config)
+		var material := _stress_tint_material_for(classification)
+		classes[classification] = int(classes.get(classification, 0)) + 1
+		if target.get("material", null) == material:
+			continue
+		target["material"] = material
+		var meshes: Array = target.get("meshes", [])
+		for raw_mesh in meshes:
+			if raw_mesh is MeshInstance3D and is_instance_valid(raw_mesh):
+				var mesh_instance: MeshInstance3D = raw_mesh
+				if mesh_instance.material_override != material:
+					mesh_instance.material_override = material
+	_stress_tint_silhouette = false
+	if not _stress_tint_silhouette_targets.is_empty():
+		var max_ratio := float(after_stats.get("max_stress_ratio", load_result.get("max_stress_ratio", 0.0)))
+		var ratio_threshold := float(config.get("stress", {}).get("overstressed_ratio", 1.0))
+		var max_class := "overstressed" if max_ratio >= ratio_threshold else ("marginal" if max_ratio > 0.7 else "safe")
+		var outline_material := _stress_tint_material_for(max_class)
+		for raw_sil in _stress_tint_silhouette_targets:
+			for raw_mesh in (raw_sil as Dictionary).get("meshes", []):
+				if raw_mesh is MeshInstance3D and is_instance_valid(raw_mesh):
+					var mesh_instance: MeshInstance3D = raw_mesh
+					if mesh_instance.material_override != outline_material:
+						mesh_instance.material_override = outline_material
+		_stress_tint_silhouette = true
+	_stress_tint_active = true
+	_stress_tint_stats = after_stats
+	_stress_tint_classes = classes
+	_stress_tint_max_ratio = float(after_stats.get("max_stress_ratio", load_result.get("max_stress_ratio", 0.0)))
+	_stress_tint_signature = signature
+
+func _clear_stress_tint() -> void:
+	for raw_target in _stress_tint_targets:
+		var target: Dictionary = raw_target
+		var meshes: Array = target.get("meshes", [])
+		var originals: Array = target.get("originals", [])
+		for index in range(meshes.size()):
+			var instance = meshes[index]
+			if instance is MeshInstance3D and is_instance_valid(instance):
+				(instance as MeshInstance3D).material_override = originals[index] if index < originals.size() else null
+	for raw_sil in _stress_tint_silhouette_targets:
+		var sil: Dictionary = raw_sil
+		var meshes: Array = sil.get("meshes", [])
+		var originals: Array = sil.get("originals", [])
+		for index in range(meshes.size()):
+			var instance = meshes[index]
+			if instance is MeshInstance3D and is_instance_valid(instance):
+				(instance as MeshInstance3D).material_override = originals[index] if index < originals.size() else null
+	_stress_tint_targets.clear()
+	_stress_tint_silhouette_targets.clear()
+	_stress_tint_active = false
+	_stress_tint_stats = {}
+	_stress_tint_classes = {}
+	_stress_tint_max_ratio = 0.0
+	_stress_tint_silhouette = false
+	_stress_tint_signature = ""
+
 func begin_module_relocation() -> bool:
 	if design == null or read_only or selection_type != "module" or selection_id.is_empty():
 		return false
-	var module := _module_from_graph(selection_id)
+	if not _enter_relocation_mode(selection_id):
+		return false
+	_emit_placement_feedback("Relocating module %s (%s). Choose a highlighted mount port; Esc cancels." % [selection_id, selected_module_type], true)
+	show_selected_part_preview()
+	return true
+
+func _enter_relocation_mode(module_id: String) -> bool:
+	var module := _module_from_graph(module_id)
 	if module.is_empty():
 		return false
 	var component_id := str(module.get("type", ""))
 	if Catalog.get_component(component_id).is_empty():
 		return false
-	_relocating_module_id = selection_id
+	_relocating_module_id = module_id
 	selected_module_type = component_id
 	var module_normal := ModuleMountSystem.parse_normal(module.get("normal", "+x"), SkeletonGraph.face_normal("+x"))
 	selected_mount_normal = SkeletonGraph.normal_to_face(module_normal)
@@ -813,9 +1774,8 @@ func begin_module_relocation() -> bool:
 	_clear_placement_preview()
 	_update_status_banner()
 	_rebuild_port_indicators()
-	_emit_placement_feedback("Relocating module %s (%s). Choose a highlighted mount port; Esc cancels." % [selection_id, component_id], true)
 	_mark_pointer_exposure_dirty()
-	show_selected_part_preview()
+	selection_changed.emit(selection_type, selection_id)
 	return true
 
 func reroute_auto_links() -> Dictionary:
@@ -909,21 +1869,7 @@ func _graph_source_dict(exclude_module_id: String = "") -> Dictionary:
 	}
 
 func _apply_relocation_parameters(module: Dictionary, parameters: Dictionary) -> void:
-	var host_type := str(parameters.get("host_type", "node"))
-	var host_id := str(parameters.get("host_id", parameters.get("node_id", "")))
-	module["host_type"] = host_type
-	module["host_id"] = host_id
-	module["node"] = str(parameters.get("node_id", host_id if host_type == "node" else ""))
-	module["host_port"] = str(parameters.get("host_port", ""))
-	module["port"] = str(parameters.get("port_id", ""))
-	module["port_ordinal"] = int(parameters.get("port_ordinal", 0))
-	var normal_array = parameters.get("normal_array", [])
-	if normal_array is Array and not (normal_array as Array).is_empty():
-		module["normal"] = (normal_array as Array).duplicate()
-	else:
-		var normal_value = parameters.get("normal", Vector3.RIGHT)
-		if normal_value is Vector3:
-			module["normal"] = SkeletonGraph.vector_to_array(normal_value)
+	LinkChangePreviewScript.apply_relocation_parameters(module, parameters)
 
 ## Trial copy for read-only previews. Route evaluation is intentionally omitted
 ## here (no auto_route_missing): link routing is deferred to Apply so hover
@@ -931,25 +1877,14 @@ func _apply_relocation_parameters(module: Dictionary, parameters: Dictionary) ->
 func _build_after_source_for_candidate(candidate) -> Dictionary:
 	if candidate == null:
 		return {}
-	var source_dict := _graph_source_dict("")
 	if not _relocating_module_id.is_empty() and active_tool == TOOL_MODULE:
-		var modules: Array = source_dict.get("modules", [])
-		var replaced := false
-		for index in range(modules.size()):
-			if not (modules[index] is Dictionary):
-				continue
-			var module: Dictionary = modules[index]
-			if str(module.get("id", "")) != _relocating_module_id:
-				continue
-			var updated: Dictionary = module.duplicate(true)
-			_apply_relocation_parameters(updated, candidate.parameters)
-			modules[index] = updated
-			replaced = true
-			break
-		if not replaced:
-			return {}
-		source_dict["modules"] = modules
-		return source_dict
+		var link_result := get_relocation_link_changes(candidate)
+		if bool(link_result.get("ok", false)):
+			var after_source = link_result.get("after_source", {})
+			if after_source is Dictionary:
+				return (after_source as Dictionary).duplicate(true)
+		return {}
+	var source_dict := _graph_source_dict("")
 	var result := PlacementRuleEngineScript.commit(source_dict, candidate, config, Catalog.components)
 	if not result.ok:
 		return {}
@@ -1025,6 +1960,7 @@ func _rebuild_audit_markers() -> void:
 	if _audit_root == null:
 		return
 	_clear_children(_audit_root)
+	_audit_marker_entries.clear()
 	if view_mode != VIEW_COMPONENTS or _audit_report.is_empty():
 		return
 	var findings = _audit_report.get("findings", [])
@@ -1032,52 +1968,187 @@ func _rebuild_audit_markers() -> void:
 		return
 	var interior_config := _interior_config()
 	var marker_size := maxf(float(interior_config.get("marker_size", 0.22)), 0.05)
-	var marker_mesh := SphereMesh.new()
-	marker_mesh.radius = marker_size * 0.5
-	marker_mesh.height = marker_size
-	marker_mesh.radial_segments = 4
-	marker_mesh.rings = 2
-	var shared_mesh := BoxMesh.new()
-	shared_mesh.size = Vector3.ONE * (marker_size * 0.72)
+	var point_mesh := BoxMesh.new()
+	point_mesh.size = Vector3.ONE * (marker_size * 0.72)
 	var materials: Dictionary = {}
 	for raw_finding in findings:
 		if not (raw_finding is Dictionary):
 			continue
 		var finding: Dictionary = raw_finding
-		var severity := str(finding.get("severity", "warning"))
-		var material = materials.get(severity, null)
+		var finding_id := str(finding.get("id", ""))
+		var rule_id := str(finding.get("rule", ""))
+		var spec: Dictionary = InteriorAuditScript.marker_spec(rule_id, config)
+		var shape := str(spec.get("shape", "ring"))
+		var tone := str(spec.get("tone", "warn"))
+		var color_token := str(spec.get("color", ""))
+		var material = materials.get(color_token, null)
 		if material == null:
 			var fallback_token := "shipyard.preview.warning"
-			if severity == "error":
+			if tone == "danger":
 				fallback_token = "ship.network.blocked"
-			elif severity == "ok":
-				fallback_token = "shipyard.preview.valid"
-			var color := _interior_color(severity, fallback_token)
+			elif tone == "accent":
+				fallback_token = "ui.accent"
+			var color: Color = PaletteData.resolve(color_token, _interior_color(str(finding.get("severity", "warning")), fallback_token)) if not color_token.is_empty() else _interior_color(str(finding.get("severity", "warning")), fallback_token)
 			material = _make_unshaded_material(PaletteData.with_alpha(color, 0.95))
 			material.no_depth_test = true
-			materials[severity] = material
+			materials[color_token] = material
 		var raw_position = finding.get("position", Vector3.ZERO)
 		var position: Vector3 = raw_position if raw_position is Vector3 else Vector3.ZERO
 		var marker := MeshInstance3D.new()
-		var sanitized_id := str(finding.get("id", "finding")).replace(":", "_").replace("|", "_")
+		var sanitized_id := finding_id.replace(":", "_").replace("|", "_")
 		marker.name = "Audit_%s" % sanitized_id
-		marker.mesh = marker_mesh
+		marker.mesh = _build_marker_mesh(shape, tone, marker_size)
 		marker.material_override = material
 		marker.position = position
 		marker.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		marker.set_meta("finding_id", str(finding.get("id", "")))
+		marker.set_meta("finding_id", finding_id)
+		marker.set_meta("finding_rule", rule_id)
+		marker.set_meta("marker_shape", shape)
+		marker.set_meta("audit_marker", true)
 		_audit_root.add_child(marker)
+		_audit_marker_entries.append({
+			"finding_id": finding_id,
+			"rule": rule_id,
+			"shape": shape,
+			"tone": tone,
+			"position": position,
+			"marker": marker,
+			"title": str(finding.get("title", "")),
+			"message": str(finding.get("message", "")),
+			"severity": str(finding.get("severity", "warning")),
+			"object_type": str(finding.get("object_type", "")),
+			"object_id": str(finding.get("object_id", "")),
+			"related_type": str(finding.get("related_type", "")),
+			"related_id": str(finding.get("related_id", ""))
+		})
 		var points = finding.get("points", [])
 		if points is Array and (points as Array).size() > 1:
 			for raw_point in points:
 				if not (raw_point is Vector3):
 					continue
 				var pin := MeshInstance3D.new()
-				pin.mesh = shared_mesh
+				pin.mesh = point_mesh
 				pin.material_override = material
 				pin.position = raw_point
 				pin.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				pin.set_meta("finding_id", finding_id)
 				_audit_root.add_child(pin)
+
+func _build_marker_mesh(shape: String, tone: String, marker_size: float) -> ArrayMesh:
+	var s := marker_size * 1.7
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	match shape:
+		"pin":
+			var stem := CylinderMesh.new()
+			stem.top_radius = 0.07 * s
+			stem.bottom_radius = 0.07 * s
+			stem.height = 1.15 * s
+			stem.radial_segments = 8
+			st.append_from(stem, 0, Transform3D(Basis.IDENTITY, Vector3(0.0, -0.15 * s, 0.0)))
+			var head := CylinderMesh.new()
+			head.top_radius = 0.0
+			head.bottom_radius = 0.36 * s
+			head.height = 0.62 * s
+			head.radial_segments = 10
+			st.append_from(head, 0, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.72 * s, 0.0)))
+		"linked_bracket":
+			var left := BoxMesh.new()
+			left.size = Vector3(0.24 * s, 1.15 * s, 0.24 * s)
+			st.append_from(left, 0, Transform3D(Basis.IDENTITY, Vector3(-0.58 * s, 0.0, 0.0)))
+			var right := BoxMesh.new()
+			right.size = Vector3(0.24 * s, 1.15 * s, 0.24 * s)
+			st.append_from(right, 0, Transform3D(Basis.IDENTITY, Vector3(0.58 * s, 0.0, 0.0)))
+			var cross := BoxMesh.new()
+			cross.size = Vector3(1.4 * s, 0.22 * s, 0.26 * s)
+			st.append_from(cross, 0, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.1 * s, 0.0)))
+		_:
+			var ring := TorusMesh.new()
+			ring.inner_radius = 0.28 * s
+			ring.outer_radius = 0.56 * s
+			ring.rings = 12
+			ring.ring_segments = 6
+			st.append_from(ring, 0, Transform3D.IDENTITY)
+			if tone == "accent":
+				var core := BoxMesh.new()
+				core.size = Vector3(0.22 * s, 0.22 * s, 0.22 * s)
+				st.append_from(core, 0, Transform3D.IDENTITY)
+	var mesh = st.commit()
+	if mesh is ArrayMesh:
+		return mesh
+	return ArrayMesh.new()
+
+func _hit_test_audit_marker(screen_position: Vector2) -> Dictionary:
+	if view_mode != VIEW_COMPONENTS or _camera == null or _audit_marker_entries.is_empty():
+		return {}
+	var radius := InteriorAuditScript.marker_pick_radius(config)
+	var best: Dictionary = {}
+	var best_distance := radius + 0.001
+	var best_id := ""
+	for raw_entry in _audit_marker_entries:
+		var entry: Dictionary = raw_entry
+		var position: Vector3 = entry.get("position", Vector3.ZERO)
+		if _camera.is_position_behind(position):
+			continue
+		var projected := _camera.unproject_position(position)
+		var distance := projected.distance_to(screen_position)
+		if distance > radius + 0.001:
+			continue
+		var finding_id := str(entry.get("finding_id", ""))
+		var better := best.is_empty() or distance < best_distance - 0.001
+		if not better and absf(distance - best_distance) <= 0.001 and finding_id < best_id:
+			better = true
+		if not better:
+			continue
+		best_distance = distance
+		best = entry
+		best_id = finding_id
+	if best.is_empty():
+		return {}
+	return {
+		"type": "audit_marker",
+		"id": str(best.get("finding_id", "")),
+		"finding_id": str(best.get("finding_id", "")),
+		"rule": str(best.get("rule", "")),
+		"marker_shape": str(best.get("shape", "")),
+		"position": best.get("position", Vector3.ZERO),
+		"entry": best
+	}
+
+func activate_audit_marker(finding_id: String) -> Dictionary:
+	if finding_id.is_empty():
+		return {}
+	var entry: Dictionary = {}
+	for raw_entry in _audit_marker_entries:
+		if raw_entry is Dictionary and str((raw_entry as Dictionary).get("finding_id", "")) == finding_id:
+			entry = raw_entry
+			break
+	if entry.is_empty():
+		for raw_finding in _audit_report.get("findings", []):
+			if raw_finding is Dictionary and str((raw_finding as Dictionary).get("id", "")) == finding_id:
+				entry = {
+					"finding_id": finding_id,
+					"object_type": str((raw_finding as Dictionary).get("object_type", "")),
+					"object_id": str((raw_finding as Dictionary).get("object_id", "")),
+					"related_type": str((raw_finding as Dictionary).get("related_type", "")),
+					"related_id": str((raw_finding as Dictionary).get("related_id", "")),
+					"position": (raw_finding as Dictionary).get("position", Vector3.ZERO),
+					"title": str((raw_finding as Dictionary).get("title", "")),
+					"message": str((raw_finding as Dictionary).get("message", ""))
+				}
+				break
+	if entry.is_empty():
+		return {}
+	var object_type := str(entry.get("object_type", ""))
+	var object_id := str(entry.get("object_id", ""))
+	if not object_id.is_empty():
+		select_object(object_type, object_id)
+	var raw_position = entry.get("position", Vector3.ZERO)
+	if raw_position is Vector3:
+		focus_view_point(raw_position)
+	set_work_order_hover(object_type, object_id, str(entry.get("related_type", "")), str(entry.get("related_id", "")))
+	audit_marker_clicked.emit(finding_id)
+	return entry.duplicate(true)
 
 func select_object(object_type: String, object_id: String) -> void:
 	selection_type = object_type if not object_id.is_empty() else ""
@@ -1275,6 +2346,7 @@ func show_selected_part_preview(screen_position: Vector2 = Vector2(-1.0, -1.0)) 
 	return preview_at_world_position(_grid_point(0.0, 0.0), {})
 
 func clear_selection() -> void:
+	clear_work_order_hover()
 	select_object("", "")
 
 func add_node_at_grid(position: Vector3) -> Dictionary:
@@ -2245,12 +3317,40 @@ func _on_viewport_input(event: InputEvent) -> void:
 				zoom_camera(float(wheel_step))
 			_viewport_container.accept_event()
 			return
+		if mouse_button.button_index == MOUSE_BUTTON_LEFT and not mouse_button.pressed:
+			if _drag_active:
+				_update_module_drag(mouse_button.position)
+				_finish_module_drag_release()
+				_viewport_container.accept_event()
+				return
+			if _drag_pending:
+				_drag_pending = false
+				_drag_module_id = ""
+				_handle_left_click(mouse_button.position)
+				_viewport_container.accept_event()
+				return
 		if mouse_button.pressed and mouse_button.button_index == MOUSE_BUTTON_LEFT:
+			if _try_begin_drag_press(mouse_button.position):
+				_viewport_container.accept_event()
+				return
 			_handle_left_click(mouse_button.position)
 			_viewport_container.accept_event()
+			return
 	elif event is InputEventMouseMotion:
 		var motion: InputEventMouseMotion = event
 		_record_pointer_position(motion.position, true)
+		if _drag_active:
+			_update_module_drag(motion.position)
+			_last_mouse = motion.position
+			_mark_pointer_exposure_dirty()
+			_viewport_container.accept_event()
+			return
+		if _drag_pending and motion.position.distance_to(_drag_press_position) >= _drag_threshold_px():
+			_start_module_drag(motion.position)
+			_last_mouse = motion.position
+			_mark_pointer_exposure_dirty()
+			_viewport_container.accept_event()
+			return
 		if _dragging_orbit:
 			orbit_camera(motion.relative.x, motion.relative.y)
 		elif _dragging_roll:
@@ -2280,6 +3380,9 @@ func _handle_left_click(screen_position: Vector2) -> void:
 	if design == null:
 		return
 	var hit := hit_test(screen_position)
+	if str(hit.get("type", "")) == "audit_marker":
+		activate_audit_marker(str(hit.get("finding_id", hit.get("id", ""))))
+		return
 	if read_only:
 		_handle_selection_click(hit)
 		return
@@ -2337,6 +3440,10 @@ func _handle_selection_click(hit: Dictionary) -> void:
 func hit_test(screen_position: Vector2) -> Dictionary:
 	if _graph == null or _camera == null:
 		return {}
+	if view_mode == VIEW_COMPONENTS and (read_only or active_tool == TOOL_SELECT or active_tool == TOOL_DELETE):
+		var marker_hit := _hit_test_audit_marker(screen_position)
+		if not marker_hit.is_empty():
+			return marker_hit
 	if active_tool == TOOL_MODULE or active_tool == TOOL_LINK or active_tool == TOOL_SELECT:
 		var best_port := _hit_test_ports(screen_position)
 		if not best_port.is_empty():
@@ -2947,6 +4054,13 @@ func _update_hover(screen_position: Vector2) -> void:
 		next_type = str(hit.get("type", ""))
 		next_id = str(hit.get("id", ""))
 	match next_type:
+		"audit_marker":
+			var marker_entry: Dictionary = hit.get("entry", {}) if hit.get("entry", {}) is Dictionary else {}
+			next_text = "AUDIT %s | %s | %s" % [
+				str(hit.get("rule", "finding")).replace("_", " ").to_upper(),
+				str(marker_entry.get("object_id", "")),
+				str(marker_entry.get("message", marker_entry.get("title", "")))
+			]
 		"port":
 			var capacity_text := ""
 			if float(hit.get("capacity", 0.0)) > 0.0:
@@ -3219,6 +4333,8 @@ func preview_at_world_position(world_point: Vector3, hit: Dictionary = {}) -> Di
 
 func _commit_module_relocation(candidate: PlacementCandidate) -> PlacementResult:
 	var module_id := _relocating_module_id
+	_clear_stress_tint()
+	_clear_drag_session(false)
 	var result := PlacementResult.new()
 	if not bool(candidate.valid):
 		result.add_reason("TARGET_REQUIRED", candidate.message())
@@ -3264,9 +4380,20 @@ func _commit_module_relocation(candidate: PlacementCandidate) -> PlacementResult
 	selection_changed.emit(selection_type, selection_id)
 	UiSfx.play_place("medium")
 	_flash_holders(_holders_for_ids([module_id]), [module_id], PaletteData.color("ui.accent.bright"), 1.35, PART_FLASH_DURATION)
+	var created_link_ids: Array[String] = []
+	for raw_link in created_links:
+		if raw_link is Dictionary:
+			var link_id := str((raw_link as Dictionary).get("id", ""))
+			if not link_id.is_empty() and not created_link_ids.has(link_id):
+				created_link_ids.append(link_id)
+	if not created_link_ids.is_empty():
+		UiSfx.play_connect()
+		_last_connect_flash_ids = created_link_ids.duplicate()
+		_flash_holders(_holders_for_ids(created_link_ids), created_link_ids, PaletteData.color("ui.good"), 1.15, PART_FLASH_DURATION)
+		_last_flash_ids = [module_id]
 	result.ok = true
 	result.message = "Relocated module %s; links re-routed (%d created)." % [module_id, created_links.size()]
-	result.operation = {"type": "relocate_module", "module_id": module_id, "changed_ids": [module_id]}
+	result.operation = {"type": "relocate_module", "module_id": module_id, "changed_ids": [module_id], "created_links": created_link_ids.duplicate()}
 	result.changed_ids = [module_id]
 	_last_placement_result = result.to_dict()
 	_emit_placement_feedback(result.message, true)
@@ -3524,23 +4651,69 @@ func _display_preview_candidate(candidate: PlacementCandidate, snapped: Vector3)
 			display.transform = Transform3D(ModuleMountSystem.basis_for_forward(normal), origin)
 	return display
 
+func _apply_cached_preview_material(holder: Node3D, color: Color, alpha: float, emission: float) -> void:
+	if _placement_part_preview_material == null:
+		_placement_part_preview_material = StandardMaterial3D.new()
+		_placement_part_preview_material.metallic = 0.35
+		_placement_part_preview_material.roughness = 0.38
+		_placement_part_preview_material.emission_enabled = true
+		_placement_part_preview_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_placement_part_preview_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	if _placement_part_preview_alpha < 0.0 or _placement_part_preview_color != color or not is_equal_approx(_placement_part_preview_alpha, alpha) or not is_equal_approx(_placement_part_preview_emission, emission):
+		_placement_part_preview_color = color
+		_placement_part_preview_alpha = alpha
+		_placement_part_preview_emission = emission
+		_placement_part_preview_material.albedo_color = PaletteData.with_alpha(color, alpha)
+		_placement_part_preview_material.emission = color
+		_placement_part_preview_material.emission_energy_multiplier = emission
+	for raw_child in holder.find_children("*", "MeshInstance3D", true, false):
+		var instance := raw_child as MeshInstance3D
+		if instance == null:
+			continue
+		if instance.material_override != _placement_part_preview_material:
+			instance.material_override = _placement_part_preview_material
+		instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
 func _apply_placement_preview_visuals(candidate: PlacementCandidate, color: Color, snap_position: Vector3) -> bool:
 	if _placement_preview_mesh == null or _placement_preview_root == null:
 		return false
 	_placement_preview_root.visible = true
 	_placement_preview_mesh.visible = true
-	_clear_children(_part_preview_root)
+	var is_module_preview := candidate != null and candidate.part != null and str(candidate.preview.get("kind", "")) == "module"
+	var preview_key := ""
+	if is_module_preview:
+		preview_key = "%s|%s" % [
+			candidate.part_id,
+			str(candidate.preview.get("component_id", candidate.part.component_id))
+		]
+	var reuse := not preview_key.is_empty() and preview_key == _preview_visual_key \
+			and _preview_visual_holder != null and is_instance_valid(_preview_visual_holder) \
+			and _preview_visual_holder.get_parent() == _part_preview_root
 	var holder: Node3D = null
-	if candidate != null:
-		holder = ShipVisualBuilderScript.build_part_preview(_part_preview_root, candidate, {
-			"config": config,
-			"combat_config": Catalog.get_combat_config(),
-			"components": Catalog.components,
-			"hull_id": design.hull_class if design != null else ""
-		})
+	if reuse:
+		holder = _preview_visual_holder
+		holder.transform = candidate.transform
+	else:
+		_clear_children(_part_preview_root)
+		if candidate != null:
+			holder = ShipVisualBuilderScript.build_part_preview(_part_preview_root, candidate, {
+				"config": config,
+				"combat_config": Catalog.get_combat_config(),
+				"components": Catalog.components,
+				"hull_id": design.hull_class if design != null else ""
+			})
+			if is_module_preview and holder != null:
+				for child in holder.get_children():
+					if child is Node3D:
+						(child as Node3D).transform = Transform3D.IDENTITY
+						break
+				holder.transform = candidate.transform
+		_preview_visual_key = preview_key
+		_preview_visual_holder = holder
 	var has_part_preview := holder != null
+	_last_preview_holder = holder
 	if has_part_preview:
-		ShipVisualBuilderScript.apply_preview_material(holder, color, _placement_ghost_alpha, 0.55)
+		_apply_cached_preview_material(holder, color, _placement_ghost_alpha, 0.55)
 		_placement_preview_mesh.transform = Transform3D(Basis.from_scale(Vector3.ONE * 0.01), snap_position)
 	else:
 		var ghost_size := DryDockBuilderScript.config_vector3(
@@ -3586,23 +4759,51 @@ func _present_placement_result(result: PlacementResult) -> void:
 func _placement_candidate_signature(candidate: PlacementCandidate) -> String:
 	if candidate == null:
 		return ""
+	var instance_id := candidate.get_instance_id()
+	if _candidate_signature_cache.has(instance_id):
+		return str(_candidate_signature_cache[instance_id])
+	var signature := ""
 	if candidate.action == "add_node":
-		return "add_node|%s|%s" % [candidate.part_id, str(candidate.valid)]
-	return "%s|%s|%s|%s|%s" % [
-		candidate.action,
-		candidate.part_id,
-		str(candidate.valid),
-		str(candidate.target),
-		str(candidate.parameters)
-	]
+		signature = "add_node|%s|%s" % [candidate.part_id, str(candidate.valid)]
+	else:
+		signature = "%s|%s|%s|%s|%s" % [
+			candidate.action,
+			candidate.part_id,
+			str(candidate.valid),
+			str(candidate.target),
+			str(candidate.parameters)
+		]
+	_candidate_signature_cache[instance_id] = signature
+	return signature
+
+func _flush_deferred_candidate_emit() -> void:
+	_candidate_emit_scheduled = false
+	if not _candidate_emit_pending:
+		return
+	_candidate_emit_pending = false
+	placement_candidate_changed.emit(_placement_candidate)
 
 func _set_placement_candidate(candidate: PlacementCandidate) -> void:
 	_placement_candidate = candidate
 	var signature := _placement_candidate_signature(candidate)
 	if signature == _last_candidate_preview_signature:
+		if _relocating_module_id.is_empty() or candidate == null or not bool(candidate.valid):
+			_clear_stress_tint()
 		return
 	_last_candidate_preview_signature = signature
-	placement_candidate_changed.emit(candidate)
+	if _drag_active:
+		_candidate_emit_pending = true
+		if not _candidate_emit_scheduled:
+			_candidate_emit_scheduled = true
+			call_deferred("_flush_deferred_candidate_emit")
+	else:
+		_candidate_emit_pending = false
+		placement_candidate_changed.emit(candidate)
+	if _relocating_module_id.is_empty() or candidate == null or not bool(candidate.valid):
+		_clear_stress_tint()
+	elif active_tool == TOOL_MODULE:
+		_last_relocation_preview_signature = signature
+		_last_relocation_preview = get_change_preview_for_candidate(candidate)
 
 func _placement_weight_for_candidate(candidate: PlacementCandidate) -> String:
 	if candidate == null or candidate.part == null:
@@ -4043,6 +5244,9 @@ func _reset_placement_preview_state() -> bool:
 		_placement_preview_root.visible = false
 	if _part_preview_root != null:
 		_clear_children(_part_preview_root)
+	_last_preview_holder = null
+	_preview_visual_holder = null
+	_preview_visual_key = ""
 	if _placement_preview_mesh != null:
 		_placement_preview_mesh.visible = false
 	for dot in _placement_preview_dots:
@@ -4241,6 +5445,10 @@ func _refresh_ship_visuals() -> bool:
 	_apply_panel_offsets_to_visuals()
 	_apply_subsystem_highlight(get_hovered_subsystem())
 	_rebuild_audit_markers()
+	if _stress_tint_active and not _stress_tint_stats.is_empty():
+		var tint_stats := _stress_tint_stats
+		_clear_stress_tint()
+		_apply_stress_tint(tint_stats)
 	_apply_work_order_pulse()
 	return true
 

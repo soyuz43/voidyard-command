@@ -13,6 +13,7 @@ const ModuleMountSystemScript = preload("res://scripts/shipbuilding/module_mount
 const PanelSystemScript = preload("res://scripts/shipbuilding/panel_system.gd")
 const StatChangePreviewScript = preload("res://scripts/shipbuilding/stat_change_preview.gd")
 const InteriorWorkOrdersScript = preload("res://scripts/shipbuilding/interior_work_orders.gd")
+const InteriorAuditScript = preload("res://scripts/shipbuilding/interior_audit.gd")
 const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_network.gd")
 const PressureSystemScript = preload("res://scripts/combat/pressure_system.gd")
 const FuelSystemScript = preload("res://scripts/combat/fuel_system.gd")
@@ -1592,6 +1593,7 @@ func _run_test_loop_runtime_checks(main) -> void:
 	await _run_test_sortie_routing_checks(main, player_id, enemy_id, dummy_config)
 	await _run_stat_preview_runtime_checks(main)
 	await _run_work_order_runtime_checks(main)
+	await _run_drag_relocation_runtime_checks(main)
 	await _run_tactile_feedback_runtime_checks(main)
 	await _run_starter_template_runtime_checks(main, player_id)
 	UiSfx.set_enabled(original_enabled)
@@ -2344,6 +2346,503 @@ func _run_work_order_runtime_checks(main) -> void:
 
 func revision_after_revision_check(editor: ShipyardEditor) -> int:
 	return editor.get_document_revision()
+
+
+func _run_drag_relocation_runtime_checks(main) -> void:
+	get_tree().paused = false
+	main._show_shipyard()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var shipyard = main._current_screen
+	if shipyard == null or shipyard._editor == null:
+		_check(false, "Drag relocation runtime checks open the shipyard.")
+		return
+	var stock_record: Dictionary = RosterStore.get_design_record("stock_kestrel_corvette")
+	var fixture_blueprint: Dictionary = (stock_record.get("blueprint", {}) as Dictionary).duplicate(true)
+	var fixture_record: Dictionary = RosterStore.create_design("kestrel_corvette", "Runtime Drag Fixture", fixture_blueprint)
+	var fixture_id := str(fixture_record.get("id", ""))
+	if fixture_id.is_empty():
+		_check(false, "Drag relocation runtime fixture creates an editable design.")
+		return
+	shipyard.open_design(fixture_id)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var editor: ShipyardEditor = shipyard._editor
+	editor.set_view_mode(ShipyardEditor.VIEW_COMPONENTS)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	editor.set_tool(ShipyardEditor.TOOL_SELECT)
+	editor.clear_selection()
+	await get_tree().process_frame
+	var setup: Dictionary = _rt_drag_setup(editor)
+	if setup.is_empty():
+		_check(false, "Drag relocation fixture exposes an internal module and valid target port.")
+		return
+	var module_id := str(setup.get("module_id", ""))
+	var target_id := str(setup.get("target_id", ""))
+	var port_screen: Vector2 = _rt_port_screen(editor, target_id)
+	var mod_screen: Vector2 = setup.get("module_screen", Vector2.ZERO)
+	var empty_screen: Vector2 = _rt_drag_empty_screen(editor)
+	editor.set_tool(ShipyardEditor.TOOL_SELECT)
+	editor.clear_selection()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var pre_bp := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding)
+	var pre_rev := editor.get_document_revision()
+	var pre_undo := editor._command_stack.undo_depth()
+	var pre_dirty: bool = bool(shipyard._dirty)
+	var pre_sel_type := editor.selection_type
+	var pre_sel_id := editor.selection_id
+	var pre_tool := editor.active_tool
+	var edge_nodes: Dictionary = editor.get_visual_result().get("edge_nodes", {})
+	var sample_mesh: MeshInstance3D = null
+	var sample_material_before: Material = null
+	for raw_edge_id in edge_nodes.keys():
+		var holder = edge_nodes[raw_edge_id]
+		if holder is Node3D:
+			var found = _rt_first_mesh(holder as Node3D)
+			if found != null:
+				sample_mesh = found
+				sample_material_before = sample_mesh.material_override
+				break
+
+	# Drag start + valid snap: pure preview, ghost/HUD/link-change/stress tint.
+	var started := editor.begin_module_drag(module_id)
+	editor.update_module_drag(port_screen)
+	var drag_candidate = editor._drag_candidate
+	var valid_snap := drag_candidate != null and bool(drag_candidate.valid)
+	var hud: Dictionary = editor.get_drag_hud_state()
+	var link_changes: Dictionary = editor.get_candidate_link_changes(drag_candidate) if drag_candidate != null else {}
+	var preview: Dictionary = editor.get_change_preview_for_candidate(drag_candidate) if drag_candidate != null else {}
+	var interior_links_ok := false
+	for raw_section in preview.get("sections", []):
+		if raw_section is Dictionary and str((raw_section as Dictionary).get("id", "")) == "interior":
+			var interior_section: Dictionary = raw_section
+			interior_links_ok = interior_section.has("links") and str(interior_section.get("link_summary", "")) == str(link_changes.get("summary", ""))
+	var tint: Dictionary = editor.get_stress_tint_state()
+	_check(
+		started and valid_snap and bool(hud.get("visible", false))
+		and str(hud.get("theme_variation", "")) == "HudPanel"
+		and str(hud.get("lines", [])).contains("Clearance") and str(hud.get("lines", [])).contains("Stress")
+		and str(hud.get("lines", [])).contains("Mass") and str(hud.get("lines", [])).contains("Links")
+		and interior_links_ok and str(hud.get("links", "")).contains(str(link_changes.get("summary", "")))
+		and bool(tint.get("active", false)) and int(tint.get("edge_meshes", 0)) > 0
+		and not bool(tint.get("debug_enabled", true)),
+		"Drag snap renders ghost + compact HUD with clearance/stress/mass/link summary from the cached Change Preview, plus stress tint without the debug overlay."
+	)
+
+	# Pointer motion between ports: zero compile/audit/route and no state mutation.
+	var stats_before_moves: Dictionary = editor.get_drag_stats()
+	editor.update_module_drag(port_screen + Vector2(1.0, 0.0))
+	editor.update_module_drag(port_screen + Vector2(-1.0, 0.0))
+	var stats_after_moves: Dictionary = editor.get_drag_stats()
+	_check(
+		BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) == pre_bp
+		and editor.get_document_revision() == pre_rev
+		and editor._command_stack.undo_depth() == pre_undo
+		and bool(shipyard._dirty) == pre_dirty
+		and int(stats_after_moves.get("snap_evals", -1)) == int(stats_before_moves.get("snap_evals", -2))
+		and int(stats_after_moves.get("compile_count", -1)) == int(stats_before_moves.get("compile_count", -2))
+		and int(stats_after_moves.get("audit_count", -1)) == int(stats_before_moves.get("audit_count", -2))
+		and int(stats_after_moves.get("route_count", -1)) == int(stats_before_moves.get("route_count", -2))
+		and int(stats_after_moves.get("pointer_compile_count", -1)) == int(stats_before_moves.get("pointer_compile_count", -2))
+		and int(stats_after_moves.get("pointer_audit_count", -1)) == int(stats_before_moves.get("pointer_audit_count", -2))
+		and int(stats_after_moves.get("pointer_route_count", -1)) == int(stats_before_moves.get("pointer_route_count", -2)),
+		"Pointer motion between ports performs zero compile/audit/route and leaves blueprint, revision, dirty flag, and undo stack untouched."
+	)
+
+	# Snap-signature cache hit/miss across no-port and back to same port.
+	var cache_before_return: Dictionary = editor.get_preview_cache_stats()
+	var drag_before_return: Dictionary = editor.get_drag_stats()
+	editor.update_module_drag(empty_screen)
+	var invalid_snap_candidate = editor._drag_candidate
+	editor.update_module_drag(port_screen)
+	var cache_after_return: Dictionary = editor.get_preview_cache_stats()
+	var drag_after_return: Dictionary = editor.get_drag_stats()
+	_check(
+		invalid_snap_candidate != null and not bool(invalid_snap_candidate.valid)
+		and int(drag_after_return.get("cache_hits", -1)) > int(drag_before_return.get("cache_hits", -2))
+		and int(cache_after_return.get("link_evals", -1)) == int(cache_before_return.get("link_evals", -2))
+		and int(cache_after_return.get("compile_count", -1)) == int(cache_before_return.get("compile_count", -2))
+		and int(cache_after_return.get("audit_count", -1)) == int(cache_before_return.get("audit_count", -2))
+		and int(cache_after_return.get("route_count", -1)) == int(cache_before_return.get("route_count", -2)),
+		"Snap-signature caches hit when returning to the same port in the same revision (no re-route/compile/audit)."
+	)
+
+	# Esc restores pre-drag state exactly.
+	var esc_cancelled: bool = editor.cancel_placement()
+	var tint_after_cancel: Dictionary = editor.get_stress_tint_state()
+	var material_restored := sample_mesh != null and sample_mesh.material_override == sample_material_before
+	_check(
+		esc_cancelled and not editor.is_dragging_module() and not editor.is_drag_pending()
+		and not bool(editor.get_drag_hud_state().get("visible", true))
+		and BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) == pre_bp
+		and editor.get_document_revision() == pre_rev and editor._command_stack.undo_depth() == pre_undo
+		and editor.selection_type == pre_sel_type and editor.selection_id == pre_sel_id
+		and editor.active_tool == pre_tool and not editor.is_relocating_module()
+		and editor.get_placement_preview_state().is_empty()
+		and not bool(tint_after_cancel.get("active", true)) and material_restored,
+		"Esc cancels an active drag and restores selection, tool, preview, blueprint, links, undo state, and temporary tint materials exactly."
+	)
+
+	# Invalid release denies without state change.
+	UiSfx.reset_telemetry()
+	editor.begin_module_drag(module_id)
+	editor.update_module_drag(empty_screen)
+	var invalid_result = editor.finish_module_drag()
+	await get_tree().process_frame
+	var deny_events := int(UiSfx.get_event_counts().get("deny", 0))
+	_check(
+		invalid_result != null and not bool(invalid_result.ok) and deny_events == 1
+		and not editor.is_dragging_module() and editor.active_tool == ShipyardEditor.TOOL_SELECT
+		and not bool(editor.get_drag_hud_state().get("visible", true))
+		and not bool(editor.get_stress_tint_state().get("active", true))
+		and BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) == pre_bp
+		and editor.get_document_revision() == pre_rev and editor._command_stack.undo_depth() == pre_undo,
+		"Releasing a drag on an invalid/empty target plays the deny cue and leaves the blueprint, links, revision, and undo stack unchanged."
+	)
+
+	# Scripted pointer press -> threshold motion -> port snap -> release path.
+	editor.set_tool(ShipyardEditor.TOOL_SELECT)
+	editor.clear_selection()
+	var press := InputEventMouseButton.new()
+	press.button_index = MOUSE_BUTTON_LEFT
+	press.pressed = true
+	press.position = mod_screen
+	editor._on_viewport_input(press)
+	var pending_after_press: bool = editor.is_drag_pending() and not editor.is_dragging_module()
+	var small_motion := InputEventMouseMotion.new()
+	small_motion.position = mod_screen + Vector2(2.0, 0.0)
+	small_motion.relative = Vector2(2.0, 0.0)
+	editor._on_viewport_input(small_motion)
+	var still_pending_under_threshold: bool = editor.is_drag_pending() and not editor.is_dragging_module()
+	var drag_motion := InputEventMouseMotion.new()
+	drag_motion.position = mod_screen + Vector2(24.0, 0.0)
+	drag_motion.relative = Vector2(22.0, 0.0)
+	editor._on_viewport_input(drag_motion)
+	var active_after_threshold: bool = editor.is_dragging_module()
+	var invalid_motion := InputEventMouseMotion.new()
+	invalid_motion.position = empty_screen
+	invalid_motion.relative = empty_screen - drag_motion.position
+	editor._on_viewport_input(invalid_motion)
+	var release := InputEventMouseButton.new()
+	release.button_index = MOUSE_BUTTON_LEFT
+	release.pressed = false
+	release.position = empty_screen
+	editor._on_viewport_input(release)
+	_check(
+		pending_after_press and still_pending_under_threshold and active_after_threshold
+		and not editor.is_dragging_module() and BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) == pre_bp,
+		"Pointer press + sub-threshold motion stays pending, crossing the data-driven threshold starts drag, and invalid pointer release cancels cleanly."
+	)
+
+	# Valid drag commit, links+module undo/redo round-trip, commit flash/cues, ack staleness.
+	var keys_before: Array = InteriorWorkOrdersScript.active_keys(editor.get_audit_report(), Catalog.shipbuilding)
+	for raw_key in keys_before:
+		RosterStore.acknowledge_finding(fixture_id, str(raw_key))
+	editor.set_tool(ShipyardEditor.TOOL_SELECT)
+	editor.clear_selection()
+	port_screen = _rt_port_screen(editor, target_id)
+	editor.begin_module_drag(module_id)
+	editor.update_module_drag(port_screen)
+	var commit_candidate = editor._drag_candidate
+	var expected_link_changes: Dictionary = editor.get_candidate_link_changes(commit_candidate) if commit_candidate != null else {}
+	var drag_result = editor.finish_module_drag()
+	var active_flash_immediate: int = editor.get_active_flash_count()
+	var flash_ids: Array[String] = editor.get_last_flash_ids()
+	var connect_flash_ids: Array[String] = editor.get_last_connect_flash_ids()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var bp_after_drag := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding)
+	var committed_expected := (
+		drag_result != null and bool(drag_result.ok)
+		and bp_after_drag != pre_bp
+		and editor.get_document_revision() > pre_rev
+		and editor._command_stack.undo_depth() == pre_undo + 1
+		and editor.get_undo_label().to_lower().contains("relocate module")
+		and active_flash_immediate > 0 and flash_ids.has(module_id)
+		and (int(expected_link_changes.get("counts", {}).get("rerouted", 0)) == 0 or not connect_flash_ids.is_empty())
+		and not bool(editor.get_drag_hud_state().get("visible", true))
+		and not bool(editor.get_stress_tint_state().get("active", true))
+	)
+	_check(committed_expected, "Valid drag release commits one undoable relocation command, flashes the moved module and new links, and clears HUD/tint.")
+	var keys_after: Array = editor.get_active_work_order_keys()
+	var stale_keys: Array[String] = []
+	for raw_key in keys_before:
+		if not keys_after.has(str(raw_key)):
+			stale_keys.append(str(raw_key))
+	if not stale_keys.is_empty():
+		shipyard._save_current_design()
+		var remaining_ack: Array = RosterStore.get_acknowledged_findings(fixture_id)
+		var stale_pruned := true
+		for stale_key in stale_keys:
+			if remaining_ack.has(stale_key):
+				stale_pruned = false
+		_check(stale_pruned, "Acknowledgment keys touching the moved module/link go stale after relocation and are pruned on save.")
+	else:
+		_check(keys_before.is_empty(), "Acknowledgment fixture has no open keys to stale on this relocation.")
+	# Undo/redo restores module position AND links.
+	editor.undo()
+	await get_tree().process_frame
+	var bp_after_undo := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding)
+	editor.redo()
+	await get_tree().process_frame
+	var bp_after_redo := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding)
+	editor.undo()
+	await get_tree().process_frame
+	var bp_after_second_undo := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding)
+	_check(
+		bp_after_undo == pre_bp and bp_after_redo == bp_after_drag and bp_after_second_undo == pre_bp,
+		"Undo restores the moved module and its original links; redo reapplies the relocation blueprint byte-identically."
+	)
+
+	# Drag vs guided parity: identical blueprint, undo depth/label, and audit findings.
+	editor.set_tool(ShipyardEditor.TOOL_SELECT)
+	editor.clear_selection()
+	var parity_pre_bp := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding)
+	port_screen = _rt_port_screen(editor, target_id)
+	editor.begin_module_drag(module_id)
+	editor.update_module_drag(port_screen)
+	var drag_parity_result = editor.finish_module_drag()
+	await get_tree().process_frame
+	var parity_drag_bp := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding)
+	var parity_drag_audit := _rt_audit_signature(editor.get_audit_report())
+	var parity_drag_undo_depth: int = editor._command_stack.undo_depth()
+	var parity_drag_label := editor.get_undo_label()
+	editor.undo()
+	await get_tree().process_frame
+	editor.set_tool(ShipyardEditor.TOOL_SELECT)
+	editor.select_object("module", module_id)
+	port_screen = _rt_port_screen(editor, target_id)
+	var guided_started := editor.begin_module_relocation()
+	editor.update_placement_preview_at_screen(port_screen, {})
+	var guided_candidate = editor._placement_candidate
+	var guided_parity_result = editor.commit_placement_candidate(guided_candidate) if guided_candidate != null else null
+	await get_tree().process_frame
+	var parity_guided_bp := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding)
+	var parity_guided_audit := _rt_audit_signature(editor.get_audit_report())
+	var parity_guided_undo_depth: int = editor._command_stack.undo_depth()
+	var parity_guided_label := editor.get_undo_label()
+	_check(
+		drag_parity_result != null and bool(drag_parity_result.ok)
+		and guided_started and guided_parity_result != null and bool(guided_parity_result.ok)
+		and parity_drag_bp == parity_guided_bp and parity_drag_bp != parity_pre_bp
+		and parity_drag_audit == parity_guided_audit
+		and parity_drag_undo_depth == parity_guided_undo_depth and parity_drag_label == parity_guided_label,
+		"Drag commit and guided RELOCATE to the same module/port produce byte-identical blueprints, undo entries, and audit findings."
+	)
+	editor.undo()
+	await get_tree().process_frame
+
+	# Guided relocation tint lifecycle + cancel.
+	editor.set_tool(ShipyardEditor.TOOL_SELECT)
+	editor.select_object("module", module_id)
+	port_screen = _rt_port_screen(editor, target_id)
+	editor.begin_module_relocation()
+	editor.update_placement_preview_at_screen(port_screen, {})
+	var guided_tint: Dictionary = editor.get_stress_tint_state()
+	var guided_candidate_live = editor._placement_candidate
+	editor.cancel_placement()
+	await get_tree().process_frame
+	var guided_tint_after: Dictionary = editor.get_stress_tint_state()
+	_check(
+		guided_candidate_live != null and bool(guided_candidate_live.valid)
+		and bool(guided_tint.get("active", false)) and int(guided_tint.get("edge_meshes", 0)) > 0
+		and not bool(guided_tint.get("debug_enabled", true))
+		and not bool(guided_tint_after.get("active", true))
+		and int(guided_tint_after.get("edge_meshes", -1)) == 0,
+		"Guided relocation candidates share the temporary stress tint and clear it on cancel."
+	)
+
+	# Markers: shape metadata, click-to-select + card focus + pulse, hover readout, empty click clear.
+	editor.set_view_mode(ShipyardEditor.VIEW_COMPONENTS)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	editor.set_tool(ShipyardEditor.TOOL_SELECT)
+	editor.set_camera_preset("top")
+	editor.fit_camera_to_design()
+	await get_tree().process_frame
+	var marker_entries: Array[Dictionary] = editor.get_audit_marker_entries()
+	var marker_shapes_ok := not marker_entries.is_empty()
+	for entry in marker_entries:
+		var rule_id := str(entry.get("rule", ""))
+		if str(entry.get("shape", "")) != InteriorAuditScript.marker_shape(rule_id, Catalog.shipbuilding):
+			marker_shapes_ok = false
+	var marker_click_ok := true
+	var clicked_any := false
+	for entry in marker_entries:
+		var finding_id := str(entry.get("finding_id", ""))
+		var click_result: Dictionary = editor.activate_audit_marker(finding_id)
+		if click_result.is_empty():
+			marker_click_ok = false
+			continue
+		var expected_type := str(click_result.get("object_type", ""))
+		var expected_id := str(click_result.get("object_id", ""))
+		if editor.selection_type != expected_type or editor.selection_id != expected_id:
+			marker_click_ok = false
+		var expected_key := ""
+		for raw_order in shipyard._work_order_set.get("orders", []):
+			if raw_order is Dictionary and str((raw_order as Dictionary).get("finding_id", "")) == finding_id:
+				expected_key = str((raw_order as Dictionary).get("key", ""))
+				break
+		if expected_key.is_empty() or shipyard.get_focused_work_order_key() != expected_key:
+			marker_click_ok = false
+		var pulse_state: Dictionary = editor.get_work_order_pulse_state()
+		if not bool(pulse_state.get("active", false)):
+			marker_click_ok = false
+		clicked_any = true
+	var marker_screen_hit_ok := false
+	for entry in marker_entries:
+		var entry_position: Vector3 = entry.get("position", Vector3.ZERO)
+		if editor._camera.is_position_behind(entry_position):
+			continue
+		var marker_screen := editor._camera.unproject_position(entry_position)
+		var marker_hit: Dictionary = editor._hit_test_audit_marker(marker_screen)
+		if not marker_hit.is_empty():
+			editor._update_hover(marker_screen)
+			var hover_text: String = editor.hover_text
+			editor._handle_left_click(marker_screen)
+			marker_screen_hit_ok = hover_text.contains("AUDIT") and not editor.selection_id.is_empty()
+			break
+	var marker_empty_click_ok := false
+	var empty_click := _runtime_find_empty_screen(editor)
+	if empty_click.x >= 0.0:
+		editor._handle_left_click(empty_click)
+		await get_tree().process_frame
+		marker_empty_click_ok = editor.selection_id.is_empty() and shipyard.get_focused_work_order_key().is_empty() and not bool(editor.get_work_order_pulse_state().get("active", true))
+	_check(
+		marker_shapes_ok and clicked_any and marker_click_ok and marker_screen_hit_ok and marker_empty_click_ok,
+		"Clickable audit markers use per-rule shapes, select the offending part, scroll/focus its work-order card, pulse offender+related objects, show hover readout, and clear on empty click."
+	)
+
+	# Cache invalidation across edits: undo/redo revision changes clear candidate/link caches.
+	editor.set_tool(ShipyardEditor.TOOL_SELECT)
+	editor.select_object("module", module_id)
+	port_screen = _rt_port_screen(editor, target_id)
+	editor.begin_module_drag(module_id)
+	editor.update_module_drag(port_screen)
+	editor.cancel_module_drag()
+	var cache_before_edit: Dictionary = editor.get_preview_cache_stats()
+	editor.begin_module_drag(module_id)
+	editor.update_module_drag(port_screen)
+	editor.finish_module_drag()
+	await get_tree().process_frame
+	var cache_after_edit: Dictionary = editor.get_preview_cache_stats()
+	_check(
+		int(cache_after_edit.get("revision", -1)) > int(cache_before_edit.get("revision", -1))
+		and int(cache_after_edit.get("candidate_entries", -1)) <= 1
+		and int(cache_after_edit.get("link_entries", -1)) <= 1,
+		"Preview and link caches invalidate on revision change after a drag relocation edit."
+	)
+
+func _rt_drag_setup(editor: ShipyardEditor) -> Dictionary:
+	var rules: Dictionary = Catalog.shipbuilding.get("exposure_rules", {})
+	var resolved := editor._resolved_module_map()
+	var module_ids: Array[String] = []
+	for raw_id in resolved.keys():
+		module_ids.append(str(raw_id))
+	module_ids.sort()
+	for module_id in module_ids:
+		var entry: Dictionary = resolved.get(module_id, {})
+		if editor._exposure_for_module_entry(entry, rules) != "internal":
+			continue
+		editor.set_tool(ShipyardEditor.TOOL_SELECT)
+		editor.select_object("module", module_id)
+		if not editor.begin_module_relocation():
+			continue
+		var part := PartCatalog.get_part("module:%s" % str(entry.get("type", "")), Catalog.shipbuilding, Catalog.components)
+		var required_type := editor._required_port_type_for_part(part)
+		var current_host := str(entry.get("host_id", ""))
+		var current_port := str(entry.get("host_port", ""))
+		var chosen: Dictionary = {}
+		for raw_target in editor._port_targets:
+			var target: Dictionary = raw_target
+			if str(target.get("type", "")) != required_type:
+				continue
+			if str(target.get("host_type", "")) == "module" and str(target.get("host_id", "")) == module_id:
+				continue
+			if str(target.get("host_type", "")) == str(entry.get("host_type", "")) \
+					and str(target.get("host_id", "")) == current_host \
+					and str(target.get("port_id", "")) == current_port:
+				continue
+			var position: Vector3 = target.get("position", Vector3.ZERO)
+			if editor._camera.is_position_behind(position):
+				continue
+			var screen := editor._camera.unproject_position(position)
+			if not _runtime_screen_in_viewport(editor, screen):
+				continue
+			var hit: Dictionary = editor._port_hit_from_target(target)
+			var candidate = editor._evaluate_placement_from(position, hit)
+			if candidate != null and bool(candidate.valid):
+				var module_center := editor._camera.unproject_position(entry.get("center", Vector3.ZERO))
+				var press_point := Vector2(-1.0, -1.0)
+				for offset in [Vector2.ZERO, Vector2(8.0, 0.0), Vector2(-8.0, 0.0), Vector2(0.0, 8.0), Vector2(0.0, -8.0), Vector2(16.0, 0.0), Vector2(-16.0, 0.0), Vector2(0.0, 16.0), Vector2(0.0, -16.0)]:
+					var probe: Vector2 = module_center + offset
+					if editor._hit_test_audit_marker(probe).is_empty() and editor._pick_internal_module_at_screen(probe) == module_id:
+						press_point = probe
+						break
+				if press_point.x < 0.0:
+					continue
+				chosen = {
+					"module_id": module_id,
+					"port_screen": screen,
+					"module_screen": press_point,
+					"target_id": str(target.get("id", ""))
+				}
+				break
+		editor.cancel_placement()
+		if not chosen.is_empty():
+			return chosen
+	return {}
+
+func _rt_port_screen(editor: ShipyardEditor, target_id: String) -> Vector2:
+	for raw_target in editor._port_targets:
+		if str((raw_target as Dictionary).get("id", "")) == target_id:
+			return editor._camera.unproject_position((raw_target as Dictionary).get("position", Vector3.ZERO))
+	return Vector2.ZERO
+
+func _rt_drag_empty_screen(editor: ShipyardEditor) -> Vector2:
+	var size: Vector2 = editor._viewport.size
+	var step := 16.0
+	var y := 4.0
+	while y < size.y - 4.0:
+		var x := 4.0
+		while x < size.x - 4.0:
+			var point := Vector2(x, y)
+			if editor._hit_test_audit_marker(point).is_empty() \
+					and editor._pick_drag_target_port(point).is_empty() \
+					and editor._pick_internal_module_at_screen(point).is_empty():
+				return point
+			x += step
+		y += step
+	return Vector2(-1.0, -1.0)
+
+func _rt_first_mesh(node: Node3D) -> MeshInstance3D:
+	if node == null or not is_instance_valid(node):
+		return null
+	for child in node.get_children():
+		if child is MeshInstance3D:
+			return child as MeshInstance3D
+		if child is Node3D:
+			var nested := _rt_first_mesh(child as Node3D)
+			if nested != null:
+				return nested
+	return null
+
+func _rt_audit_signature(report: Dictionary) -> String:
+	var parts: Array[String] = []
+	for raw_finding in report.get("findings", []):
+		if not (raw_finding is Dictionary):
+			continue
+		var finding: Dictionary = raw_finding
+		var position = finding.get("position", Vector3.ZERO)
+		var position_text := "%.3f,%.3f,%.3f" % [position.x, position.y, position.z] if position is Vector3 else str(position)
+		parts.append("%s|%s|%s|%s|%s|%s|%s" % [
+			str(finding.get("id", "")), str(finding.get("rule", "")), str(finding.get("severity", "")),
+			str(finding.get("object_type", "")), str(finding.get("object_id", "")),
+			str(finding.get("related_id", "")), position_text])
+	parts.sort()
+	return "%d|%d|%s" % [int(report.get("error_count", 0)), int(report.get("warning_count", 0)), "||".join(parts)]
 
 func _run_tactile_feedback_runtime_checks(main) -> void:
 	get_tree().paused = false

@@ -168,7 +168,16 @@ func _run() -> void:
 			reactor_point = module.get("center", Vector3.ZERO)
 			break
 	var reactor_screen := camera.unproject_position(reactor_point)
-	var hit: Dictionary = editor.hit_test(reactor_screen)
+	var module_pick_screen := reactor_screen
+	if not editor._hit_test_audit_marker(reactor_screen).is_empty():
+		for pick_offset in [Vector2(18.0, 0.0), Vector2(-18.0, 0.0), Vector2(0.0, 18.0), Vector2(0.0, -18.0), Vector2(24.0, 0.0), Vector2(-24.0, 0.0)]:
+			var probe_screen: Vector2 = reactor_screen + pick_offset
+			if editor._hit_test_audit_marker(probe_screen).is_empty():
+				var probe_hit: Dictionary = editor.hit_test(probe_screen)
+				if str(probe_hit.get("type", "")) == "module" and str(probe_hit.get("id", "")) == reactor_id:
+					module_pick_screen = probe_screen
+					break
+	var hit: Dictionary = editor.hit_test(module_pick_screen)
 	_record_check(
 		"Internal modules are directly pickable in components view",
 		str(hit.get("type", "")) == "module" and str(hit.get("id", "")) == reactor_id,
