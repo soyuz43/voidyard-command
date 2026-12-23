@@ -133,6 +133,8 @@ var _interior_audit_list: VBoxContainer
 var _interior_ack_label: Label
 var _interior_ack_list: VBoxContainer
 var _interior_reroute_button: Button
+var _right_scroll: ScrollContainer
+var _focused_work_order_key: String = ""
 var _explode_checkbox: CheckBox
 var _explode_slider: HSlider
 var _explode_value_label: Label
@@ -178,6 +180,7 @@ var _change_preview_body: VBoxContainer
 var _change_preview_note: Label
 var _change_preview_rows: Dictionary = {}
 var _change_preview_signature: String = ""
+var _change_preview_structure_signature: String = ""
 var _hovered_work_order: Dictionary = {}
 var _work_order_cards: Dictionary = {}
 var _acknowledged_cards: Dictionary = {}
@@ -882,6 +885,7 @@ func _build_center_panel(body: HBoxContainer) -> void:
 	_editor.view_mode_changed.connect(_on_editor_view_mode_changed)
 	_editor.view_layout_changed.connect(_on_view_layout_changed)
 	_editor.audit_changed.connect(_on_audit_changed)
+	_editor.audit_marker_clicked.connect(_on_audit_marker_clicked)
 	var footer := HBoxContainer.new()
 	footer.add_theme_constant_override("separation", 10)
 	center.add_child(footer)
@@ -965,6 +969,7 @@ func _build_right_panel(body: HBoxContainer) -> void:
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	vbox.add_child(scroll)
+	_right_scroll = scroll
 	var summary := VBoxContainer.new()
 	summary.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	summary.add_theme_constant_override("separation", 4)
@@ -1388,6 +1393,7 @@ func _reset_change_preview() -> void:
 	if _editor != null:
 		_editor.clear_work_order_hover()
 	_change_preview_signature = ""
+	_change_preview_structure_signature = ""
 	if _change_preview_body != null:
 		_clear_children(_change_preview_body)
 	_change_preview_rows.clear()
@@ -1430,11 +1436,137 @@ func _refresh_change_preview() -> void:
 		return
 	_show_change_preview(preview, action_title, note)
 
+func _preview_structure_signature(preview: Dictionary) -> String:
+	var parts: Array[String] = []
+	for raw_section in preview.get("sections", []):
+		if not (raw_section is Dictionary):
+			continue
+		var section: Dictionary = raw_section
+		var section_id := str(section.get("id", ""))
+		parts.append("S:%s" % section_id)
+		for raw_row in section.get("rows", []):
+			if raw_row is Dictionary:
+				parts.append("R:%s:%s" % [str((raw_row as Dictionary).get("key", "")), str((raw_row as Dictionary).get("kind", "row"))])
+		if section_id == "interior":
+			parts.append("V:%s" % ("1" if not str(section.get("verdict_text", "")).is_empty() else "0"))
+			var links = section.get("links", [])
+			parts.append("L:%s" % ("1" if links is Array and not (links as Array).is_empty() else "0"))
+	return "|".join(parts)
+
+func _configure_preview_link_label(link_label: Label, link_entry: Dictionary) -> void:
+	var mass_delta := float(link_entry.get("mass_delta", 0.0))
+	var cost_delta := float(link_entry.get("cost_delta", 0.0))
+	var disposition := str(link_entry.get("disposition", ""))
+	match disposition:
+		"rerouted":
+			link_label.text = "REROUTED %s → %s | %+.1f t | %+d cr" % [
+				str(link_entry.get("old_link_id", "")), str(link_entry.get("new_link_id", "")),
+				mass_delta, roundi(cost_delta)]
+		"removed", "dropped":
+			link_label.text = "REMOVED %s | %+.1f t | %+d cr" % [
+				str(link_entry.get("old_link_id", link_entry.get("id", ""))),
+				mass_delta, roundi(cost_delta)]
+		_:
+			link_label.text = "KEPT %s | %s | %+.1f t | %+d cr" % [
+				str(link_entry.get("old_link_id", link_entry.get("id", ""))),
+				str(link_entry.get("resource_type", "link")),
+				mass_delta, roundi(cost_delta)]
+	link_label.theme_type_variation = &"DataSmallLabel"
+	link_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	link_label.clip_text = true
+	if absf(mass_delta) > 0.000001 or absf(cost_delta) > 0.000001:
+		link_label.add_theme_color_override("font_color", UiKit.COL_GOOD if mass_delta < 0.0 else UiKit.COL_DANGER)
+	else:
+		link_label.remove_theme_color_override("font_color")
+
+func _update_preview_links(links_info: Dictionary, links: Array, link_summary: String) -> void:
+	var container = links_info.get("row", null)
+	if not (container is VBoxContainer) or not is_instance_valid(container):
+		return
+	var link_labels: Array = links_info.get("labels", [])
+	var used := 0
+	for raw_link in links:
+		if not (raw_link is Dictionary):
+			continue
+		var link_entry: Dictionary = raw_link
+		var link_label: Label = null
+		if used < link_labels.size():
+			link_label = link_labels[used]
+		else:
+			link_label = Label.new()
+			(container as VBoxContainer).add_child(link_label)
+			link_labels.append(link_label)
+		_configure_preview_link_label(link_label, link_entry)
+		link_label.visible = true
+		used += 1
+	for index in range(used, link_labels.size()):
+		var stale_label = link_labels[index]
+		if stale_label is Label and is_instance_valid(stale_label):
+			(stale_label as Label).visible = false
+	links_info["labels"] = link_labels
+	links_info["summary"] = link_summary
+	links_info["links"] = links
+
+func _update_change_preview_in_place(preview: Dictionary, action_title: String, note: String) -> void:
+	_change_preview_panel.visible = true
+	_change_preview_title.text = action_title
+	if _change_preview_note != null:
+		_change_preview_note.text = note
+		_change_preview_note.visible = not note.is_empty()
+	for raw_section in preview.get("sections", []):
+		if not (raw_section is Dictionary):
+			continue
+		var section: Dictionary = raw_section
+		var section_id := str(section.get("id", ""))
+		for raw_row in section.get("rows", []):
+			if not (raw_row is Dictionary):
+				continue
+			var row: Dictionary = raw_row
+			var key := str(row.get("key", ""))
+			var info: Dictionary = _change_preview_rows.get(key, {})
+			if info.is_empty():
+				continue
+			info["data"] = row
+			var value_label = info.get("value", null)
+			if value_label is Label:
+				var new_text := str(row.get("display_text", ""))
+				var new_variation := StringName(ChangePreviewScript.value_label_variation(str(row.get("verdict", "even"))))
+				if (value_label as Label).text != new_text:
+					(value_label as Label).text = new_text
+				if (value_label as Label).theme_type_variation != new_variation:
+					(value_label as Label).theme_type_variation = new_variation
+			var gauge = info.get("gauge", null)
+			if gauge is ProgressBar:
+				var verdict := str(row.get("verdict", "even"))
+				var gauge_variation := ChangePreviewScript.direction_variation(verdict)
+				if key == "max_stress_ratio" and float(row.get("after", 0.0)) >= 1.0:
+					gauge_variation = "GaugeDanger"
+				var gauge_control: ProgressBar = gauge
+				var gauge_name := StringName(gauge_variation)
+				if gauge_control.theme_type_variation != gauge_name:
+					gauge_control.theme_type_variation = gauge_name
+				var gauge_new := clampf(float(row.get("gauge_value", 0.0)), 0.0, 1.0)
+				if not is_equal_approx(gauge_control.value, gauge_new):
+					gauge_control.value = gauge_new
+		if section_id == "interior":
+			var verdict_text := str(section.get("verdict_text", ""))
+			var verdict_info: Dictionary = _change_preview_rows.get("__verdict__", {})
+			var verdict_label = verdict_info.get("value", null)
+			if verdict_label is Label and not verdict_text.is_empty():
+				(verdict_label as Label).text = verdict_text
+				(verdict_label as Label).theme_type_variation = StringName(ChangePreviewScript.verdict_variation(str(section.get("verdict", "mixed"))))
+			var links = section.get("links", [])
+			var links_info: Dictionary = _change_preview_rows.get("__links__", {})
+			if links is Array and not (links as Array).is_empty() and not links_info.is_empty():
+				_update_preview_links(links_info, links, str(section.get("link_summary", "")))
+
 func _show_change_preview(preview: Dictionary, action_title: String, note: String = "") -> void:
-	var signature := "%s|%s|%s|%s|%s" % [
+	var signature := "%s|%s|%s|%s|%s|%s" % [
 		action_title, note, str(preview.get("verdict", "")),
-		str(preview.get("compact_summary", "")), JSON.stringify(preview.get("rows_by_key", {}))
+		str(preview.get("compact_summary", "")), JSON.stringify(preview.get("rows_by_key", {})),
+		JSON.stringify(preview.get("link_changes", {}))
 	]
+	var structure_signature := _preview_structure_signature(preview)
 	_change_preview_panel.visible = true
 	_change_preview_title.text = action_title
 	if _change_preview_note != null:
@@ -1442,7 +1574,12 @@ func _show_change_preview(preview: Dictionary, action_title: String, note: Strin
 		_change_preview_note.visible = not note.is_empty()
 	if signature == _change_preview_signature and not _change_preview_rows.is_empty():
 		return
+	if structure_signature == _change_preview_structure_signature and not _change_preview_rows.is_empty():
+		_change_preview_signature = signature
+		_update_change_preview_in_place(preview, action_title, note)
+		return
 	_change_preview_signature = signature
+	_change_preview_structure_signature = structure_signature
 	_clear_children(_change_preview_body)
 	_change_preview_rows.clear()
 	for raw_section in preview.get("sections", []):
@@ -1470,6 +1607,26 @@ func _show_change_preview(preview: Dictionary, action_title: String, note: Strin
 				verdict_label.theme_type_variation = StringName(ChangePreviewScript.verdict_variation(verdict_key))
 				_change_preview_body.add_child(verdict_label)
 				_change_preview_rows["__verdict__"] = {"row": verdict_label, "value": verdict_label, "section": "interior", "kind": "verdict"}
+			var links = section.get("links", [])
+			if links is Array and not (links as Array).is_empty():
+				var link_summary := str(section.get("link_summary", ""))
+				var links_container := VBoxContainer.new()
+				links_container.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				links_container.add_theme_constant_override("separation", 1)
+				_change_preview_body.add_child(links_container)
+				var link_labels: Array[Label] = []
+				for raw_link in links:
+					if not (raw_link is Dictionary):
+						continue
+					var link_entry: Dictionary = raw_link
+					var link_label := Label.new()
+					_configure_preview_link_label(link_label, link_entry)
+					links_container.add_child(link_label)
+					link_labels.append(link_label)
+				_change_preview_rows["__links__"] = {
+					"row": links_container, "labels": link_labels, "section": "interior",
+					"kind": "links", "summary": link_summary, "links": links
+				}
 
 func _build_performance_row(row: Dictionary, section_id: String) -> HBoxContainer:
 	var container := HBoxContainer.new()
@@ -1532,6 +1689,8 @@ func _build_gauge_row(row: Dictionary, section_id: String) -> HBoxContainer:
 func _hide_change_preview() -> void:
 	if _change_preview_panel != null:
 		_change_preview_panel.visible = false
+	_change_preview_signature = ""
+	_change_preview_structure_signature = ""
 	if _change_preview_note != null:
 		_change_preview_note.visible = false
 		_change_preview_note.text = ""
@@ -1546,6 +1705,12 @@ func _on_selection_changed(object_type: String, object_id: String) -> void:
 	_sync_tool_buttons()
 	if object_type.is_empty():
 		_selection_label.text = "No selection"
+		if not _focused_work_order_key.is_empty():
+			_focused_work_order_key = ""
+			_hovered_work_order = {}
+			if _editor != null:
+				_editor.clear_work_order_hover()
+			_refresh_change_preview()
 		_update_selection_action_buttons()
 		_update_contextual_controls()
 		return
@@ -1629,6 +1794,54 @@ func _selection_display_text(object_type: String, object_id: String) -> String:
 					return "CONDUIT %s | %s" % [object_id, str(link.get("resource_type", "link")).to_upper()]
 			return "CONDUIT %s" % object_id
 	return "%s %s" % [object_type.to_upper(), object_id]
+
+func get_focused_work_order_key() -> String:
+	return _focused_work_order_key
+
+func _on_audit_marker_clicked(finding_id: String) -> void:
+	if finding_id.is_empty():
+		return
+	var found_order: Dictionary = {}
+	for raw_order in _work_order_set.get("orders", []):
+		if not (raw_order is Dictionary):
+			continue
+		var order: Dictionary = raw_order
+		if str(order.get("finding_id", "")) == finding_id:
+			found_order = order
+			break
+	if found_order.is_empty():
+		for raw_order in _work_order_set.get("orders", []):
+			if raw_order is Dictionary and str((raw_order as Dictionary).get("key", "")) == finding_id:
+				found_order = raw_order
+				break
+	if found_order.is_empty():
+		return
+	var key := str(found_order.get("key", ""))
+	_focused_work_order_key = key
+	_hovered_work_order = found_order
+	var card_info: Dictionary = _work_order_cards.get(key, _acknowledged_cards.get(key, {}))
+	var card = card_info.get("card", null)
+	if card is Control and is_instance_valid(card):
+		var scroll_node: Node = card
+		var target_scroll: ScrollContainer = null
+		while scroll_node != null:
+			if scroll_node is ScrollContainer:
+				target_scroll = scroll_node as ScrollContainer
+				break
+			scroll_node = scroll_node.get_parent()
+		if target_scroll == null:
+			target_scroll = _right_scroll
+		if target_scroll != null and target_scroll.is_ancestor_of(card as Control):
+			target_scroll.ensure_control_visible(card as Control)
+	if _editor != null:
+		_editor.set_work_order_hover(
+			str(found_order.get("object_type", "")), str(found_order.get("object_id", "")),
+			str(found_order.get("related_type", "")), str(found_order.get("related_id", ""))
+		)
+	_refresh_change_preview()
+	_status_label.text = "Marker: %s — %s" % [
+		str(found_order.get("title", "FINDING")), str(found_order.get("why", ""))]
+	_status_label.add_theme_color_override("font_color", UiKit.COL_ACCENT)
 
 func _on_hover_changed(text: String) -> void:
 	_hover_label.text = text if not text.is_empty() else "Hover a girder for material, load, stress, and fatigue data."
@@ -2060,6 +2273,7 @@ func _build_work_order_card(order: Dictionary, acknowledged: bool) -> void:
 	_work_order_cards[str(order.get("key", ""))] = {"card": card, "order": order, "preview": preview_result}
 
 func _on_work_order_card_hover(order: Dictionary) -> void:
+	_focused_work_order_key = ""
 	_hovered_work_order = order
 	if _editor != null:
 		_editor.set_work_order_hover(str(order.get("object_type", "")), str(order.get("object_id", "")), str(order.get("related_type", "")), str(order.get("related_id", "")))
@@ -2067,6 +2281,8 @@ func _on_work_order_card_hover(order: Dictionary) -> void:
 
 func _on_work_order_card_unhover(order: Dictionary) -> void:
 	if str(_hovered_work_order.get("key", "")) != str(order.get("key", "")):
+		return
+	if _focused_work_order_key == str(order.get("key", "")):
 		return
 	_hovered_work_order = {}
 	if _editor != null:

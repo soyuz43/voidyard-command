@@ -35,6 +35,7 @@ const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_netwo
 const InteriorAuditScript = preload("res://scripts/shipbuilding/interior_audit.gd")
 const LayoutTradeoffScript = preload("res://scripts/shipbuilding/layout_tradeoff.gd")
 const InteriorWorkOrdersScript = preload("res://scripts/shipbuilding/interior_work_orders.gd")
+const LinkChangePreviewScript = preload("res://scripts/shipbuilding/link_change_preview.gd")
 const ChangePreviewScript = preload("res://scripts/shipbuilding/change_preview.gd")
 const HullTemplateGeneratorScript = preload("res://scripts/shipbuilding/hull_template_generator.gd")
 
@@ -357,6 +358,7 @@ func _initialize() -> void:
 	_run_interior_audit_checks(hulls, components, combat, shipbuilding)
 	_run_layout_tradeoff_checks(hulls, components, combat, shipbuilding)
 	_run_work_order_formula_checks(hulls, components, combat, shipbuilding)
+	_run_drag_formula_checks(hulls, components, combat, shipbuilding)
 	_run_roster_formula_checks.call_deferred(hulls, components, combat, shipbuilding)
 
 func _run_interior_audit_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
@@ -476,6 +478,113 @@ func _run_interior_audit_checks(hulls: Array, components: Dictionary, combat: Di
 		and int(metrics.get("serviceable_count", 0)) > 0
 		and int(metrics.get("finding_count", -1)) == first_findings.size(),
 		"Interior audit metrics summarize active links, serviceable modules, and findings."
+	)
+
+
+func _run_drag_formula_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
+	# Marker shapes mapped per rule in data, primitive names known, palette-resolved.
+	var marker_shapes: Dictionary = InteriorAuditScript.marker_shapes(shipbuilding)
+	var expected_shapes := {
+		InteriorAuditScript.RULE_CONDUIT_THROUGH_MODULE: "pin",
+		InteriorAuditScript.RULE_POWER_FUEL_CROSSING: "linked_bracket",
+		InteriorAuditScript.RULE_BLOCKED_LINK: "ring",
+		InteriorAuditScript.RULE_MODULE_NO_SERVICE_ACCESS: "ring"
+	}
+	var palette_doc = _load_json("res://data/palette.json")
+	var palette_colors: Dictionary = (palette_doc as Dictionary).get("colors", {}) if palette_doc is Dictionary else {}
+	var marker_shapes_ok := marker_shapes.size() >= 4
+	var marker_color_tokens: Dictionary = {}
+	for rule_id in expected_shapes.keys():
+		var raw_spec = marker_shapes.get(rule_id, {})
+		var spec: Dictionary = raw_spec if raw_spec is Dictionary else {}
+		var shape := str(spec.get("shape", ""))
+		var color_ref := str(spec.get("color", ""))
+		var token := color_ref.trim_prefix("palette:")
+		if shape != str(expected_shapes[rule_id]) or str(spec.get("tone", "")).is_empty() \
+				or not color_ref.begins_with("palette:") or not palette_colors.has(token):
+			marker_shapes_ok = false
+		if InteriorAuditScript.marker_shape(str(rule_id), shipbuilding) != str(expected_shapes[rule_id]):
+			marker_shapes_ok = false
+		marker_color_tokens[rule_id] = token
+	var rings_distinct: bool = str(marker_color_tokens.get(InteriorAuditScript.RULE_BLOCKED_LINK, "")) != str(marker_color_tokens.get(InteriorAuditScript.RULE_MODULE_NO_SERVICE_ACCESS, ""))
+	var interior: Dictionary = shipbuilding.get("interior", {}) if shipbuilding.get("interior", {}) is Dictionary else {}
+	_check(
+		marker_shapes_ok and rings_distinct
+		and InteriorAuditScript.marker_pick_radius(shipbuilding) > 0.0
+		and float(interior.get("drag_threshold_px", 0.0)) > 0.0,
+		"Marker shapes map all four audit rules to distinguishable data-driven primitives with palette colors and pick/drag radii."
+	)
+
+	# Hand-built graph: kept / reroute-eligible / manual-dropped dispositions.
+	var fixture: Dictionary = _routing_loop_fixture(true)
+	fixture["modules"].append({"id": "m003", "node": "e", "type": "pulse_laser", "normal": [1.0, 0.0, 0.0]})
+	var route_auto: Dictionary = ResourceNetworkScript.route_between_ports(fixture, "m001", "power_in", "m000", "power_out_port", components, shipbuilding)
+	var route_keep: Dictionary = ResourceNetworkScript.route_between_ports(fixture, "m003", "power_in", "m000", "power_out_port", components, shipbuilding)
+	var route_manual: Dictionary = ResourceNetworkScript.route_between_ports(fixture, "m001", "power_in", "m000", "power_out_starboard", components, shipbuilding)
+	if bool(route_auto.get("ok", false)) and bool(route_keep.get("ok", false)) and bool(route_manual.get("ok", false)):
+		fixture["links"] = [
+			{"id": "l001", "from_part": "m001", "from_port": "power_in", "to_part": "m000", "to_port": "power_out_port", "resource_type": "power", "path": InteriorWorkOrdersScript.normalize_path(route_auto.get("path", [])), "manual": false},
+			{"id": "l002", "from_part": "m003", "from_port": "power_in", "to_part": "m000", "to_port": "power_out_port", "resource_type": "power", "path": InteriorWorkOrdersScript.normalize_path(route_keep.get("path", [])), "manual": false},
+			{"id": "l003", "from_part": "m001", "from_port": "power_in", "to_part": "m000", "to_port": "power_out_starboard", "resource_type": "power", "path": InteriorWorkOrdersScript.normalize_path(route_manual.get("path", [])), "manual": true}
+		]
+	var cheap: Dictionary = LinkChangePreviewScript.cheap_disposition(fixture, "m001", components, shipbuilding)
+	var cheap_counts: Dictionary = cheap.get("counts", {})
+	_check(
+		cheap_counts.get("kept", -1) == 1 and cheap_counts.get("reroute_eligible", -1) == 1 and cheap_counts.get("dropped", -1) == 1
+		and (cheap.get("kept", []) as Array).has("l002")
+		and (cheap.get("reroute_eligible", []) as Array).has("l001")
+		and (cheap.get("dropped", []) as Array).has("l003"),
+		"Cheap link disposition uses existing links + port adjacency: kept l002, reroute-eligible l001, manual-dropped l003."
+	)
+	# Full route evaluation stays pure and classifies links with mass/cost deltas.
+	var module_one: Dictionary = {}
+	for raw_module in fixture.get("modules", []):
+		if raw_module is Dictionary and str((raw_module as Dictionary).get("id", "")) == "m001":
+			module_one = raw_module
+			break
+	var params := {
+		"host_type": "node", "host_id": "b", "node_id": "b", "host_port": "weapon_mount_pos_x",
+		"normal_array": [1.0, 0.0, 0.0]
+	}
+	var source_before := JSON.stringify(fixture)
+	var evaluated: Dictionary = LinkChangePreviewScript.evaluate_relocation(fixture, "m001", params, components, shipbuilding)
+	var eval_counts: Dictionary = evaluated.get("counts", {})
+	var after_source: Dictionary = evaluated.get("after_source", {}) if evaluated.get("after_source", {}) is Dictionary else {}
+	var manual_survived := false
+	var moved_ok := false
+	for raw_link in after_source.get("links", []):
+		if raw_link is Dictionary and bool((raw_link as Dictionary).get("manual", false)) \
+				and (str((raw_link as Dictionary).get("from_part", "")) == "m001" or str((raw_link as Dictionary).get("to_part", "")) == "m001"):
+			manual_survived = true
+	for raw_module in after_source.get("modules", []):
+		if raw_module is Dictionary and str((raw_module as Dictionary).get("id", "")) == "m001":
+			moved_ok = str((raw_module as Dictionary).get("host_id", "")) == "b"
+	var summary_text := str(evaluated.get("summary", ""))
+	_check(
+		bool(evaluated.get("ok", false)) and JSON.stringify(fixture) == source_before
+		and eval_counts.get("kept", -1) == 1 and eval_counts.get("rerouted", -1) >= 1 and eval_counts.get("removed", -1) == 1
+		and not manual_survived and moved_ok and summary_text.contains("rerouted") and summary_text.contains("dropped")
+		and absf(float(evaluated.get("link_mass_delta", 0.0)) - (float(evaluated.get("link_mass_after", 0.0)) - float(evaluated.get("link_mass_before", 0.0)))) < 0.0001
+		and (evaluated.get("links", []) as Array).size() == int(eval_counts.get("kept", 0)) + int(eval_counts.get("rerouted", 0)) + int(eval_counts.get("removed", 0)),
+		"Trial-copy relocation route evaluation keeps non-touching links, reroutes automatic links, drops manual links, and reports mass/cost deltas without mutating the source."
+	)
+	# ChangePreview exposes link change rows/summary in the interior section.
+	var before_stats := {"mass": 100.0, "cost": 1000.0, "power_balance": 0.0, "delta_v": 100.0, "crew_used": 1, "crew_capacity": 2,
+		"load_result": {"max_stress_ratio": 0.2, "overstressed_edges": [], "balance_offset": 0.0, "torque_magnitude": 0.0}}
+	var after_stats := {"mass": 101.0, "cost": 1100.0, "power_balance": 0.0, "delta_v": 100.0, "crew_used": 1, "crew_capacity": 2,
+		"load_result": {"max_stress_ratio": 0.2, "overstressed_edges": [], "balance_offset": 0.0, "torque_magnitude": 0.0}}
+	var link_changes := {"links": [{"id": "l001", "old_link_id": "l001", "new_link_id": "l009", "disposition": "rerouted", "mass_delta": 1.0, "cost_delta": 18.0}], "counts": {"rerouted": 1, "removed": 0, "kept": 2}, "link_mass_delta": 1.0, "link_cost_delta": 18.0, "summary": "1 rerouted · 0 dropped · +1.0 t"}
+	var preview := ChangePreviewScript.build({"stats": before_stats, "audit": {"error_count": 1, "warning_count": 0}}, {"stats": after_stats, "audit": {"error_count": 1, "warning_count": 0}}, "relocate_module", {"link_changes": link_changes})
+	var interior_section: Dictionary = {}
+	for raw_section in preview.get("sections", []):
+		if raw_section is Dictionary and str((raw_section as Dictionary).get("id", "")) == "interior":
+			interior_section = raw_section
+	_check(
+		interior_section.has("links") and (interior_section.get("links", []) as Array).size() == 1
+		and str(interior_section.get("link_summary", "")) == "1 rerouted · 0 dropped · +1.0 t"
+		and str(preview.get("link_summary", "")) == str(interior_section.get("link_summary", ""))
+		and str(preview.get("compact_summary", "")).contains("Links 1 rerouted"),
+		"Unified Change Preview Interior section carries the per-signature link-change list and summary."
 	)
 
 func _routing_loop_fixture(include_loop: bool = true) -> Dictionary:

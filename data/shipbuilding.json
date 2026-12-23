@@ -149,7 +149,30 @@
           "locate": "LOCATE"
         }
       }
-    }
+    },
+    "marker_shapes": {
+      "conduit_through_module": {
+        "shape": "pin",
+        "tone": "danger",
+        "color": "palette:ship.network.blocked"
+      },
+      "power_fuel_crossing": {
+        "shape": "linked_bracket",
+        "tone": "warn",
+        "color": "palette:shipyard.preview.warning"
+      },
+      "blocked_link": {
+        "shape": "ring",
+        "tone": "danger",
+        "color": "palette:ship.network.blocked"
+      },
+      "module_no_service_access": {
+        "shape": "ring",
+        "tone": "accent",
+        "color": "palette:ui.accent"
+      }
+    },
+    "marker_pick_radius": 14.0
   },
   "interior": {
     "penetration_margin": 0.0,
@@ -159,6 +182,8 @@
     "network_scale": 1.6,
     "marker_size": 0.22,
     "marker_pulse": 0.18,
+    "marker_pick_radius": 14.0,
+    "drag_threshold_px": 6.0,
     "colors": {
       "ghost": "palette:ship.marker.muted",
       "error": "palette:ship.network.blocked",

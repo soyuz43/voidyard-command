@@ -55,6 +55,7 @@ static func build(before_state: Dictionary, after_state: Dictionary, action: Str
 	var after_stats: Dictionary = after_state.get("stats", {}) if after_state.get("stats", {}) is Dictionary else {}
 	var before_audit: Dictionary = before_state.get("audit", {}) if before_state.get("audit", {}) is Dictionary else {}
 	var after_audit: Dictionary = after_state.get("audit", {}) if after_state.get("audit", {}) is Dictionary else {}
+	var link_changes: Dictionary = options.get("link_changes", {}) if options.get("link_changes", {}) is Dictionary else {}
 	var section_ids := sections_for_action(action)
 	var sections: Array[Dictionary] = []
 	var rows_by_key: Dictionary = {}
@@ -68,7 +69,7 @@ static func build(before_state: Dictionary, after_state: Dictionary, action: Str
 			SECTION_STRUCTURE:
 				section = _structure_section(before_stats, after_stats)
 			SECTION_INTERIOR:
-				section = _interior_section(before_audit, after_audit)
+				section = _interior_section(before_audit, after_audit, link_changes)
 			_:
 				continue
 		section["id"] = section_id
@@ -87,7 +88,24 @@ static func build(before_state: Dictionary, after_state: Dictionary, action: Str
 		"verdict": verdict,
 		"verdict_text": verdict_text
 	}
-	preview["compact_summary"] = compact_summary(preview)
+	if not link_changes.is_empty():
+		var exposed := {
+			"links": link_changes.get("links", []),
+			"rerouted": link_changes.get("rerouted", []),
+			"removed": link_changes.get("removed", []),
+			"dropped": link_changes.get("dropped", []),
+			"kept": link_changes.get("kept", []),
+			"counts": link_changes.get("counts", {}),
+			"link_mass_delta": float(link_changes.get("link_mass_delta", 0.0)),
+			"link_cost_delta": float(link_changes.get("link_cost_delta", 0.0)),
+			"summary": str(link_changes.get("summary", ""))
+		}
+		preview["link_changes"] = exposed
+		preview["links"] = exposed.get("links", [])
+		preview["link_summary"] = exposed.get("summary", "")
+		preview["compact_summary"] = compact_summary(preview, exposed.get("summary", ""))
+	else:
+		preview["compact_summary"] = compact_summary(preview)
 	return preview
 
 static func _performance_section(before_stats: Dictionary, after_stats: Dictionary, options: Dictionary) -> Dictionary:
@@ -156,7 +174,7 @@ static func _structure_section(before_stats: Dictionary, after_stats: Dictionary
 		})
 	return {"label": "STRUCTURE", "rows": rows}
 
-static func _interior_section(before_audit: Dictionary, after_audit: Dictionary) -> Dictionary:
+static func _interior_section(before_audit: Dictionary, after_audit: Dictionary, link_changes: Dictionary = {}) -> Dictionary:
 	var before_errors := int(before_audit.get("error_count", 0))
 	var after_errors := int(after_audit.get("error_count", 0))
 	var before_warnings := int(before_audit.get("warning_count", 0))
@@ -194,7 +212,7 @@ static func _interior_section(before_audit: Dictionary, after_audit: Dictionary)
 		"error_count": int(after_errors - before_errors),
 		"warning_count": int(after_warnings - before_warnings)
 	})
-	return {
+	var section := {
 		"label": "INTERIOR",
 		"rows": rows,
 		"verdict": str(classification.get("verdict", "neutral")),
@@ -202,6 +220,13 @@ static func _interior_section(before_audit: Dictionary, after_audit: Dictionary)
 		"error_delta": after_errors - before_errors,
 		"warning_delta": after_warnings - before_warnings
 	}
+	if not link_changes.is_empty():
+		section["links"] = link_changes.get("links", [])
+		section["link_summary"] = str(link_changes.get("summary", ""))
+		section["link_mass_delta"] = float(link_changes.get("link_mass_delta", 0.0))
+		section["link_cost_delta"] = float(link_changes.get("link_cost_delta", 0.0))
+		section["link_counts"] = link_changes.get("counts", {})
+	return section
 
 static func _structure_values(stats: Dictionary) -> Dictionary:
 	var load_result: Dictionary = stats.get("load_result", {}) if stats.get("load_result", {}) is Dictionary else {}
@@ -285,10 +310,10 @@ static func _format_numeric(value: float, format_string: String, integer_format:
 
 ## Compact one-line delta summary for work-order cards:
 ## "Clearance -1 err/+0 warn · Stress +0.02 · Mass +1.2 t · Cost +18 cr"
-static func compact_summary(preview: Dictionary) -> String:
+static func compact_summary(preview: Dictionary, link_summary: String = "") -> String:
 	var rows: Dictionary = preview.get("rows_by_key", {}) if preview.get("rows_by_key", {}) is Dictionary else {}
 	if rows.is_empty():
-		return ""
+		return link_summary
 	var parts: Array[String] = []
 	var errors: Dictionary = rows.get("clearance_errors", {})
 	var warnings: Dictionary = rows.get("clearance_warnings", {})
@@ -305,6 +330,8 @@ static func compact_summary(preview: Dictionary) -> String:
 	var cost: Dictionary = rows.get("cost", {})
 	if not cost.is_empty():
 		parts.append("Cost %+d cr" % roundi(float(cost.get("delta", 0.0))))
+	if not link_summary.is_empty():
+		parts.append("Links %s" % link_summary)
 	return " · ".join(parts)
 
 static func direction_variation(verdict: String) -> String:
