@@ -790,6 +790,10 @@ func _refresh_summary_and_validation() -> void:
 		_validation_box.add_child(_wrapped_label("BLOCKED: %s" % str(raw_error), 12, UiKit.COL_DANGER))
 	for raw_warning in warnings:
 		_validation_box.add_child(_wrapped_label("WARN: %s" % str(raw_warning), 12, UiKit.COL_WARN))
+	var interior_open := int(summary.get("interior_open_count", 0))
+	var interior_acknowledged := int(summary.get("interior_acknowledged_count", 0))
+	if interior_open > 0 or interior_acknowledged > 0:
+		_validation_box.add_child(_wrapped_label("Interior work orders: %d open · %d acknowledged" % [interior_open, interior_acknowledged], 12, UiKit.COL_WARN if interior_open > 0 else UiKit.COL_GOOD))
 	var slot_count := int(_fleet.get("slot_count", 0))
 	if slot_count > 0:
 		_mode_label.text = "%dv%d  |  %s" % [slot_count, slot_count, RosterStore.mode_description(slot_count)]

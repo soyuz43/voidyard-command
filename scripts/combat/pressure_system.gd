@@ -33,11 +33,16 @@ static func opening_area(state: Dictionary, panel_id: String) -> float:
 	var base := float(state.get("panel_base_integrity", {}).get(panel_id, 0.0))
 	var current := float(state.get("panel_integrity", {}).get(panel_id, 0.0))
 	var ratio := 0.0 if base <= EPSILON else clampf(current / base, 0.0, 1.0)
-	var damage_fraction := clampf(1.0 - ratio, 0.0, 1.0)
+	return breach_opening_area(full_area, 1.0 - ratio, config)
+
+## Shared 0.13.0 orifice-area function reused by panels and runtime fuel tanks.
+static func breach_opening_area(full_area: float, damage_fraction: float, config: Dictionary) -> float:
+	if full_area <= EPSILON:
+		return 0.0
 	var fraction_cfg := maxf(float(config.get("breach_area_fraction", 0.6)), 0.0)
 	var minimum_fraction := clampf(float(config.get("breach_area_min_fraction", 0.05)), 0.0, 1.0)
 	var maximum_fraction := clampf(float(config.get("breach_area_max_fraction", 0.6)), minimum_fraction, 1.0)
-	var area_fraction := clampf(fraction_cfg * damage_fraction, minimum_fraction, maximum_fraction)
+	var area_fraction := clampf(fraction_cfg * clampf(damage_fraction, 0.0, 1.0), minimum_fraction, maximum_fraction)
 	return full_area * area_fraction
 
 static func evaluate_topology(state: Dictionary, context: Dictionary = {}) -> Dictionary:
@@ -504,6 +509,30 @@ static func build_pressure_loads(state: Dictionary, explosive: Dictionary, conte
 			"kind": "edge",
 			"id": edge_id,
 			"amount": minf(max_damage, amount),
+			"compartment_id": compartment_id,
+			"cause": "pressure_load",
+			"tick": tick
+		})
+	var module_ids: Array[String] = []
+	for raw_module_id in (comp as Dictionary).get("module_ids", []):
+		module_ids.append(str(raw_module_id))
+	module_ids.sort()
+	for module_id in module_ids:
+		if str(state.get("module_state", {}).get(module_id, "intact")) == "destroyed":
+			continue
+		var module_base := float(state.get("module_base_integrity", {}).get(module_id, 0.0))
+		var module_current := float(state.get("module_integrity", {}).get(module_id, 0.0))
+		if module_base <= EPSILON:
+			continue
+		var module_ratio := clampf(module_current / module_base, 0.0, 1.0)
+		var module_weight := intact_weight + damaged_weight * (1.0 - module_ratio)
+		var module_amount := minf(max_damage, base_damage * severity * module_weight)
+		if module_amount <= EPSILON:
+			continue
+		result.append({
+			"kind": "module",
+			"id": module_id,
+			"amount": module_amount,
 			"compartment_id": compartment_id,
 			"cause": "pressure_load",
 			"tick": tick

@@ -14,6 +14,20 @@ var offline: bool = true
 var alive: bool = true
 var hull_hp: float = 0.0
 var hull_max: float = 0.0
+var tank_snapshot: Dictionary = {}
+var compartment_pressure_snapshot: Dictionary = {}
+
+func set_wreck_snapshot(snapshot: Dictionary) -> void:
+	if snapshot.is_empty():
+		return
+	tank_snapshot = (snapshot.get("tank_amounts", {}) as Dictionary).duplicate(true) if snapshot.get("tank_amounts", {}) is Dictionary else {}
+	compartment_pressure_snapshot = (snapshot.get("compartment_pressures", {}) as Dictionary).duplicate(true) if snapshot.get("compartment_pressures", {}) is Dictionary else {}
+
+func get_wreck_snapshot() -> Dictionary:
+	return {
+		"tank_amounts": tank_snapshot.duplicate(true),
+		"compartment_pressures": compartment_pressure_snapshot.duplicate(true)
+	}
 
 func configure(p_section_id: String, p_team: int, p_design, p_stats: Dictionary, p_event: Dictionary, p_motion: Dictionary) -> void:
 	section_id = p_section_id
@@ -47,7 +61,9 @@ func get_debug_state() -> Dictionary:
 		"module_ids": get_module_ids(),
 		"disabled_modules": disabled_modules.duplicate(true),
 		"hull_hp": hull_hp,
-		"hull_max": hull_max
+		"hull_max": hull_max,
+		"tank_snapshot": tank_snapshot.duplicate(true),
+		"compartment_pressure_snapshot": compartment_pressure_snapshot.duplicate(true)
 	}
 
 func apply_damage(amount: float, _hit_position: Vector3 = Vector3.ZERO, _impact_direction: Vector3 = Vector3.ZERO) -> Dictionary:

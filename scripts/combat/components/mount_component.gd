@@ -35,6 +35,7 @@ var total_shots: int = 0
 var mount_forward: Vector3 = Vector3(0.0, 0.0, -1.0)
 var mount_basis: Basis = Basis.IDENTITY
 var online: bool = true
+var destroyed: bool = false
 var offline_rest_delay: float = 0.0
 var offline_elapsed: float = 0.0
 var _offline_start_yaw: float = 0.0
@@ -64,7 +65,25 @@ func setup(p_spec: Dictionary, fire_control: Dictionary) -> void:
 	current_pitch = 0.0
 	state = STATE_IDLE
 
+func set_destroyed() -> void:
+	destroyed = true
+	online = false
+	target_ref = null
+	target_instance_id = 0
+	target_in_arc = false
+	target_in_range = false
+	line_of_sight = false
+	acquire_elapsed = 0.0
+	_offline_start_yaw = current_yaw
+	_offline_start_pitch = current_pitch
+	offline_elapsed = 0.0
+	state = STATE_OFFLINE
+	state_time = 0.0
+	last_gate = "destroyed"
+
 func set_online(value: bool) -> void:
+	if destroyed and value:
+		return
 	if value == online:
 		return
 	online = value
@@ -217,7 +236,7 @@ func _set_offline_gate() -> void:
 	target_instance_id = 0
 	target_in_arc = false
 	acquire_elapsed = 0.0
-	last_gate = "offline"
+	last_gate = "destroyed" if destroyed else "offline"
 
 func _slump_offline(delta: float) -> void:
 	offline_elapsed += delta
@@ -269,6 +288,7 @@ func get_debug_state() -> Dictionary:
 	return {
 		"state": state,
 		"online": online,
+		"destroyed": destroyed,
 		"gate": last_gate,
 		"yaw_deg": rad_to_deg(current_yaw),
 		"pitch_deg": rad_to_deg(current_pitch),

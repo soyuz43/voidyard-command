@@ -4,11 +4,14 @@ extends RefCounted
 const SkeletonGraphScript = preload("res://scripts/shipbuilding/skeleton_graph.gd")
 const PanelSystemScript = preload("res://scripts/shipbuilding/panel_system.gd")
 const MaterialLibraryScript = preload("res://scripts/shipbuilding/material_library.gd")
+const ModuleMountSystemScript = preload("res://scripts/shipbuilding/module_mount_system.gd")
+const PartCatalogScript = preload("res://scripts/shipbuilding/part_catalog.gd")
 const EPSILON := 0.000001
 const KIND_PANEL := "panel"
 const KIND_EDGE := "edge"
+const KIND_MODULE := "module"
 
-static func build_metrics(design, data: Dictionary, combat: Dictionary) -> Dictionary:
+static func build_metrics(design, data: Dictionary, combat: Dictionary, components: Dictionary = {}) -> Dictionary:
 	var node_combat: Dictionary = {}
 	if design != null:
 		for raw_node in design.nodes:
@@ -19,7 +22,8 @@ static func build_metrics(design, data: Dictionary, combat: Dictionary) -> Dicti
 				)
 	var panel_metrics := _build_panel_metrics(design, data, combat, node_combat)
 	var edge_metrics := _build_edge_metrics(design, data, combat, node_combat, panel_metrics)
-	return {"edge_metrics": edge_metrics, "panel_metrics": panel_metrics}
+	var module_metrics := _build_module_metrics(design, data, combat, components)
+	return {"edge_metrics": edge_metrics, "panel_metrics": panel_metrics, "module_metrics": module_metrics}
 
 static func cast_ray(
 		edge_metrics: Dictionary,
@@ -29,7 +33,9 @@ static func cast_ray(
 		origin: Vector3,
 		direction: Vector3,
 		max_distance: float,
-		impact_arc: String = ""
+		impact_arc: String = "",
+		module_metrics: Dictionary = {},
+		module_states: Dictionary = {}
 	) -> Array[Dictionary]:
 	var hits: Array[Dictionary] = []
 	if direction.length_squared() <= EPSILON or max_distance < 0.0:
@@ -71,13 +77,30 @@ static func cast_ray(
 			hit["id"] = panel_id
 			hit["metric"] = metric
 			hits.append(hit)
+	for module_id in _sorted_keys(module_metrics):
+		if not module_states.is_empty() and str(module_states.get(module_id, "intact")) == "destroyed":
+			continue
+		var metric: Dictionary = module_metrics[module_id]
+		var hit := ray_obb(
+			origin,
+			ray_direction,
+			metric.get("center", Vector3.ZERO),
+			metric.get("basis", Basis.IDENTITY),
+			metric.get("half_extents", Vector3.ZERO),
+			max_distance
+		)
+		if not hit.is_empty():
+			hit["kind"] = KIND_MODULE
+			hit["id"] = module_id
+			hit["metric"] = metric
+			hits.append(hit)
 	hits.sort_custom(func(first, second):
 		var first_distance := float(first.get("distance", 0.0))
 		var second_distance := float(second.get("distance", 0.0))
 		if absf(first_distance - second_distance) > 0.0001:
 			return first_distance < second_distance
-		var first_priority := 0 if str(first.get("kind", "")) == KIND_PANEL else 1
-		var second_priority := 0 if str(second.get("kind", "")) == KIND_PANEL else 1
+		var first_priority := _kind_tie_priority(str(first.get("kind", "")))
+		var second_priority := _kind_tie_priority(str(second.get("kind", "")))
 		if first_priority != second_priority:
 			return first_priority < second_priority
 		if not impact_arc.is_empty():
@@ -90,6 +113,13 @@ static func cast_ray(
 		return str(first.get("id", "")) < str(second.get("id", ""))
 	)
 	return hits
+
+static func _kind_tie_priority(kind: String) -> int:
+	if kind == KIND_PANEL:
+		return 0
+	if kind == KIND_MODULE:
+		return 1
+	return 2
 
 static func ray_obb(
 		origin: Vector3,
@@ -362,6 +392,58 @@ static func _build_edge_metrics(
 			"length": length,
 			"edge_dir": edge_dir,
 			"reference_normal": reference_normal
+		}
+	return metrics
+
+static func _build_module_metrics(design, data: Dictionary, combat: Dictionary, components: Dictionary) -> Dictionary:
+	var metrics: Dictionary = {}
+	if design == null:
+		return metrics
+	var component_map := components if not components.is_empty() else PartCatalogScript._load_components()
+	var resolved := ModuleMountSystemScript.resolve_modules(design, component_map, data)
+	for raw_entry in resolved:
+		if not (raw_entry is Dictionary):
+			continue
+		var entry: Dictionary = raw_entry
+		if not bool(entry.get("component_valid", false)) or not bool(entry.get("host_valid", false)):
+			continue
+		var module_id := str(entry.get("id", ""))
+		if module_id.is_empty():
+			continue
+		var center: Vector3 = entry.get("combat_center", Vector3.ZERO)
+		var basis: Basis = entry.get("basis", Basis.IDENTITY)
+		var combat_basis := Basis(
+			PanelSystemScript.graph_to_combat_vector(basis.x),
+			PanelSystemScript.graph_to_combat_vector(basis.y),
+			PanelSystemScript.graph_to_combat_vector(basis.z)
+		)
+		var dimensions: Vector3 = entry.get("dimensions", Vector3.ONE * 0.5)
+		var half_extents := Vector3(
+			maxf(dimensions.x * 0.5, EPSILON),
+			maxf(dimensions.y * 0.5, EPSILON),
+			maxf(dimensions.z * 0.5, EPSILON)
+		)
+		var graph_normal: Vector3 = entry.get("normal", Vector3.RIGHT)
+		var arc_weights := PanelSystemScript.arc_weights_for_normal(graph_normal, combat, data)
+		var primary_arc := ""
+		var best_weight := -INF
+		for arc_id in arc_weights.keys():
+			if float(arc_weights[arc_id]) > best_weight:
+				best_weight = float(arc_weights[arc_id])
+				primary_arc = str(arc_id)
+		metrics[module_id] = {
+			"id": module_id,
+			"module_id": module_id,
+			"node": str(entry.get("node", "")),
+			"type": str(entry.get("type", "")),
+			"category": str(entry.get("category", "")),
+			"center": center,
+			"basis": combat_basis,
+			"half_extents": half_extents,
+			"dimensions": dimensions,
+			"normal": PanelSystemScript.graph_to_combat_vector(graph_normal),
+			"arc_weights": arc_weights,
+			"primary_arc": primary_arc
 		}
 	return metrics
 

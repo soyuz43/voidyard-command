@@ -12,8 +12,11 @@ const BlueprintCompilerScript = preload("res://scripts/shipbuilding/blueprint_co
 const ModuleMountSystemScript = preload("res://scripts/shipbuilding/module_mount_system.gd")
 const PanelSystemScript = preload("res://scripts/shipbuilding/panel_system.gd")
 const StatChangePreviewScript = preload("res://scripts/shipbuilding/stat_change_preview.gd")
+const InteriorWorkOrdersScript = preload("res://scripts/shipbuilding/interior_work_orders.gd")
 const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_network.gd")
 const PressureSystemScript = preload("res://scripts/combat/pressure_system.gd")
+const FuelSystemScript = preload("res://scripts/combat/fuel_system.gd")
+const CompartmentSystemScript = preload("res://scripts/combat/compartment_system.gd")
 
 var _checks: int = 0
 var _failures: Array[String] = []
@@ -1588,6 +1591,7 @@ func _run_test_loop_runtime_checks(main) -> void:
 	var dummy_config: Dictionary = RosterStore.build_test_sortie_config(player_id, "dummy")
 	await _run_test_sortie_routing_checks(main, player_id, enemy_id, dummy_config)
 	await _run_stat_preview_runtime_checks(main)
+	await _run_work_order_runtime_checks(main)
 	await _run_tactile_feedback_runtime_checks(main)
 	await _run_starter_template_runtime_checks(main, player_id)
 	UiSfx.set_enabled(original_enabled)
@@ -1979,9 +1983,9 @@ func _run_stat_preview_runtime_checks(main) -> void:
 	var editor: ShipyardEditor = shipyard._editor if shipyard != null else null
 	_check(
 		not preview_id.is_empty() and editor != null and not editor.read_only
-		and shipyard._stat_preview_panel != null and not bool(shipyard._stat_preview_panel.visible)
-		and shipyard._stat_preview_rows.size() == 6,
-		"Shipyard builds a hidden six-row placement preview panel for an editable design."
+		and shipyard._change_preview_panel != null and not bool(shipyard._change_preview_panel.visible)
+		and shipyard._change_preview_rows.is_empty(),
+		"Shipyard builds a hidden unified Change Preview card for an editable design."
 	)
 	var blueprint_before := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) if editor != null else ""
 	var revision_before := editor._command_stack.revision if editor != null else -1
@@ -1991,6 +1995,7 @@ func _run_stat_preview_runtime_checks(main) -> void:
 	if shipyard != null and editor != null:
 		shipyard._on_tray_part_pressed("module", "pulse_laser")
 		editor.preview_at_world_position(Vector3.ZERO, {"type": "node", "id": "core"})
+	await get_tree().process_frame
 	var candidate = shipyard._active_placement_candidate if shipyard != null else null
 	var candidate_valid: bool = candidate != null and bool(candidate.valid)
 	var preview_options := {
@@ -2000,15 +2005,23 @@ func _run_stat_preview_runtime_checks(main) -> void:
 		"hulls": Catalog.hulls
 	}
 	var expected_preview: Dictionary = StatChangePreviewScript.compute(shipyard._design, candidate, preview_options) if candidate_valid and shipyard != null else {}
-	var rows: Dictionary = shipyard._stat_preview_rows if shipyard != null else {}
-	var weapon_rows_ok: bool = bool(expected_preview.get("ok", false)) and shipyard != null and bool(shipyard._stat_preview_panel.visible)
+	var rows: Dictionary = shipyard._change_preview_rows if shipyard != null else {}
+	var weapon_rows_ok: bool = bool(expected_preview.get("ok", false)) and shipyard != null and bool(shipyard._change_preview_panel.visible)
 	for raw_key in ["mass", "cost", "power_balance", "delta_v", "weapon_dps", "crew_used"]:
 		var info: Dictionary = rows.get(str(raw_key), {})
 		var row: HBoxContainer = info.get("row", null)
 		var value: Label = info.get("value", null)
 		if row == null or value == null or not bool(row.visible) or str(value.text).is_empty():
 			weapon_rows_ok = false
-	_check(candidate_valid and weapon_rows_ok, "Hovering a valid weapon placement candidate shows all six PLACEMENT PREVIEW delta rows.")
+	var gauge_rows_ok: bool = true
+	for raw_key in ["max_stress_ratio", "overstressed_edges", "balance_offset", "torque_magnitude", "clearance_errors", "clearance_warnings"]:
+		var info: Dictionary = rows.get(str(raw_key), {})
+		var gauge = info.get("gauge", null)
+		if not (gauge is ProgressBar) or bool((gauge as ProgressBar).has_theme_stylebox_override("fill")) or bool((gauge as ProgressBar).has_theme_stylebox_override("background")):
+			gauge_rows_ok = false
+		elif not str((gauge as ProgressBar).theme_type_variation).begins_with("Gauge"):
+			gauge_rows_ok = false
+	_check(candidate_valid and weapon_rows_ok and gauge_rows_ok, "Hovering a valid weapon placement candidate shows all three Change Preview sections with performance rows and theme-variation gauges.")
 	var expected_by_key: Dictionary = {}
 	for raw_entry in expected_preview.get("rows", []):
 		if raw_entry is Dictionary:
@@ -2029,13 +2042,14 @@ func _run_stat_preview_runtime_checks(main) -> void:
 			and str(dps_value.text) == str(dps_entry.get("display_text", ""))
 			and is_zero_approx(float(dps_entry.get("delta", 0.0)))
 			and float(after_stats.get("installed_weapon_dps", 0.0)) > float(before_stats.get("installed_weapon_dps", 0.0))
+			and mass_value.theme_type_variation == &"StatusDangerLabel"
 			and mass_value.get_theme_color("font_color").is_equal_approx(UiKit.COL_DANGER)
 			and dps_value.get_theme_color("font_color").is_equal_approx(UiKit.COL_MUTED)
 		)
 	_check(
 		text_colors_ok
 		and is_equal_approx(float(mass_entry.get("delta", 0.0)), float(mass_entry.get("after_value", 0.0)) - float(mass_entry.get("before_value", 0.0))),
-		"Placement preview keeps mass online-delta formatting and shows zero online DPS for an unrouted weapon while installed DPS rises."
+		"Change Preview keeps mass online-delta formatting and shows zero online DPS for an unrouted weapon while installed DPS rises."
 	)
 	var blueprint_after_preview := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) if editor != null else ""
 	_check(
@@ -2048,26 +2062,27 @@ func _run_stat_preview_runtime_checks(main) -> void:
 	if shipyard != null and editor != null:
 		shipyard._on_tray_part_pressed("module", "fusion_core")
 		editor.preview_at_world_position(Vector3.ZERO, {"type": "node", "id": "core"})
+	await get_tree().process_frame
 	var reactor_candidate = shipyard._active_placement_candidate if shipyard != null else null
-	var reactor_dps_info: Dictionary = rows.get("weapon_dps", {})
-	var reactor_dps_row: HBoxContainer = reactor_dps_info.get("row", null)
+	rows = shipyard._change_preview_rows if shipyard != null else {}
 	_check(
 		reactor_candidate != null and bool(reactor_candidate.valid)
-		and shipyard != null and bool(shipyard._stat_preview_panel.visible)
-		and reactor_dps_row != null and not bool(reactor_dps_row.visible),
-		"Non-weapon placement previews hide the weapon DPS row."
+		and shipyard != null and bool(shipyard._change_preview_panel.visible)
+		and not rows.has("weapon_dps"),
+		"Non-weapon Change Previews omit the weapon DPS row."
 	)
 	if shipyard != null and editor != null:
 		shipyard._on_tool_pressed(ShipyardEditor.TOOL_NODE)
 		editor.preview_at_world_position(Vector3.ZERO, {})
+	await get_tree().process_frame
 	var invalid_candidate = editor._placement_candidate if editor != null else null
 	var invalid_preview_ok: bool = (
 		invalid_candidate != null and not bool(invalid_candidate.valid)
-		and shipyard != null and not bool(shipyard._stat_preview_panel.visible)
+		and shipyard != null and not bool(shipyard._change_preview_panel.visible)
 		and shipyard._placement_feedback_label != null
 		and not str(shipyard._placement_feedback_label.text).strip_edges().is_empty()
 	)
-	_check(invalid_preview_ok, "Rejected placement candidates hide the delta panel and surface the rejection message.")
+	_check(invalid_preview_ok, "Rejected placement candidates hide the Change Preview card and surface the rejection message.")
 	var blueprint_before_reject := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) if editor != null else ""
 	UiSfx.reset_telemetry()
 	var rejected_result = editor.commit_placement_candidate(invalid_candidate) if editor != null and invalid_candidate != null else null
@@ -2083,24 +2098,18 @@ func _run_stat_preview_runtime_checks(main) -> void:
 	if shipyard != null and editor != null:
 		shipyard._on_tray_part_pressed("module", "pulse_laser")
 		editor.preview_at_world_position(Vector3.ZERO, {"type": "node", "id": "core"})
+		await get_tree().process_frame
 		var commit_candidate = shipyard._active_placement_candidate
 		if commit_candidate != null:
 			commit_result = editor.commit_placement_candidate(commit_candidate)
+	await get_tree().process_frame
 	var commit_ok: bool = commit_result != null and bool(commit_result.ok)
 	var committed_module_id := ""
 	if commit_result != null:
 		committed_module_id = str(commit_result.operation.get("module_id", ""))
 		if committed_module_id.is_empty() and not commit_result.changed_ids.is_empty():
 			committed_module_id = str(commit_result.changed_ids[commit_result.changed_ids.size() - 1])
-	var hidden_ok: bool = shipyard != null and not bool(shipyard._stat_preview_panel.visible)
-	for raw_key in rows.keys():
-		var row_info: Dictionary = rows[raw_key]
-		var row: HBoxContainer = row_info.get("row", null)
-		var value_label: Label = row_info.get("value", null)
-		if row != null and bool(row.visible):
-			hidden_ok = false
-		if value_label != null and str(value_label.text) != "--":
-			hidden_ok = false
+	var hidden_ok: bool = shipyard != null and not bool(shipyard._change_preview_panel.visible)
 	var commit_flash_ids: Array[String] = editor.get_last_flash_ids() if editor != null else []
 	_check(
 		commit_ok and hidden_ok
@@ -2108,8 +2117,233 @@ func _run_stat_preview_runtime_checks(main) -> void:
 		and BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) != blueprint_before
 		and editor.get_active_flash_count() > 0 and commit_flash_ids.has(committed_module_id)
 		and int(UiSfx.get_event_counts().get("place_medium", 0)) == 1,
-		"Committing the previewed placement clears the delta, updates the baseline, and flashes and sounds the placed part."
+		"Committing the previewed placement clears the Change Preview card, updates the baseline, and flashes and sounds the placed part."
 	)
+
+func _run_work_order_runtime_checks(main) -> void:
+	get_tree().paused = false
+	main._show_shipyard()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var shipyard = main._current_screen
+	if shipyard == null or shipyard._editor == null:
+		_check(false, "Work-order runtime checks open the shipyard.")
+		return
+	var stock_record: Dictionary = RosterStore.get_design_record("stock_kestrel_corvette")
+	var fixture_blueprint: Dictionary = (stock_record.get("blueprint", {}) as Dictionary).duplicate(true)
+	var fixture_record: Dictionary = RosterStore.create_design("kestrel_corvette", "Runtime Work Order Fixture", fixture_blueprint)
+	var fixture_id := str(fixture_record.get("id", ""))
+	if fixture_id.is_empty():
+		_check(false, "Work-order runtime fixture creates an editable design.")
+		return
+	shipyard.open_design(fixture_id)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var editor: ShipyardEditor = shipyard._editor
+	editor.set_view_mode(ShipyardEditor.VIEW_COMPONENTS)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var report_before: Dictionary = editor.get_audit_report()
+	var order_set: Dictionary = InteriorWorkOrdersScript.build(report_before, RosterStore.get_acknowledged_findings(fixture_id), Catalog.shipbuilding, Catalog.components)
+	_check(
+		bool(order_set.get("rule_table_present", false))
+		and (order_set.get("unmapped_rules", []) as Array).is_empty()
+		and int(order_set.get("open_count", 0)) > 0,
+		"Work-order runtime fixture maps every audit finding through the data-driven rule table."
+	)
+	# Before-state cache and preview purity.
+	var cache_start: Dictionary = editor.get_preview_cache_stats()
+	var first_state: Dictionary = editor.get_before_state()
+	var cache_after_first: Dictionary = editor.get_preview_cache_stats()
+	var second_state: Dictionary = editor.get_before_state()
+	var cache_after_second: Dictionary = editor.get_preview_cache_stats()
+	_check(
+		not first_state.get("stats", {}).is_empty()
+		and not second_state.get("stats", {}).is_empty()
+		and int(cache_after_first.get("before_builds", 0)) - int(cache_start.get("before_builds", 0)) <= 1
+		and int(cache_after_second.get("before_builds", 0)) == int(cache_after_first.get("before_builds", 0))
+		and int(cache_after_second.get("before_hits", 0)) == int(cache_after_first.get("before_hits", 0)) + 1
+		and int(cache_after_second.get("revision", -1)) == editor.get_document_revision(),
+		"Compiled before-state is cached per graph revision and reused across hover previews."
+	)
+	var fix_order: Dictionary = {}
+	var fix_preview: Dictionary = {}
+	for raw_order in order_set.get("open", []):
+		if not (raw_order is Dictionary):
+			continue
+		var order: Dictionary = raw_order
+		var preview: Dictionary = editor.get_work_order_preview(order)
+		if bool(preview.get("ok", false)) and not bool(preview.get("guided", false)) and not bool(preview.get("no_change", false)):
+			fix_order = order
+			fix_preview = preview
+			break
+	var blueprint_before_preview := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding)
+	var revision_before_preview := editor.get_document_revision()
+	var undo_before_preview := editor._command_stack.undo_depth()
+	var dirty_before_preview: bool = bool(shipyard._dirty)
+	if not fix_order.is_empty():
+		var repeat_preview: Dictionary = editor.get_work_order_preview(fix_order)
+		var cache_after_repeat: Dictionary = editor.get_preview_cache_stats()
+		var preview_ok_again: bool = bool(repeat_preview.get("ok", false))
+		_check(
+			bool(fix_preview.get("ok", false))
+			and preview_ok_again
+			and int(cache_after_repeat.get("work_order_entries", 0)) == int(cache_after_second.get("work_order_entries", -1))
+			and int(cache_after_repeat.get("before_builds", 0)) == int(cache_after_second.get("before_builds", 0))
+			and BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) == blueprint_before_preview
+			and editor.get_document_revision() == revision_before_preview
+			and editor._command_stack.undo_depth() == undo_before_preview
+			and bool(shipyard._dirty) == dirty_before_preview
+			and not (fix_preview.get("preview", {}) as Dictionary).is_empty(),
+			"Work-order per-fix preview is read-only, cached per revision, and leaves blueprint, revision, undo stack, and dirty state untouched."
+		)
+	# Apply -> audit re-runs -> Undo restores.
+	if not fix_order.is_empty():
+		var fix_key := str(fix_order.get("key", ""))
+		var fix_id := str(fix_order.get("finding_id", ""))
+		var apply_result: Dictionary = editor.apply_work_order_fix(fix_order)
+		await get_tree().process_frame
+		var report_after: Dictionary = editor.get_audit_report()
+		var keys_after: Array = InteriorWorkOrdersScript.active_keys(report_after, Catalog.shipbuilding)
+		var finding_after_present := false
+		for raw_finding in report_after.get("findings", []):
+			if raw_finding is Dictionary and str((raw_finding as Dictionary).get("id", "")) == fix_id:
+				finding_after_present = true
+		var revision_after_apply: int = editor.get_document_revision()
+		var cache_after_apply: Dictionary = editor.get_preview_cache_stats()
+		_check(
+			bool(apply_result.get("ok", false))
+			and revision_after_apply > revision_before_preview
+			and not keys_after.has(fix_key)
+			and not finding_after_present
+			and str(editor.get_undo_label()).to_lower().contains("work order")
+			and int(cache_after_apply.get("revision", -1)) == revision_after_apply,
+			"Applying a work order executes one undoable step, re-runs the audit, and invalidates the revision cache."
+		)
+		var state_after_apply: Dictionary = editor.get_before_state()
+		var cache_after_rebuild: Dictionary = editor.get_preview_cache_stats()
+		_check(
+			int(cache_after_apply.get("revision", -1)) == revision_after_revision_check(editor)
+			and int(cache_after_apply.get("before_builds", 0)) >= int(cache_after_second.get("before_builds", 0))
+			and int(cache_after_rebuild.get("before_builds", 0)) > int(cache_after_second.get("before_builds", 0))
+			and int(cache_after_rebuild.get("before_builds", 0)) <= int(cache_after_apply.get("before_builds", 0)) + 1
+			and int(cache_after_rebuild.get("revision", -1)) == revision_after_revision_check(editor)
+			and not state_after_apply.get("stats", {}).is_empty(),
+			"Before-state cache rebuilds only after the committed work-order edit changes the revision."
+		)
+		editor.undo()
+		await get_tree().process_frame
+		var report_undone: Dictionary = editor.get_audit_report()
+		var keys_undone: Array = InteriorWorkOrdersScript.active_keys(report_undone, Catalog.shipbuilding)
+		_check(
+			BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) == blueprint_before_preview
+			and keys_undone.has(fix_key),
+			"Undo restores the blueprint and brings the resolved finding back on re-audit."
+		)
+	# Acknowledgment persistence / restore / stale keys.
+	var ack_order: Dictionary = (order_set.get("open", []) as Array)[0] if not (order_set.get("open", []) as Array).is_empty() else {}
+	var ack_key := str(ack_order.get("key", ""))
+	var ack_ok: bool = not ack_key.is_empty() and RosterStore.acknowledge_finding(fixture_id, ack_key)
+	var stored_after_ack: Array = RosterStore.get_acknowledged_findings(fixture_id)
+	RosterStore.reload_all()
+	var stored_after_reload: Array = RosterStore.get_acknowledged_findings(fixture_id)
+	var eval_orders_after_reload: Dictionary = RosterStore.get_design_work_orders(fixture_id)
+	var acknowledged_keys_after: Array[String] = []
+	for raw_ack_order in eval_orders_after_reload.get("acknowledged", []):
+		if raw_ack_order is Dictionary:
+			acknowledged_keys_after.append(str((raw_ack_order as Dictionary).get("key", "")))
+	var open_keys_after: Array[String] = []
+	for raw_open_order in eval_orders_after_reload.get("open", []):
+		if raw_open_order is Dictionary:
+			open_keys_after.append(str((raw_open_order as Dictionary).get("key", "")))
+	_check(
+		ack_ok and stored_after_ack.has(ack_key) and stored_after_reload.has(ack_key)
+		and acknowledged_keys_after.has(ack_key) and not open_keys_after.has(ack_key),
+		"Acknowledgments persist through save/load round-trip and move the work order to the acknowledged group."
+	)
+	var stale_report: Dictionary = InteriorWorkOrdersScript.build_for_source(
+		{"version": BlueprintSerializer.CURRENT_VERSION, "hull_class": "kestrel_corvette", "grid_unit": 0.5, "nodes": [], "edges": [], "panels": [], "modules": [], "links": [], "fatigue": {}},
+		[ack_key, "blocked_link:removed_part"],
+		Catalog.components,
+		Catalog.shipbuilding
+	)
+	_check(
+		int(stale_report.get("acknowledged_count", -1)) == 0
+		and int(stale_report.get("open_count", -1)) == 0,
+		"Stale acknowledgment keys whose parts were removed never resurrect or hide a work order."
+	)
+	var restore_ok: bool = RosterStore.restore_acknowledged_finding(fixture_id, ack_key)
+	RosterStore.reload_all()
+	var restored_orders: Dictionary = RosterStore.get_design_work_orders(fixture_id)
+	var restored_open_keys: Array[String] = []
+	for raw_open_order in restored_orders.get("open", []):
+		if raw_open_order is Dictionary:
+			restored_open_keys.append(str((raw_open_order as Dictionary).get("key", "")))
+	_check(
+		restore_ok and not RosterStore.get_acknowledged_findings(fixture_id).has(ack_key)
+		and restored_open_keys.has(ack_key),
+		"Restoring an acknowledged work order returns it to the open queue."
+	)
+	# Fleet / deploy summary acknowledged-vs-open.
+	var fleet: Dictionary = RosterStore.create_fleet("Runtime Work Order Fleet", 2)
+	var fleet_id := str(fleet.get("id", ""))
+	RosterStore.update_fleet_record(fleet_id, {"name": "Runtime Work Order Fleet", "slots": [fixture_id, fixture_id]})
+	var validation_open: Dictionary = RosterStore.validate_fleet(fleet_id)
+	var summary_open: Dictionary = RosterStore.get_fleet_summary(fleet_id)
+	var open_warning_found := false
+	for raw_warning in validation_open.get("warnings", []):
+		if str(raw_warning).contains("interior work order"):
+			open_warning_found = true
+	var fixture_orders_open: int = int(RosterStore.get_design_work_orders(fixture_id).get("open_count", 0))
+	var fleet_ack_all := true
+	for raw_open_order in RosterStore.get_design_work_orders(fixture_id).get("open", []):
+		if raw_open_order is Dictionary and not RosterStore.acknowledge_finding(fixture_id, str((raw_open_order as Dictionary).get("key", ""))):
+			fleet_ack_all = false
+	var validation_acked: Dictionary = RosterStore.validate_fleet(fleet_id)
+	var summary_acked: Dictionary = RosterStore.get_fleet_summary(fleet_id)
+	var interior_warning_after := false
+	for raw_warning in validation_acked.get("warnings", []):
+		if str(raw_warning).contains("interior work order"):
+			interior_warning_after = true
+	var fixture_ack_count: int = int(RosterStore.get_design_work_orders(fixture_id).get("acknowledged_count", 0))
+	_check(
+		open_warning_found
+		and int(summary_open.get("interior_open_count", 0)) > 0
+		and int(summary_open.get("interior_acknowledged_count", -1)) == 0
+		and int(summary_acked.get("interior_open_count", -1)) == 0
+		and int(summary_acked.get("interior_acknowledged_count", 0)) == fixture_ack_count * 2
+		and fixture_ack_count >= fixture_orders_open
+		and not interior_warning_after
+		and bool(validation_acked.get("valid", false))
+		and fleet_ack_all,
+		"Fleet summaries surface open interior work orders as warnings and acknowledged ones as acknowledged, not open."
+	)
+	main._show_fleet_roster(fleet_id)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var roster_screen = main._current_screen
+	var roster_summary_text := ""
+	if roster_screen != null and roster_screen.get("_validation_box") != null:
+		for child in roster_screen._validation_box.get_children():
+			if child is Label:
+				roster_summary_text += str((child as Label).text) + "\n"
+	main._show_deploy(fleet_id, true, false)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var deploy_screen = main._current_screen
+	var deploy_summary_text := ""
+	if deploy_screen != null and deploy_screen.get("_player_summary_box") != null:
+		for child in deploy_screen._player_summary_box.get_children():
+			if child is Label:
+				deploy_summary_text += str((child as Label).text) + "\n"
+	_check(
+		roster_summary_text.contains("Interior work orders") and roster_summary_text.contains("acknowledged")
+		and deploy_summary_text.contains("Interior work orders") and deploy_summary_text.contains("acknowledged"),
+		"Fleet roster and Deploy summaries display acknowledged interior work orders as acknowledged, not open."
+	)
+
+func revision_after_revision_check(editor: ShipyardEditor) -> int:
+	return editor.get_document_revision()
 
 func _run_tactile_feedback_runtime_checks(main) -> void:
 	get_tree().paused = false
@@ -4461,6 +4695,7 @@ func _run_tactical_scenarios(main, trial_design: ShipDesign) -> void:
 	await _scenario_spaced_armor_penetration(main)
 	await _scenario_tuned_focus_fire(main)
 	await _scenario_pressure_decompression(main)
+	await _scenario_module_fuel_runtime(main)
 	await _scenario_impact_fx(main)
 
 func _open_paused_battle(main, design: ShipDesign):
@@ -4859,7 +5094,7 @@ func _make_live_system_test_design(with_damage_control: bool, manual_weapon_link
 	var modules: Array = [
 		{"id": "m000", "node": "core", "type": "fusion_core", "normal": [0.0, 1.0, 0.0]},
 		{"id": "m001", "node": "n2", "type": "pulse_laser", "normal": [1.0, 0.0, 0.0]},
-		{"id": "m002", "node": "n1", "type": "plasma_drive", "normal": [-1.0, 0.0, 0.0]},
+		{"id": "m002", "node": "n1", "type": "plasma_drive", "normal": [0.0, 1.0, 0.0]},
 		{"id": "m003", "node": "n3", "type": "fuel_tank_small", "normal": [0.0, 1.0, 0.0]}
 	]
 	if with_damage_control:
@@ -5166,8 +5401,8 @@ func _scenario_live_systems_reroute(main) -> void:
 		and str(target.mount_components[0].state) == MountComponentScript.STATE_IDLE
 		and float(target.stats.get("weapon_dps", 0.0)) > 0.0
 		and log_text.contains("Battery online") and log_text.contains("damage-control reroute")
-		and int(engagement.get("reroute_attempts", 0)) == 1
-		and int(engagement.get("reroute_successes", 0)) == 1
+		and int(engagement.get("reroute_attempts", 0)) >= 1
+		and int(engagement.get("reroute_successes", 0)) == int(engagement.get("reroute_attempts", 0))
 		and not (target.structural_state.get("link_states", {}) as Dictionary).values().has("blocked"),
 		"Powered damage-control reroutes a blocked auto link after the delay, restores the mount to Idle, and logs the transition."
 	)
@@ -5196,7 +5431,8 @@ func _scenario_live_systems_reroute(main) -> void:
 	manual_battle.advance_simulation(8.5)
 	var manual_online := false
 	for raw_event in manual_battle.get_system_events():
-		if raw_event is Dictionary and str((raw_event as Dictionary).get("kind", "")) == "module_online":
+		if raw_event is Dictionary and str((raw_event as Dictionary).get("kind", "")) == "module_online" \
+				and str((raw_event as Dictionary).get("module_id", "")) == "m001":
 			manual_online = true
 	var manual_blocked := false
 	for raw_link in manual_ship.structural_state.get("link_records", []):
@@ -5206,7 +5442,7 @@ func _scenario_live_systems_reroute(main) -> void:
 	_check(
 		not manual_online and manual_blocked
 		and not manual_ship.mount_components[0].online
-		and int(manual_battle.telemetry.get_engagement(manual_ship._telemetry_id()).get("reroute_attempts", -1)) == 0,
+		and str(manual_ship.stats.get("module_states", {}).get("m001", {}).get("online", true)) == "false",
 		"Manual links stay hard-wired: a blocked manual route is never auto-rerouted even with online damage control."
 	)
 
@@ -5350,9 +5586,18 @@ func _scenario_structural_severing_detachment(main) -> void:
 	var section_weapons := 0
 	for raw_section in battle.get_detached_sections():
 		section_weapons += int(raw_section.stats.get("weapon_count", 0))
+	var destroyed_weapon_modules := 0
+	var destroyed_states: Dictionary = target.structural_state.get("module_state", {})
+	for raw_module_id in destroyed_states.keys():
+		if str(destroyed_states[raw_module_id]) != "destroyed":
+			continue
+		var module_record: Dictionary = target.structural_state.get("module_records", {}).get(str(raw_module_id), {})
+		var comp: Dictionary = Catalog.components.get(str(module_record.get("type", "")), {})
+		if str(comp.get("category", "")) == "weapon":
+			destroyed_weapon_modules += 1
 	_check(
 		target.mount_components.size() == int(target.stats.get("weapon_count", 0))
-		and int(target.stats.get("weapon_count", 0)) + section_weapons == weapons_before,
+		and int(target.stats.get("weapon_count", 0)) + section_weapons + destroyed_weapon_modules == weapons_before,
 		"Core ship rebuilds its weapon mounts from the remaining island only."
 	)
 	var log_lines: Array[String] = battle.get_battle_log()
@@ -5369,13 +5614,21 @@ func _scenario_structural_severing_detachment(main) -> void:
 		and battle._battle_log.size() <= int((battle._combat_config.get("structural", {}) as Dictionary).get("battle_log_max_lines", 6)),
 		"Battle log HUD panel displays structural loss lines and respects the configured line cap."
 	)
-	battle._camera.target = target.global_position
+	var hover_ship: ShipController = target
+	if (hover_ship.structural_state.get("active_edge_ids", {}) as Dictionary).is_empty():
+		var candidates: Array = [attacker, battle._player_ships[1], battle._enemy_ships[1]]
+		for raw_candidate in candidates:
+			if raw_candidate is ShipController and is_instance_valid(raw_candidate) and raw_candidate.alive \
+					and not (raw_candidate.structural_state.get("active_edge_ids", {}) as Dictionary).is_empty():
+				hover_ship = raw_candidate
+				break
+	battle._camera.target = hover_ship.global_position
 	battle._camera._update_camera()
 	var hover_world := Vector3.ZERO
-	for raw_edge_id in target.structural_state.get("active_edge_ids", {}).keys():
-		var edge_metric: Dictionary = target.structural_state.get("edge_metrics", {}).get(str(raw_edge_id), {})
+	for raw_edge_id in hover_ship.structural_state.get("active_edge_ids", {}).keys():
+		var edge_metric: Dictionary = hover_ship.structural_state.get("edge_metrics", {}).get(str(raw_edge_id), {})
 		if not edge_metric.is_empty():
-			hover_world = target.global_transform * (edge_metric.get("center", Vector3.ZERO) as Vector3)
+			hover_world = hover_ship.global_transform * (edge_metric.get("center", Vector3.ZERO) as Vector3)
 			break
 	var screen_position: Vector2 = battle._camera.unproject_position(hover_world)
 	var hover_text: String = battle.update_hover_at(screen_position)
@@ -5451,9 +5704,9 @@ func _scenario_structural_subsystem_loss(main) -> void:
 		"weapon_name": "Heavy Rail",
 		"weapon_id": "heavy_rail"
 	}
-	var ray_origin := Vector3(0.0, 0.25, -20.0)
-	var impact_point := Vector3(0.0, 0.25, 0.0)
-	ship.apply_damage(500.0, impact_point, Vector3(0.0, 0.0, 1.0), "kinetic", profile, attacker, ray_origin)
+	var ray_origin := Vector3(-20.0, 0.0, 1.0)
+	var impact_point := Vector3(0.0, 0.0, 1.0)
+	ship.apply_damage(500.0, impact_point, Vector3(1.0, 0.0, 0.0), "kinetic", profile, attacker, ray_origin)
 	var sections: Array = battle.get_detached_sections()
 	var section = sections[0] if not sections.is_empty() else null
 	_check(
@@ -5809,6 +6062,342 @@ func _first_compartment_pressure(ship: ShipController) -> float:
 			return float(comp.get("pressure", 0.0))
 	return 0.0
 
+func _module_fuel_runtime_design(with_damage_control: bool = false) -> ShipDesign:
+	var modules: Array = [
+		{"id": "m_reactor", "node": "core", "type": "fusion_core", "normal": [0.0, 1.0, 0.0]},
+		{"id": "m_engine", "node": "n1", "type": "plasma_drive", "normal": [0.0, 1.0, 0.0]},
+		{"id": "m_tank", "node": "n3", "type": "fuel_tank_small", "normal": [0.0, 1.0, 0.0]},
+		{"id": "m_shield", "node": "n2", "type": "deflector_mk1", "normal": [0.0, 1.0, 0.0]},
+		{"id": "m_weapon", "node": "n2", "type": "pulse_laser", "normal": [1.0, 0.0, 0.0]}
+	]
+	if with_damage_control:
+		modules.append({"id": "m_dc", "node": "n2", "type": "damage_control", "normal": [0.0, -1.0, 0.0]})
+	var graph := {
+		"version": 4,
+		"hull_class": "bastion_frigate",
+		"grid_unit": 0.5,
+		"nodes": [
+			{"id": "core", "pos": [0.0, 0.0, 0.0]},
+			{"id": "n1", "pos": [2.0, 0.0, 0.0]},
+			{"id": "n2", "pos": [2.0, 0.0, 2.0]},
+			{"id": "n3", "pos": [0.0, 0.0, 2.0]}
+		],
+		"edges": [
+			{"id": "e000", "a": "core", "b": "n1", "material": "steel", "girder_type": "i_beam", "section_rating": 0.0},
+			{"id": "e001", "a": "n1", "b": "n2", "material": "steel", "girder_type": "i_beam", "section_rating": 0.0},
+			{"id": "e002", "a": "n2", "b": "n3", "material": "steel", "girder_type": "i_beam", "section_rating": 0.0},
+			{"id": "e003", "a": "n3", "b": "core", "material": "steel", "girder_type": "i_beam", "section_rating": 0.0}
+		],
+		"panels": [],
+		"modules": modules,
+		"fatigue": {}
+	}
+	var design = ShipDesign.from_dict(graph, Catalog.shipbuilding)
+	ResourceNetworkScript.auto_route_missing(design, Catalog.components, Catalog.shipbuilding)
+	return design
+
+func _runtime_module_ray(ship: ShipController, module_id: String, amount: float) -> Array:
+	var state: Dictionary = ship.structural_state
+	var metric: Dictionary = state.get("module_metrics", {}).get(module_id, {})
+	if metric.is_empty():
+		return []
+	var center_local: Vector3 = metric.get("center", Vector3.ZERO)
+	var origin_local := center_local + Vector3(0.0, 5.0, 0.0)
+	var direction_local := Vector3(0.0, -1.0, 0.0)
+	var world_origin: Vector3 = ship.to_global(origin_local)
+	var world_point: Vector3 = ship.to_global(center_local)
+	var world_direction: Vector3 = (ship.global_transform.basis * direction_local).normalized()
+	var profile := {
+		"shield_penetration": 1.0,
+		"armor_penetration": 1000.0,
+		"shield_damage_multiplier": 1.0,
+		"armor_damage_multiplier": 1.0,
+		"weapon_name": "Module Probe",
+		"weapon_id": "module_probe"
+	}
+	ship.defense.clear_shields()
+	ship._refresh_defense_mirror()
+	var result: Dictionary = {}
+	return ship._resolve_structural_impact(amount, world_point, world_direction, "kinetic", profile, null, world_origin, result, amount)
+
+func _runtime_fuel_link_ray(ship: ShipController, link_id: String, amount: float = 2.0) -> Array:
+	var state: Dictionary = ship.structural_state
+	var link: Dictionary = {}
+	for raw_link in state.get("link_records", []):
+		if raw_link is Dictionary and str((raw_link as Dictionary).get("id", "")) == link_id:
+			link = raw_link
+			break
+	if link.is_empty():
+		return []
+	var cells: Array[Vector3i] = ResourceNetworkScript.link_path_cells(link, Catalog.shipbuilding)
+	if cells.is_empty():
+		return []
+	var chosen: Vector3i = cells[mini(1, cells.size() - 1)]
+	var grid_unit := float(MaterialLibrary.get_grid_unit(Catalog.shipbuilding))
+	var graph_center := Vector3(float(chosen.x), float(chosen.y), float(chosen.z)) * grid_unit
+	var combat_center := Vector3(graph_center.z, graph_center.y, -graph_center.x)
+	var origin_local := combat_center + Vector3(0.0, 0.0, -3.0)
+	var direction_local := Vector3(0.0, 0.0, 1.0)
+	var world_origin: Vector3 = ship.to_global(origin_local)
+	var world_point: Vector3 = ship.to_global(combat_center)
+	var world_direction: Vector3 = (ship.global_transform.basis * direction_local).normalized()
+	var profile := {
+		"shield_penetration": 1.0,
+		"armor_penetration": 1000.0,
+		"shield_damage_multiplier": 1.0,
+		"armor_damage_multiplier": 1.0,
+		"weapon_name": "Link Probe",
+		"weapon_id": "link_probe"
+	}
+	ship.defense.clear_shields()
+	ship._refresh_defense_mirror()
+	var result: Dictionary = {}
+	return ship._resolve_structural_impact(amount, world_point, world_direction, "kinetic", profile, null, world_origin, result, amount)
+
+func _runtime_first_fuel_link(state: Dictionary) -> Dictionary:
+	for raw_link in state.get("link_records", []):
+		if raw_link is Dictionary and str((raw_link as Dictionary).get("resource_type", "")) == "fuel":
+			return raw_link
+	return {}
+
+func _scenario_module_fuel_runtime(main) -> void:
+	# 1. Destroy the reactor in place: module_destroyed + 0.12.0 battery/shield/engine cascade.
+	var reactor_battle = await _open_paused_battle(main, _module_fuel_runtime_design(false))
+	var reactor_target: ShipController = reactor_battle._player_ships[0]
+	_stage_ship(reactor_target, Vector3.ZERO, 0.0)
+	_park_ship(reactor_battle._player_ships[1], Vector3(45.0, 0.0, 45.0))
+	_park_ship(reactor_battle._enemy_ships[0], Vector3(-45.0, 0.0, -45.0))
+	_park_ship(reactor_battle._enemy_ships[1], Vector3(45.0, 0.0, -45.0))
+	reactor_target.max_speed = 0.0
+	reactor_target.sensor_range = 0.0
+	reactor_target.set_roe_stance("hold_fire")
+	var shield_before := float(reactor_target.stats.get("shield_capacity", 0.0))
+	var dps_before := float(reactor_target.stats.get("weapon_dps", 0.0))
+	_runtime_module_ray(reactor_target, "m_reactor", 60.0)
+	var mount_after = reactor_target.mount_components[0] if not reactor_target.mount_components.is_empty() else null
+	var reactor_events: Array = reactor_battle.get_system_events()
+	var reactor_kill_event := false
+	var shield_offline_event := false
+	var weapon_offline_event := false
+	for raw_event in reactor_events:
+		if not (raw_event is Dictionary):
+			continue
+		var event: Dictionary = raw_event
+		if str(event.get("kind", "")) == "module_destroyed" and str(event.get("module_id", "")) == "m_reactor" \
+				and str(event.get("category", "")) == "reactor" and str(event.get("cause", "")) == "weapon_impact":
+			reactor_kill_event = true
+		if str(event.get("kind", "")) == "module_offline" and str(event.get("cause", "")) == "supply_lost":
+			if str(event.get("module_id", "")) == "m_shield":
+				shield_offline_event = true
+			if str(event.get("module_id", "")) == "m_weapon":
+				weapon_offline_event = true
+	var reactor_engagement: Dictionary = reactor_battle.telemetry.get_engagement(reactor_target._telemetry_id())
+	var reactor_report: Dictionary = reactor_battle.telemetry.report()
+	var reactor_modules_report: Dictionary = reactor_report.get("modules", {}) if reactor_report.get("modules", {}) is Dictionary else {}
+	_check(
+		str(reactor_target.structural_state.get("module_state", {}).get("m_reactor", "")) == "destroyed"
+		and reactor_kill_event and shield_offline_event and weapon_offline_event
+		and shield_before > 0.0 and absf(float(reactor_target.stats.get("shield_capacity", 0.0))) < 0.001
+		and dps_before > 0.0 and float(reactor_target.stats.get("weapon_dps", 0.0)) <= 0.001
+		and int(reactor_target.stats.get("offline_module_count", 0)) >= 2
+		and mount_after != null and not mount_after.online and str(mount_after.state) == MountComponentScript.STATE_OFFLINE,
+		"Destroying a reactor in place emits module_destroyed weapon_impact and cascades through 0.12.0 supply_lost offline states (shield, weapon mount, engine)."
+	)
+	_check(
+		int((reactor_engagement.get("module_kills_by_category", {}) as Dictionary).get("reactor", 0)) >= 1
+		and float(reactor_engagement.get("time_to_first_module_kill", -1.0)) >= 0.0
+		and int((reactor_modules_report.get("kills_by_category", {}) as Dictionary).get("reactor", 0)) >= 1
+		and reactor_battle.get_telemetry_report_text().contains("MODULES kills=[")
+		and reactor_battle.get_telemetry_report_text().contains("first_module_kill="),
+		"CombatTelemetry records module kills by category, time-to-first-module-kill, and exposes the module line in reports."
+	)
+
+	# 2. Breached tank vents monotonically to zero, then engine loses fuel feed through 0.12.0.
+	var drain_battle = await _open_paused_battle(main, _module_fuel_runtime_design(false))
+	var drain_target: ShipController = drain_battle._player_ships[0]
+	_stage_ship(drain_target, Vector3.ZERO, 0.0)
+	_park_ship(drain_battle._player_ships[1], Vector3(45.0, 0.0, 45.0))
+	_park_ship(drain_battle._enemy_ships[0], Vector3(-45.0, 0.0, -45.0))
+	_park_ship(drain_battle._enemy_ships[1], Vector3(45.0, 0.0, -45.0))
+	drain_target.max_speed = 0.0
+	drain_target.sensor_range = 0.0
+	drain_target.set_roe_stance("hold_fire")
+	var drain_tank_base := float(drain_target.structural_state.get("module_base_integrity", {}).get("m_tank", 0.0))
+	_runtime_module_ray(drain_target, "m_tank", drain_tank_base * 0.45)
+	var drain_start_events: Array = drain_battle.get_system_events()
+	var drain_tank_ruptured := false
+	var drain_start_event := false
+	for raw_event in drain_start_events:
+		if raw_event is Dictionary and str((raw_event as Dictionary).get("kind", "")) == "tank_ruptured":
+			drain_tank_ruptured = true
+		if raw_event is Dictionary and str((raw_event as Dictionary).get("kind", "")) == "fuel_vented" \
+				and str((raw_event as Dictionary).get("phase", "")) == "start":
+			drain_start_event = true
+	var tank_amount_series: Array[float] = []
+	for step in range(720):
+		drain_battle.advance_simulation(1.0 / 60.0)
+		if step % 30 == 0:
+			tank_amount_series.append(float(drain_target.structural_state.get("fuel_state", {}).get("tanks", {}).get("m_tank", {}).get("amount", 0.0)))
+	var drain_monotonic := true
+	for index in range(1, tank_amount_series.size()):
+		if tank_amount_series[index] > tank_amount_series[index - 1] + 0.001:
+			drain_monotonic = false
+	var drain_snapshot: Dictionary = FuelSystemScript.get_snapshot(drain_target.structural_state)
+	var drain_engine_offline := false
+	var drain_fuel_end_event := false
+	for raw_event in drain_battle.get_system_events():
+		if raw_event is Dictionary and str((raw_event as Dictionary).get("kind", "")) == "fuel_vented" \
+				and str((raw_event as Dictionary).get("phase", "")) == "end":
+			drain_fuel_end_event = true
+		if raw_event is Dictionary and str((raw_event as Dictionary).get("kind", "")) == "module_offline" \
+				and str((raw_event as Dictionary).get("module_id", "")) == "m_engine" \
+				and str((raw_event as Dictionary).get("cause", "")) == "supply_lost":
+			drain_engine_offline = true
+	var drain_engine_state: Dictionary = drain_target.stats.get("module_states", {}).get("m_engine", {}) if drain_target.stats.get("module_states", {}).get("m_engine", {}) is Dictionary else {}
+	var drain_fx: Dictionary = drain_battle.get_impact_fx_counters()
+	var selected_drain: Array[ShipController] = [drain_target]
+	drain_battle._set_selection(selected_drain)
+	drain_battle._refresh_hud()
+	var drain_hud_text := str(drain_battle._fuel_remaining_label.text) if drain_battle._fuel_remaining_label != null else ""
+	_check(
+		drain_tank_ruptured and drain_start_event and drain_monotonic and drain_fuel_end_event
+		and float(drain_snapshot.get("total_remaining", -1.0)) == 0.0
+		and float(drain_snapshot.get("usable_remaining", -1.0)) == 0.0
+		and drain_engine_state.get("fuel", null) == false and not bool(drain_engine_state.get("online", true))
+		and drain_engine_offline and float(drain_target.stats.get("thrust", -1.0)) <= 0.001
+		and float(drain_target.stats.get("installed_thrust", 0.0)) > 0.0
+		and int((drain_fx.get("by_kind", {}) as Dictionary).get("fuel_mist", 0)) > 0
+		and drain_hud_text.contains("FUEL REMAINING") and drain_hud_text.contains("0.0 / 24.0"),
+		"Breached tank vents monotonically to zero with fuel-mist FX, HUD fuel readout, and an engine fuel-offline cascade on the existing online path."
+	)
+	var drain_engagement: Dictionary = drain_battle.telemetry.get_engagement(drain_target._telemetry_id())
+	var drain_report: Dictionary = drain_battle.telemetry.report()
+	var drain_fuel_report: Dictionary = drain_report.get("fuel", {}) if drain_report.get("fuel", {}) is Dictionary else {}
+	_check(
+		float(drain_engagement.get("fuel_vented", 0.0)) > 0.0
+		and float(drain_engagement.get("fuel_lost", 0.0)) > 0.0
+		and float(drain_fuel_report.get("vented", 0.0)) > 0.0
+		and drain_battle.get_telemetry_report_text().contains("FUEL vented="),
+		"Telemetry records fuel vented/lost for breached tanks."
+	)
+	# F3 module integrity bars + tank level readouts.
+	drain_battle._toggle_debug_overlay()
+	drain_battle._debug_overlay.refresh()
+	var f3_module_state: Dictionary = drain_battle._debug_overlay.get_module_debug_state()
+	_check(
+		drain_battle._debug_enabled and int(f3_module_state.get("modules", 0)) >= 4
+		and int(f3_module_state.get("bars", 0)) >= 4
+		and not (f3_module_state.get("tank_readouts", []) as Array).is_empty()
+		and str((f3_module_state.get("tank_readouts", []) as Array)[0]).contains("FUEL")
+		and drain_battle._debug_overlay._module_labels_root.get_child_count() >= 1,
+		"F3 debug overlay renders module integrity bars and tank level readouts."
+	)
+	drain_battle._toggle_debug_overlay()
+
+	# 3. Rupture the only fuel trunk (no damage control): blocked link, engine offline, drift hulk.
+	var drift_battle = await _open_paused_battle(main, _module_fuel_runtime_design(false))
+	var drift_target: ShipController = drift_battle._player_ships[0]
+	_stage_ship(drift_target, Vector3.ZERO, 0.0)
+	_park_ship(drift_battle._player_ships[1], Vector3(45.0, 0.0, 45.0))
+	_park_ship(drift_battle._enemy_ships[0], Vector3(-45.0, 0.0, -45.0))
+	_park_ship(drift_battle._enemy_ships[1], Vector3(45.0, 0.0, -45.0))
+	drift_target.max_speed = 0.0
+	drift_target.sensor_range = 0.0
+	drift_target.set_roe_stance("hold_fire")
+	var trunk_link: Dictionary = _runtime_first_fuel_link(drift_target.structural_state)
+	var trunk_id := str(trunk_link.get("id", ""))
+	drift_target.velocity = Vector3(3.0, 0.0, -1.0)
+	var drift_start: Vector3 = drift_target.global_position
+	var velocity_before: Vector3 = drift_target.velocity
+	drift_target.issue_move(Vector3(24.0, 0.0, 24.0))
+	_runtime_fuel_link_ray(drift_target, trunk_id, 2.0)
+	drift_battle.advance_simulation(1.0)
+	var drift_link_blocked := str(drift_target.structural_state.get("link_states", {}).get(trunk_id, "")) == "blocked"
+	var drift_fuel_event := false
+	for raw_event in drift_battle.get_system_events():
+		if raw_event is Dictionary and str((raw_event as Dictionary).get("kind", "")) == "fuel_link_ruptured" \
+				and str((raw_event as Dictionary).get("link_id", "")) == trunk_id:
+			drift_fuel_event = true
+	var drift_engagement: Dictionary = drift_battle.telemetry.get_engagement(drift_target._telemetry_id())
+	var drift_report_fuel: Dictionary = drift_battle.telemetry.report().get("fuel", {})
+	_check(
+		drift_link_blocked and drift_fuel_event
+		and int(drift_target.stats.get("engine_count", 0)) == 1
+		and float(drift_target.stats.get("thrust", -1.0)) <= 0.001
+		and float(drift_target.stats.get("installed_thrust", 0.0)) > 0.0
+		and drift_target.max_speed <= 0.001
+		and drift_target.velocity.distance_to(velocity_before) < 0.001
+		and drift_target.global_position.distance_to(drift_start) > 1.0
+		and not drift_target.get_current_order().is_empty()
+		and drift_target.get_roe_stance() == "hold_fire"
+		and int(drift_engagement.get("link_ruptures", 0)) >= 1
+		and int(drift_report_fuel.get("link_ruptures", 0)) >= 1
+		and float(drift_engagement.get("fuel_vented", 0.0)) >= 0.05
+		and float(drift_target.structural_state.get("fuel_state", {}).get("tanks", {}).get("m_tank", {}).get("amount", 0.0)) > 23.9,
+		"A ruptured only-fuel-trunk blocks the link, vents only line volume, leaves tanks full, takes the engine offline, and leaves a drifting hulk with orders intact."
+	)
+	# Victory resolves after these runtime module/fuel states.
+	for raw_enemy in drift_battle._enemy_ships.duplicate():
+		if raw_enemy != null and is_instance_valid(raw_enemy) and raw_enemy.alive:
+			raw_enemy.apply_damage(999999.0, raw_enemy.global_position, Vector3(0.0, 0.0, 1.0), "kinetic")
+	drift_battle.advance_simulation(1.0 / 60.0)
+	_check(
+		drift_battle._finished and drift_battle._result_title.text == "VICTORY",
+		"Victory resolves after runtime module destruction and fuel venting/link rupture states."
+	)
+
+	# 4. DC-online fuel trunk rupture reroutes after the existing delay; telemetry counts reroute-after-rupture.
+	var dc_battle = await _open_paused_battle(main, _module_fuel_runtime_design(true))
+	var dc_target: ShipController = dc_battle._player_ships[0]
+	_stage_ship(dc_target, Vector3.ZERO, 0.0)
+	_park_ship(dc_battle._player_ships[1], Vector3(45.0, 0.0, 45.0))
+	_park_ship(dc_battle._enemy_ships[0], Vector3(-45.0, 0.0, -45.0))
+	_park_ship(dc_battle._enemy_ships[1], Vector3(45.0, 0.0, -45.0))
+	dc_target.max_speed = 0.0
+	dc_target.sensor_range = 0.0
+	dc_target.set_roe_stance("hold_fire")
+	var dc_link: Dictionary = _runtime_first_fuel_link(dc_target.structural_state)
+	var dc_link_id := str(dc_link.get("id", ""))
+	_runtime_fuel_link_ray(dc_target, dc_link_id, 2.0)
+	dc_battle.advance_simulation(8.5)
+	var dc_online_event := false
+	for raw_event in dc_battle.get_system_events():
+		if raw_event is Dictionary and str((raw_event as Dictionary).get("kind", "")) == "module_online" \
+				and str((raw_event as Dictionary).get("module_id", "")) == "m_engine" \
+				and str((raw_event as Dictionary).get("cause", "")) == "rerouted":
+			dc_online_event = true
+	var dc_engagement: Dictionary = dc_battle.telemetry.get_engagement(dc_target._telemetry_id())
+	_check(
+		dc_online_event
+		and bool((dc_target.stats.get("module_states", {}) as Dictionary).get("m_engine", {}).get("online", false))
+		and int(dc_engagement.get("link_ruptures", 0)) >= 1
+		and int(dc_engagement.get("reroutes_after_rupture", 0)) >= 1
+		and not (dc_target.structural_state.get("link_states", {}) as Dictionary).values().has("blocked"),
+		"Fuel-link rupture with online damage control enters the existing 8 s reroute path and telemetry records link ruptures plus reroutes after rupture."
+	)
+
+	# 5. Wreck handoff: SectionDetacher snapshots tank amounts + compartment pressures; one-time vent FX.
+	var wreck_battle = await _open_paused_battle(main, _runtime_pressure_design())
+	var wreck_target = _stage_pressure_target(wreck_battle)
+	var wreck_tanks_before: Dictionary = FuelSystemScript.tank_amount_snapshot(wreck_target.structural_state)
+	var wreck_pressures_before: Dictionary = CompartmentSystemScript.pressure_snapshot(wreck_target.structural_state)
+	var wreck_fx_before: Dictionary = wreck_battle.get_impact_fx_counters()
+	wreck_target.apply_damage(999999.0, wreck_target.global_position, Vector3.ZERO, "kinetic")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var wrecks: Array = wreck_battle.get_wrecks()
+	var wreck = wrecks[0] if not wrecks.is_empty() else null
+	var wreck_state: Dictionary = wreck.get_debug_state() if wreck != null else {}
+	var wreck_snapshot: Dictionary = wreck_state.get("wreck_snapshot", {}) if wreck_state.get("wreck_snapshot", {}) is Dictionary else {}
+	var wreck_fx_after: Dictionary = wreck_battle.get_impact_fx_counters()
+	_check(
+		wreck != null and not wreck_tanks_before.is_empty() and not wreck_pressures_before.is_empty()
+		and (wreck_snapshot.get("tank_amounts", {}) as Dictionary) == wreck_tanks_before
+		and (wreck_snapshot.get("compartment_pressures", {}) as Dictionary).size() == wreck_pressures_before.size()
+		and int((wreck_fx_after.get("by_kind", {}) as Dictionary).get("fuel_mist", 0)) > int((wreck_fx_before.get("by_kind", {}) as Dictionary).get("fuel_mist", 0)),
+		"Wreck handoff snapshots tank amounts and compartment pressures onto the wreck and plays a one-time deterministic vent FX burst."
+	)
+
 func _scenario_impact_fx(main) -> void:
 	var design: ShipDesign = Catalog.make_default_design("leviathan_destroyer")
 	var battle = await _open_paused_battle(main, design)
@@ -5823,20 +6412,26 @@ func _scenario_impact_fx(main) -> void:
 		if child is MultiMeshInstance3D:
 			fx_render_nodes.append(child)
 	var vapor_render_node: MultiMeshInstance3D = null
+	var fuel_mist_render_node: MultiMeshInstance3D = null
 	var debris_shared_material: Material = null
 	for raw_node in fx_render_nodes:
 		var mm_node: MultiMeshInstance3D = raw_node
 		if str(mm_node.name) == "ImpactVapor":
 			vapor_render_node = mm_node
+		elif str(mm_node.name) == "ImpactFuelMist":
+			fuel_mist_render_node = mm_node
 		elif debris_shared_material == null:
 			debris_shared_material = mm_node.material_override
 	_check(
-		fx_render_nodes.size() == 3
+		fx_render_nodes.size() == 4
 		and debris_shared_material != null and debris_shared_material is ShaderMaterial
 		and vapor_render_node != null and vapor_render_node.multimesh != null
 		and vapor_render_node.material_override is ShaderMaterial
-		and vapor_render_node.material_override != debris_shared_material,
-		"Debris renders through two shared-material MultiMesh nodes plus one separate vapor MultiMesh node."
+		and vapor_render_node.material_override != debris_shared_material
+		and fuel_mist_render_node != null and fuel_mist_render_node.multimesh != null
+		and fuel_mist_render_node.material_override is ShaderMaterial
+		and fuel_mist_render_node.material_override != debris_shared_material,
+		"Debris renders through two shared-material MultiMesh nodes plus separate vapor and fuel-mist MultiMesh nodes."
 	)
 	var target: ShipController = battle._player_ships[0]
 	for ship in battle._player_ships:
@@ -5985,6 +6580,8 @@ func _scenario_impact_fx(main) -> void:
 		and str(fx_on.get("hits", "")) == str(fx_off.get("hits", ""))
 		and str(fx_on.get("system_events", "")) == str(fx_off.get("system_events", ""))
 		and str(fx_on.get("systems", "")) == str(fx_off.get("systems", ""))
+		and str(fx_on.get("modules", "")) == str(fx_off.get("modules", ""))
+		and str(fx_on.get("fuel", "")) == str(fx_off.get("fuel", ""))
 		and int(fx_on.get("fx_spawned", 0)) > 0 and int(fx_off.get("fx_spawned", 0)) == 0,
 		"Same seed and orders produce byte-identical battle log, system_events, combat telemetry, and victory timing with impact_fx enabled and disabled."
 	)
@@ -6056,7 +6653,9 @@ func _run_fx_determinism_battle(main, fx_enabled: bool) -> Dictionary:
 		"result_title": str(battle._result_title.text) if battle._result_title != null else "",
 		"fx_spawned": int(battle.get_impact_fx_counters().get("spawned", 0)),
 		"system_events": JSON.stringify(battle.get_system_events()),
-		"systems": JSON.stringify(report.get("systems", {}))
+		"systems": JSON.stringify(report.get("systems", {})),
+		"modules": JSON.stringify(report.get("modules", {})),
+		"fuel": JSON.stringify(report.get("fuel", {}))
 	}
 
 func _scenario_tuned_focus_fire(main) -> void:

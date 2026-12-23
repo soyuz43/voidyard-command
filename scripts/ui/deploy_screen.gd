@@ -316,6 +316,10 @@ func _build_summary(box: VBoxContainer, fleet: Dictionary, header_text: String) 
 		var warning_label := _label("WARN: %s" % str(raw_warning), 11, UiKit.COL_WARN)
 		warning_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		box.add_child(warning_label)
+	var interior_open := int(summary.get("interior_open_count", 0))
+	var interior_acknowledged := int(summary.get("interior_acknowledged_count", 0))
+	if interior_open > 0 or interior_acknowledged > 0:
+		box.add_child(_label("Interior work orders: %d open · %d acknowledged" % [interior_open, interior_acknowledged], 12, UiKit.COL_WARN if interior_open > 0 else UiKit.COL_GOOD))
 	box.add_child(HSeparator.new())
 	var slots: Array = fleet.get("slots", [])
 	var slot_states: Array = validation.get("slots", [])

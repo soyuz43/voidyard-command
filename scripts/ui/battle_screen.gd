@@ -15,6 +15,8 @@ const ShipVisualBuilderScript = preload("res://scripts/shipbuilding/ship_visual_
 const StructuralCombatScript = preload("res://scripts/combat/structural_combat.gd")
 const StructuralGeometryScript = preload("res://scripts/combat/structural_geometry.gd")
 const PressureSystemScript = preload("res://scripts/combat/pressure_system.gd")
+const FuelSystemScript = preload("res://scripts/combat/fuel_system.gd")
+const CompartmentSystemScript = preload("res://scripts/combat/compartment_system.gd")
 const FormationGroupScript = preload("res://scripts/combat/components/formation_group.gd")
 const OrderQueueComponentScript = preload("res://scripts/combat/components/order_queue_component.gd")
 const CombatTelemetryScript = preload("res://scripts/combat/combat_telemetry.gd")
@@ -68,6 +70,7 @@ var _allies_label: Label
 var _hostiles_label: Label
 var _selection_label: Label
 var _offline_badge_label: Label
+var _fuel_remaining_label: Label
 var _system_events: Array[Dictionary] = []
 var _systems_config: Dictionary = {}
 var _pause_button: Button
@@ -542,6 +545,9 @@ func _build_bottom_bar() -> void:
 	_offline_badge_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_offline_badge_label.visible = false
 	row.add_child(_offline_badge_label)
+	_fuel_remaining_label = _make_label("FUEL REMAINING --", 12, UiKit.COL_ACCENT)
+	_fuel_remaining_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	row.add_child(_fuel_remaining_label)
 	var help_label := _make_label("RMB Move  |  Ctrl+RMB Attack-Move  |  Shift Queue  |  1-5 ROE  |  G Guard  |  H Hold  |  X Stop  |  C Card  |  F3 Debug", 11, UiKit.COL_MUTED)
 	help_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	row.add_child(help_label)
@@ -1188,6 +1194,17 @@ func _telemetry_hud_text() -> String:
 		float(pressure_report.get("peak_vent_rate", 0.0)),
 		float(pressure_report.get("gas_vented", 0.0)),
 		int(pressure_report.get("pressure_load_count", 0))])
+	var modules_report: Dictionary = report.get("modules", {}) if report.get("modules", {}) is Dictionary else {}
+	var fuel_report: Dictionary = report.get("fuel", {}) if report.get("fuel", {}) is Dictionary else {}
+	var kill_counts: Dictionary = modules_report.get("kills_by_category", {}) if modules_report.get("kills_by_category", {}) is Dictionary else {}
+	var kill_total := 0
+	for raw_category in kill_counts.keys():
+		kill_total += int(kill_counts[raw_category])
+	lines.append("MODULES kills %d | first module kill %s | FUEL vented %.1f / lost %.1f | links %d | reroutes %d" % [
+		kill_total,
+		("%.1fs" % float(modules_report.get("time_to_first_module_kill", 0.0))) if float(modules_report.get("time_to_first_module_kill", -1.0)) >= 0.0 else "never",
+		float(fuel_report.get("vented", 0.0)), float(fuel_report.get("lost", 0.0)),
+		int(fuel_report.get("link_ruptures", 0)), int(fuel_report.get("reroutes_after_rupture", 0))])
 	var fx_report: Dictionary = report.get("fx", {}) if report.get("fx", {}) is Dictionary else {}
 	lines.append("FX spawned %d | live %d | peak %d | despawned %d | evicted %d" % [
 		int(fx_report.get("spawned", 0)), int(fx_report.get("live", 0)),
@@ -1195,10 +1212,25 @@ func _telemetry_hud_text() -> String:
 		int(fx_report.get("evictions", 0))])
 	return "\n".join(lines)
 
+func _hard_runtime_snapshot(ship) -> Dictionary:
+	if ship == null or not is_instance_valid(ship):
+		return {}
+	var state: Dictionary = ship.structural_state if ship.structural_state is Dictionary else {}
+	if state.is_empty():
+		return {}
+	return {
+		"tank_amounts": FuelSystemScript.tank_amount_snapshot(state),
+		"compartment_pressures": CompartmentSystemScript.pressure_snapshot(state)
+	}
+
 func _on_section_detached(parent_ship, section, event: Dictionary, pivot_world: Vector3) -> void:
 	var team := int(parent_ship.team) if parent_ship != null and is_instance_valid(parent_ship) else TEAM_ENEMY
 	var team_color := ShipVisualBuilderScript.team_color(Catalog.shipbuilding, team)
 	spawn_impact(pivot_world, team_color.lightened(0.35), 1.8)
+	if _impact_effects != null and is_instance_valid(_impact_effects) and parent_ship != null and is_instance_valid(parent_ship):
+		var snapshot: Dictionary = _hard_runtime_snapshot(parent_ship)
+		var ship_key := str(parent_ship.call("_telemetry_id")) if parent_ship.has_method("_telemetry_id") else ""
+		_impact_effects.handle_snapshot_vent(snapshot, pivot_world, ship_key, _simulation_tick, parent_ship)
 	var node_count := (event.get("node_ids", []) as Array).size()
 	var section_id := str(event.get("section_id", "section"))
 	var node_label := "%d node%s" % [node_count, "" if node_count == 1 else "s"]
@@ -1422,6 +1454,10 @@ func _toggle_result_log() -> void:
 		_result_log_button.text = "HIDE LOG" if _result_log_scroll.visible else "BATTLE LOG"
 
 func _on_ship_destroyed(ship: ShipController) -> void:
+	if ship != null and is_instance_valid(ship) and _impact_effects != null and is_instance_valid(_impact_effects):
+		var wreck_snapshot: Dictionary = _hard_runtime_snapshot(ship)
+		var wreck_key := str(ship.call("_telemetry_id")) if ship.has_method("_telemetry_id") else ""
+		_impact_effects.handle_snapshot_vent(wreck_snapshot, ship.global_position, wreck_key, _simulation_tick, ship)
 	if ship != null:
 		var lost_name := str(ship.design.name) if ship.design != null else ""
 		if lost_name.is_empty():
@@ -1522,6 +1558,7 @@ func get_loss_report() -> Dictionary:
 func _refresh_hud() -> void:
 	if _allies_label == null or _hostiles_label == null:
 		return
+	_update_fuel_remaining_label()
 	if _telemetry_label != null and _debug_enabled:
 		_telemetry_label.text = _telemetry_hud_text()
 	var player_alive := 0
@@ -1581,6 +1618,31 @@ func _refresh_hud() -> void:
 		_offline_badge_label.text = "OFFLINE %d" % offline_count if show_badge else ""
 	_update_command_card()
 
+func _update_fuel_remaining_label() -> void:
+	if _fuel_remaining_label == null:
+		return
+	var ships: Array = []
+	for ship in _selected_ships:
+		if is_instance_valid(ship) and ship.alive:
+			ships.append(ship)
+	if ships.is_empty():
+		for ship in _player_ships:
+			if is_instance_valid(ship) and ship.alive:
+				ships.append(ship)
+	var usable := 0.0
+	var capacity := 0.0
+	for raw_ship in ships:
+		var ship: ShipController = raw_ship
+		if ship.structural_state.is_empty():
+			continue
+		var summary: Dictionary = FuelSystemScript.runtime_fuel_summary(ship.structural_state)
+		usable += float(summary.get("usable_remaining", 0.0))
+		capacity += float(summary.get("total_capacity", 0.0))
+	if capacity > 0.0:
+		_fuel_remaining_label.text = "FUEL REMAINING %.1f / %.1f t" % [usable, capacity]
+	else:
+		_fuel_remaining_label.text = "FUEL REMAINING --"
+
 func _update_command_card() -> void:
 	if _command_status_label == null:
 		return
@@ -1635,6 +1697,7 @@ func _simulation_step(delta: float) -> void:
 		if is_instance_valid(ship) and ship.alive:
 			ship.simulation_tick(delta)
 			_emit_pressure_vapor(ship, delta)
+			_emit_fuel_mist(ship, delta)
 	var live_bolts: Array = []
 	for bolt in _bolts:
 		if bolt != null and is_instance_valid(bolt) and not bolt.is_queued_for_deletion():
@@ -1658,6 +1721,18 @@ func _emit_pressure_vapor(ship, delta: float) -> void:
 	if emitters.is_empty():
 		return
 	_impact_effects.handle_pressure_emitters(emitters, ship, _simulation_tick, delta)
+
+func _emit_fuel_mist(ship, delta: float) -> void:
+	if _impact_effects == null or not is_instance_valid(_impact_effects):
+		return
+	if ship == null or not is_instance_valid(ship) or not ship.alive:
+		return
+	if ship.structural_state.is_empty():
+		return
+	var emitters: Array = FuelSystemScript.get_emitters(ship.structural_state)
+	if emitters.is_empty():
+		return
+	_impact_effects.handle_fuel_mist_emitters(emitters, ship, _simulation_tick, delta)
 
 func _step_impact_fx(delta: float) -> void:
 	if _impact_effects == null or not is_instance_valid(_impact_effects):

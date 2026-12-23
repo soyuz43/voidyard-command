@@ -870,6 +870,24 @@ static func get_compartment_cell_boxes(state: Dictionary, compartment_id: String
 		result.append(AABB(min_point, Vector3.ONE * size))
 	return result
 
+## Runtime snapshot of compartment pressures for wreck/detached-section handoff.
+## Snapshot-only: wrecks never simulate pressure.
+static func pressure_snapshot(state: Dictionary) -> Dictionary:
+	var result: Dictionary = {}
+	var topology = state.get("compartments", {})
+	if not (topology is Dictionary):
+		return result
+	var compartments: Dictionary = (topology as Dictionary).get("compartments", {}) if (topology as Dictionary).get("compartments", {}) is Dictionary else {}
+	var ids: Array[String] = []
+	for raw_id in compartments.keys():
+		ids.append(str(raw_id))
+	ids.sort()
+	for compartment_id in ids:
+		var comp = compartments.get(compartment_id, null)
+		if comp is Dictionary:
+			result[compartment_id] = float((comp as Dictionary).get("pressure", 0.0))
+	return result
+
 static func get_opening_emitters(state: Dictionary) -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
 	var topology = state.get("compartments", {})

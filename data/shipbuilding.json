@@ -82,6 +82,7 @@
     "conduit_mass_per_metre": 0.12,
     "conduit_cost_per_metre": 18.0,
     "channel_search_radius_cells": 4,
+    "module_obstacle_margin": 0.1,
     "mount_clearance": 0.04,
     "overlap_tolerance": 0.025,
     "max_grid_cells": 120000,
@@ -107,6 +108,64 @@
       "fuel_in": "palette:ship.port.fuel_in",
       "weapon_mount": "palette:ship.port.weapon_mount",
       "sensor_mount": "palette:ship.port.sensor_mount"
+    }
+  },
+  "interior_audit": {
+    "work_order_rules": {
+      "conduit_through_module": {
+        "title": "CONDUIT THROUGH MODULE",
+        "why": "{resource} link {object_id} passes through {related_name} ({related_id}).",
+        "primary_action": "reroute_link",
+        "alternate_actions": ["relocate_module"],
+        "action_labels": {
+          "reroute_link": "REROUTE",
+          "relocate_module": "RELOCATE MODULE"
+        }
+      },
+      "power_fuel_crossing": {
+        "title": "POWER / FUEL SHARED CHANNEL",
+        "why": "Power {object_id} and fuel {related_id} share {shared_cells} raceway cell(s).",
+        "primary_action": "separate_raceway",
+        "alternate_actions": [],
+        "action_labels": {
+          "separate_raceway": "SEPARATE RACEWAY"
+        }
+      },
+      "blocked_link": {
+        "title": "BLOCKED CONDUIT",
+        "why": "{resource} link {object_id} has no valid route: {block_reason}.",
+        "primary_action": "reroute_link",
+        "alternate_actions": [],
+        "action_labels": {
+          "reroute_link": "REROUTE"
+        }
+      },
+      "module_no_service_access": {
+        "title": "NO SERVICE ACCESS",
+        "why": "{related_name} ({object_id}) is enclosed on all six faces.",
+        "primary_action": "locate",
+        "alternate_actions": [],
+        "action_labels": {
+          "locate": "LOCATE"
+        }
+      }
+    }
+  },
+  "interior": {
+    "penetration_margin": 0.0,
+    "service_categories": ["reactor", "fuel_tank", "bridge", "crew"],
+    "service_components": ["damage_control", "capacitor_bank"],
+    "ghost_alpha": 0.16,
+    "network_scale": 1.6,
+    "marker_size": 0.22,
+    "marker_pulse": 0.18,
+    "colors": {
+      "ghost": "palette:ship.marker.muted",
+      "error": "palette:ship.network.blocked",
+      "warning": "palette:shipyard.preview.warning",
+      "ok": "palette:shipyard.preview.valid",
+      "focus": "palette:ship.hover",
+      "clearance": "palette:ship.debug.grid"
     }
   },
   "node_definition": {

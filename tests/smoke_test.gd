@@ -19,6 +19,7 @@ const StructuralCombatScript = preload("res://scripts/combat/structural_combat.g
 const StructuralGeometryScript = preload("res://scripts/combat/structural_geometry.gd")
 const CompartmentSystemScript = preload("res://scripts/combat/compartment_system.gd")
 const PressureSystemScript = preload("res://scripts/combat/pressure_system.gd")
+const FuelSystemScript = preload("res://scripts/combat/fuel_system.gd")
 const CombatTelemetryScript = preload("res://scripts/combat/combat_telemetry.gd")
 const DebrisMathScript = preload("res://scripts/combat/debris_math.gd")
 const ShipVisualBuilderScript = preload("res://scripts/shipbuilding/ship_visual_builder.gd")
@@ -31,6 +32,10 @@ const BlueprintCompilerScript = preload("res://scripts/shipbuilding/blueprint_co
 const BlueprintCommandStackScript = preload("res://scripts/shipbuilding/blueprint_command_stack.gd")
 const BlueprintDocumentScript = preload("res://scripts/shipbuilding/blueprint_document.gd")
 const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_network.gd")
+const InteriorAuditScript = preload("res://scripts/shipbuilding/interior_audit.gd")
+const LayoutTradeoffScript = preload("res://scripts/shipbuilding/layout_tradeoff.gd")
+const InteriorWorkOrdersScript = preload("res://scripts/shipbuilding/interior_work_orders.gd")
+const ChangePreviewScript = preload("res://scripts/shipbuilding/change_preview.gd")
 const HullTemplateGeneratorScript = preload("res://scripts/shipbuilding/hull_template_generator.gd")
 
 class DummyFormationMember:
@@ -348,7 +353,465 @@ func _initialize() -> void:
 	_run_resource_network_checks(hulls, components, combat, shipbuilding)
 	_run_live_systems_checks(hulls, components, combat, shipbuilding)
 	_run_pressure_checks(hulls, components, combat, shipbuilding)
+	_run_module_fuel_checks(hulls, components, combat, shipbuilding)
+	_run_interior_audit_checks(hulls, components, combat, shipbuilding)
+	_run_layout_tradeoff_checks(hulls, components, combat, shipbuilding)
+	_run_work_order_formula_checks(hulls, components, combat, shipbuilding)
 	_run_roster_formula_checks.call_deferred(hulls, components, combat, shipbuilding)
+
+func _run_interior_audit_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
+	var interior: Dictionary = shipbuilding.get("interior", {}) if shipbuilding.get("interior", {}) is Dictionary else {}
+	var interior_colors: Dictionary = interior.get("colors", {}) if interior.get("colors", {}) is Dictionary else {}
+	_check(
+		not interior.is_empty()
+		and interior.has("service_categories")
+		and interior.has("service_components")
+		and float(interior.get("ghost_alpha", 0.0)) > 0.0
+		and float(interior.get("network_scale", 0.0)) > 0.0
+		and interior_colors.has("ghost")
+		and interior_colors.has("error")
+		and interior_colors.has("warning"),
+		"Interior components config declares audit thresholds, ghosting, network scale, and palette-driven colors."
+	)
+	var stock_doc = _load_json("res://data/designs_stock.json")
+	var stock_doc_dict: Dictionary = stock_doc if stock_doc is Dictionary else {}
+	var blueprints: Dictionary = {}
+	for raw_record in stock_doc_dict.get("designs", []):
+		if raw_record is Dictionary:
+			var record: Dictionary = raw_record
+			var blueprint_value = record.get("blueprint", {})
+			if blueprint_value is Dictionary:
+				blueprints[str(record.get("id", ""))] = blueprint_value
+	var kestrel: Dictionary = (blueprints.get("stock_kestrel_corvette", {}) as Dictionary).duplicate(true)
+	var kestrel_before: String = JSON.stringify(kestrel)
+	var first_report: Dictionary = InteriorAuditScript.analyze(kestrel, components, shipbuilding)
+	var second_report: Dictionary = InteriorAuditScript.analyze(kestrel, components, shipbuilding)
+	var first_findings: Array = first_report.get("findings", [])
+	var second_findings: Array = second_report.get("findings", [])
+	var first_ids: Array[String] = []
+	var rule_counts: Dictionary = {}
+	var sorted_ok := true
+	var previous_id := ""
+	for raw_finding in first_findings:
+		var finding: Dictionary = raw_finding
+		var finding_id := str(finding.get("id", ""))
+		first_ids.append(finding_id)
+		if not previous_id.is_empty() and finding_id < previous_id:
+			sorted_ok = false
+		previous_id = finding_id
+		var rule := str(finding.get("rule", ""))
+		rule_counts[rule] = int(rule_counts.get(rule, 0)) + 1
+	var second_ids: Array[String] = []
+	for raw_finding in second_findings:
+		second_ids.append(str((raw_finding as Dictionary).get("id", "")))
+	var errors := 0
+	var warnings := 0
+	for raw_finding in first_findings:
+		if str((raw_finding as Dictionary).get("severity", "")) == InteriorAuditScript.SEVERITY_ERROR:
+			errors += 1
+		else:
+			warnings += 1
+	_check(
+		JSON.stringify(kestrel) == kestrel_before,
+		"Interior audit is read-only and never mutates the blueprint or links."
+	)
+	_check(
+		not first_findings.is_empty()
+		and sorted_ok
+		and first_ids == second_ids
+		and errors == int(first_report.get("error_count", -1))
+		and warnings == int(first_report.get("warning_count", -1))
+		and int(first_report.get("error_count", 0)) + int(first_report.get("warning_count", 0)) == first_findings.size(),
+		"Interior audit returns deterministic sorted findings with consistent severity counts."
+	)
+	var stock_rule_counts: Dictionary = rule_counts.duplicate()
+	for raw_record in stock_doc_dict.get("designs", []):
+		if not (raw_record is Dictionary):
+			continue
+		var other_record: Dictionary = raw_record
+		var other_id := str(other_record.get("id", ""))
+		if other_id == "stock_kestrel_corvette":
+			continue
+		var other_blueprint = other_record.get("blueprint", {})
+		if not (other_blueprint is Dictionary):
+			continue
+		var other_report: Dictionary = InteriorAuditScript.analyze(other_blueprint, components, shipbuilding)
+		for raw_finding in other_report.get("findings", []):
+			var other_rule := str((raw_finding as Dictionary).get("rule", ""))
+			stock_rule_counts[other_rule] = int(stock_rule_counts.get(other_rule, 0)) + 1
+	var has_all_rules: bool = (
+		int(stock_rule_counts.get(InteriorAuditScript.RULE_CONDUIT_THROUGH_MODULE, 0)) > 0
+		and int(stock_rule_counts.get(InteriorAuditScript.RULE_POWER_FUEL_CROSSING, 0)) > 0
+		and int(stock_rule_counts.get(InteriorAuditScript.RULE_MODULE_NO_SERVICE_ACCESS, 0)) > 0
+	)
+	var finding_positions_ok := true
+	for raw_finding in first_findings:
+		var finding: Dictionary = raw_finding
+		if not (finding.get("position", null) is Vector3) or str(finding.get("object_id", "")).is_empty() or str(finding.get("message", "")).is_empty():
+			finding_positions_ok = false
+	_check(
+		has_all_rules and finding_positions_ok,
+		"Interior audit covers conduit-through-module, shared power/fuel channels, and no-service-access rules with positioned findings."
+	)
+	var corrupted: Dictionary = kestrel.duplicate(true)
+	var links: Array = corrupted.get("links", [])
+	var blocked_link_id := ""
+	if not links.is_empty() and links[0] is Dictionary:
+		var blocked_link: Dictionary = links[0]
+		blocked_link_id = str(blocked_link.get("id", ""))
+		blocked_link["path"] = [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0]]
+	var corrupted_report: Dictionary = InteriorAuditScript.analyze(corrupted, components, shipbuilding)
+	var blocked_found := false
+	for raw_finding in corrupted_report.get("findings", []):
+		var finding: Dictionary = raw_finding
+		if str(finding.get("rule", "")) == InteriorAuditScript.RULE_BLOCKED_LINK and str(finding.get("object_id", "")) == blocked_link_id:
+			blocked_found = true
+	_check(
+		blocked_found,
+		"Interior audit reports links whose path no longer has a structural channel as blocked conduits."
+	)
+	var metrics: Dictionary = first_report.get("metrics", {})
+	_check(
+		int(metrics.get("active_link_count", 0)) > 0
+		and int(metrics.get("serviceable_count", 0)) > 0
+		and int(metrics.get("finding_count", -1)) == first_findings.size(),
+		"Interior audit metrics summarize active links, serviceable modules, and findings."
+	)
+
+func _routing_loop_fixture(include_loop: bool = true) -> Dictionary:
+	var nodes: Array = [
+		_node_record("core", 0.0, 0.0, 0.0),
+		_node_record("a", 2.0, 0.0, 0.0),
+		_node_record("b", 4.0, 0.0, 0.0),
+		_node_record("c", 0.0, 0.0, 2.0),
+		_node_record("d", 2.0, 0.0, 2.0),
+		_node_record("e", 4.0, 0.0, 2.0)
+	]
+	var edges: Array = [
+		_edge_record("e0", "core", "a", "steel", "keel_beam"),
+		_edge_record("e1", "a", "b", "steel", "keel_beam")
+	]
+	if include_loop:
+		edges.append_array([
+			_edge_record("e2", "core", "c", "steel", "keel_beam"),
+			_edge_record("e3", "c", "d", "steel", "keel_beam"),
+			_edge_record("e4", "d", "e", "steel", "keel_beam"),
+			_edge_record("e5", "e", "b", "steel", "keel_beam")
+		])
+	return _graph_source(nodes, edges, [], [
+		{"id": "m000", "node": "core", "type": "fusion_core", "normal": [1.0, 0.0, 0.0]},
+		{"id": "m001", "node": "b", "type": "pulse_laser", "normal": [1.0, 0.0, 0.0]},
+		{"id": "m002", "node": "a", "type": "composite_plating", "normal": [1.0, 0.0, 0.0]}
+	], {}, "bastion_frigate")
+
+func _run_layout_tradeoff_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
+	var loop_source := _routing_loop_fixture(true)
+	var loop_route: Dictionary = ResourceNetworkScript.route_between_ports(
+		loop_source, "m001", "power_in", "m000", "power_out_port", components, shipbuilding
+	)
+	var blocked_cell := Vector3i(5, 0, 0)
+	var loop_cells: Array[Vector3i] = []
+	if bool(loop_route.get("ok", false)):
+		loop_cells = ResourceNetworkScript.link_path_cells({"path": loop_route.get("path", [])}, shipbuilding)
+	var route_avoids_blocker: bool = bool(loop_route.get("ok", false)) and not bool(loop_route.get("fallback_through_module", true)) and not loop_cells.has(blocked_cell)
+	if route_avoids_blocker:
+		loop_source["links"].append({
+			"id": "l900", "from_part": "m001", "from_port": "power_in",
+			"to_part": "m000", "to_port": "power_out_port", "resource_type": "power",
+			"path": loop_route.get("path", []), "manual": false
+		})
+	var loop_audit: Dictionary = InteriorAuditScript.analyze(loop_source, components, shipbuilding)
+	var loop_penetration := false
+	for raw_finding in loop_audit.get("findings", []):
+		if str((raw_finding as Dictionary).get("rule", "")) == InteriorAuditScript.RULE_CONDUIT_THROUGH_MODULE:
+			loop_penetration = true
+	_check(
+		route_avoids_blocker and not loop_penetration,
+		"Auto-routing avoids non-conduit module footprint cells when an alternate structural loop exists, with no conduit-through-module finding."
+	)
+	var direct_source := _routing_loop_fixture(false)
+	var direct_route: Dictionary = ResourceNetworkScript.route_between_ports(
+		direct_source, "m001", "power_in", "m000", "power_out_port", components, shipbuilding
+	)
+	_check(
+		bool(direct_route.get("ok", false)) and bool(direct_route.get("fallback_through_module", false)),
+		"When the only corridor crosses a module footprint, routing falls back to the legacy path so connectivity is preserved."
+	)
+	var stock_doc = _load_json("res://data/designs_stock.json")
+	var stock_entries: Array = (stock_doc as Dictionary).get("designs", []) if stock_doc is Dictionary else []
+	var stock_separated := true
+	for raw_entry in stock_entries:
+		var entry: Dictionary = raw_entry
+		var entry_id := str(entry.get("id", ""))
+		if entry_id == "stock_kestrel_corvette":
+			continue
+		var blueprint: Dictionary = entry.get("blueprint", {})
+		var network: Dictionary = ResourceNetworkScript.analyze(blueprint, components, shipbuilding)
+		var power_cells: Dictionary = {}
+		var fuel_cells: Dictionary = {}
+		for raw_link in network.get("active_links", []):
+			var link: Dictionary = raw_link
+			var target := power_cells if str(link.get("resource_type", "")) == "power" else fuel_cells
+			for cell in ResourceNetworkScript.link_path_cells(link, shipbuilding):
+				target[cell] = true
+		for cell in power_cells.keys():
+			if fuel_cells.has(cell):
+				stock_separated = false
+		var report: Dictionary = InteriorAuditScript.analyze(blueprint, components, shipbuilding)
+		for raw_finding in report.get("findings", []):
+			if str((raw_finding as Dictionary).get("rule", "")) == InteriorAuditScript.RULE_POWER_FUEL_CROSSING:
+				stock_separated = false
+	_check(
+		stock_separated,
+		"Re-routed stock Bastion and Leviathan links keep power and fuel raceway cells separated."
+	)
+	var before_source := _routing_loop_fixture(true)
+	var after_source := before_source.duplicate(true)
+	var trimmed_edges: Array = []
+	for raw_edge in after_source.get("edges", []):
+		if str((raw_edge as Dictionary).get("id", "")) != "e2" and str((raw_edge as Dictionary).get("id", "")) != "e5":
+			trimmed_edges.append(raw_edge)
+	after_source["edges"] = trimmed_edges
+	var before_json := JSON.stringify(before_source)
+	var after_json := JSON.stringify(after_source)
+	var tradeoff: Dictionary = LayoutTradeoffScript.evaluate(before_source, after_source, components, shipbuilding, combat)
+	var delta: Dictionary = tradeoff.get("delta", {})
+	var verdict := str(tradeoff.get("verdict", ""))
+	var allowed_verdicts := [
+		"tradeoff_clearance_for_rigidity", "tradeoff_rigidity_for_clearance", "improves_both",
+		"worse_both", "less_rigid", "cleaner", "more_rigid", "dirtier", "neutral", "mixed"
+	]
+	_check(
+		bool(tradeoff.get("ok", false))
+			and JSON.stringify(before_source) == before_json
+			and JSON.stringify(after_source) == after_json
+			and float(delta.get("total_mass", 0.0)) < 0.0
+			and allowed_verdicts.has(verdict)
+			and not str(tradeoff.get("verdict_text", "")).is_empty()
+			and tradeoff.get("before", {}).has("rigidity")
+			and tradeoff.get("after", {}).has("clearance"),
+		"Layout tradeoff snapshots structural rigidity and interior clearance side by side without mutating either blueprint."
+	)
+	var neutral: Dictionary = LayoutTradeoffScript.evaluate(before_source, before_source.duplicate(true), components, shipbuilding, combat)
+	_check(
+		str(neutral.get("verdict", "")) == "neutral"
+			and int((neutral.get("delta", {}) as Dictionary).get("error_count", -1)) == 0
+			and is_equal_approx(float((neutral.get("delta", {}) as Dictionary).get("max_stress_ratio", 1.0)), 0.0),
+		"Layout tradeoff reports a neutral verdict when clearance and rigidity are unchanged."
+	)
+
+func _run_work_order_formula_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
+	var rule_table: Dictionary = InteriorWorkOrdersScript.rule_table(shipbuilding)
+	var required_rules: Array[String] = [
+		InteriorAuditScript.RULE_CONDUIT_THROUGH_MODULE,
+		InteriorAuditScript.RULE_POWER_FUEL_CROSSING,
+		InteriorAuditScript.RULE_BLOCKED_LINK,
+		InteriorAuditScript.RULE_MODULE_NO_SERVICE_ACCESS
+	]
+	var rule_table_ok := not rule_table.is_empty()
+	for rule_id in required_rules:
+		var raw_spec = rule_table.get(rule_id, {})
+		var spec: Dictionary = raw_spec if raw_spec is Dictionary else {}
+		var primary_action := str(spec.get("primary_action", ""))
+		var labels = spec.get("action_labels", {})
+		if spec.is_empty() or str(spec.get("title", "")).is_empty() or str(spec.get("why", "")).is_empty() \
+				or primary_action.is_empty() or not InteriorWorkOrdersScript.KNOWN_ACTIONS.has(primary_action) \
+				or not (labels is Dictionary) or not (labels as Dictionary).has(primary_action):
+			rule_table_ok = false
+		for raw_alt in spec.get("alternate_actions", []):
+			var alt := str(raw_alt)
+			if not InteriorWorkOrdersScript.KNOWN_ACTIONS.has(alt) or not (labels is Dictionary) or not (labels as Dictionary).has(alt):
+				rule_table_ok = false
+	_check(rule_table_ok, "Work-order rule table covers every finding kind with titles, why templates, and labeled primary/alternate actions.")
+	var stock_doc = _load_json("res://data/designs_stock.json")
+	var stock_entries: Array = (stock_doc as Dictionary).get("designs", []) if stock_doc is Dictionary else []
+	var stock_blueprints: Dictionary = {}
+	for raw_entry in stock_entries:
+		if raw_entry is Dictionary:
+			var entry: Dictionary = raw_entry
+			var bp = entry.get("blueprint", {})
+			if bp is Dictionary:
+				stock_blueprints[str(entry.get("id", ""))] = bp
+	var kestrel_bp: Dictionary = (stock_blueprints.get("stock_kestrel_corvette", {}) as Dictionary).duplicate(true)
+	var corrupted_bp: Dictionary = kestrel_bp.duplicate(true)
+	var corrupted_link_id := ""
+	if not (corrupted_bp.get("links", []) as Array).is_empty():
+		var link: Dictionary = (corrupted_bp.get("links", []) as Array)[0]
+		corrupted_link_id = str(link.get("id", ""))
+		link["path"] = [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0]]
+	var unmapped_total := 0
+	var orders_ok := true
+	var all_keys_unique := true
+	var checked_reports := 0
+	var sample_report: Dictionary = {}
+	for source in [kestrel_bp, stock_blueprints.get("stock_bastion_frigate", {}), stock_blueprints.get("stock_leviathan_destroyer", {}), corrupted_bp]:
+		if not (source is Dictionary) or (source as Dictionary).is_empty():
+			continue
+		checked_reports += 1
+		var report: Dictionary = InteriorAuditScript.analyze(source, components, shipbuilding)
+		if sample_report.is_empty():
+			sample_report = report
+		var order_set: Dictionary = InteriorWorkOrdersScript.build(report, [], shipbuilding, components)
+		unmapped_total += (order_set.get("unmapped_rules", []) as Array).size()
+		var findings_count := (report.get("findings", []) as Array).size()
+		var orders: Array = order_set.get("orders", [])
+		if orders.size() != findings_count:
+			orders_ok = false
+		var seen_keys: Dictionary = {}
+		for raw_order in orders:
+			var order: Dictionary = raw_order
+			var order_key := str(order.get("key", ""))
+			if order_key.is_empty() or seen_keys.has(order_key) or str(order.get("title", "")).is_empty() \
+					or str(order.get("why", "")).is_empty() or (order.get("actions", []) as Array).is_empty():
+				orders_ok = false
+			seen_keys[order_key] = true
+		# Keys must be globally unique within a report even when a link shares cells with multiple links.
+		if seen_keys.size() != orders.size():
+			all_keys_unique = false
+	var blocked_orders: Dictionary = InteriorWorkOrdersScript.build_for_source(corrupted_bp, [], components, shipbuilding)
+	var blocked_order: Dictionary = {}
+	for raw_order in blocked_orders.get("open", []):
+		if raw_order is Dictionary and str((raw_order as Dictionary).get("rule", "")) == InteriorAuditScript.RULE_BLOCKED_LINK:
+			blocked_order = raw_order
+			break
+	var blocked_finding: Dictionary = blocked_order.get("finding", {}) if blocked_order.get("finding", {}) is Dictionary else {}
+	_check(
+		checked_reports == 4 and unmapped_total == 0 and orders_ok and all_keys_unique and not blocked_order.is_empty(),
+		"Every audit finding becomes exactly one work order card through the rule table with a unique deterministic key."
+	)
+	# Key determinism + acknowledgment grouping + staleness on part removal.
+	var sample_findings: Array = sample_report.get("findings", [])
+	var keys_first: Array[String] = []
+	var keys_second: Array[String] = []
+	for raw_finding in sample_findings:
+		keys_first.append(InteriorWorkOrdersScript.key_for_finding(raw_finding))
+		keys_second.append(InteriorWorkOrdersScript.key_for_finding(raw_finding))
+	var unique_keys_ok := true
+	var key_set: Dictionary = {}
+	for key in keys_first:
+		if key_set.has(key) or not key.begins_with("%s:" % str((sample_findings[keys_first.find(key)] as Dictionary).get("rule", ""))):
+			unique_keys_ok = false
+		key_set[key] = true
+	var ack_key := keys_first[0] if not keys_first.is_empty() else ""
+	var acked_set: Dictionary = InteriorWorkOrdersScript.build(sample_report, [ack_key, ack_key, "  "], shipbuilding, components)
+	var normalized_ack := InteriorWorkOrdersScript.normalize_acknowledged_keys(["b:2", "a:1", "a:1", ""])
+	var blocked_key := str(blocked_order.get("key", ""))
+	var blocked_report: Dictionary = InteriorAuditScript.analyze(corrupted_bp, components, shipbuilding)
+	var blocked_acked: Dictionary = InteriorWorkOrdersScript.build(blocked_report, [blocked_key], shipbuilding, components)
+	var blocked_removed_source := corrupted_bp.duplicate(true)
+	var remaining_links: Array = []
+	for raw_link in blocked_removed_source.get("links", []):
+		if raw_link is Dictionary and str((raw_link as Dictionary).get("id", "")) == corrupted_link_id:
+			continue
+		remaining_links.append(raw_link)
+	blocked_removed_source["links"] = remaining_links
+	var stale_report: Dictionary = InteriorAuditScript.analyze(blocked_removed_source, components, shipbuilding)
+	var stale_orders: Dictionary = InteriorWorkOrdersScript.build(stale_report, [blocked_key], shipbuilding, components)
+	var stale_key_present := false
+	for raw_order in stale_orders.get("acknowledged", []):
+		if raw_order is Dictionary and str((raw_order as Dictionary).get("key", "")) == blocked_key:
+			stale_key_present = true
+	_check(
+		keys_first == keys_second and unique_keys_ok and not ack_key.is_empty()
+		and int(acked_set.get("acknowledged_count", -1)) == 1
+		and int(acked_set.get("open_count", -2)) == sample_findings.size() - 1
+		and normalized_ack == ["a:1", "b:2"]
+		and int(blocked_acked.get("acknowledged_count", -1)) == 1
+		and not stale_key_present and int(stale_orders.get("acknowledged_count", -1)) == 0,
+		"Acknowledgment keys are deterministic, normalize uniquely, park the matching card, and vanish when the part is removed."
+	)
+	# Plan/preview purity.
+	var corrupted_before := JSON.stringify(corrupted_bp)
+	var plan: Dictionary = InteriorWorkOrdersScript.resolve_action_plan(blocked_order, corrupted_bp, components, shipbuilding)
+	var plan_after_report: Dictionary = InteriorAuditScript.analyze(plan.get("after_source", {}), components, shipbuilding) if bool(plan.get("ok", false)) else {}
+	var finding_gone_after_plan := bool(plan.get("ok", false))
+	for raw_finding in plan_after_report.get("findings", []):
+		if raw_finding is Dictionary and str((raw_finding as Dictionary).get("id", "")) == str(blocked_order.get("finding_id", "")):
+			finding_gone_after_plan = false
+	_check(
+		bool(plan.get("ok", false)) and JSON.stringify(corrupted_bp) == corrupted_before
+		and str(plan.get("link_id", "")) == corrupted_link_id and finding_gone_after_plan,
+		"Work-order action planning runs on a trial copy and never mutates the source blueprint."
+	)
+	# Unified Change Preview: section visibility pure function + gauge/verdict model.
+	var locate_sections: Array[String] = ChangePreviewScript.sections_for_action("locate")
+	var node_sections: Array[String] = ChangePreviewScript.sections_for_action("add_node")
+	var all_sections_ok := locate_sections.is_empty() and node_sections == ["performance", "structure"]
+	for action in ["add_edge", "add_panel", "add_module", "relocate_module", "reroute_link", "separate_raceway"]:
+		var action_sections: Array[String] = ChangePreviewScript.sections_for_action(str(action))
+		if action_sections != ["performance", "structure", "interior"]:
+			all_sections_ok = false
+	_check(all_sections_ok, "Unified Change Preview section visibility is a pure function of the action type.")
+	var before_stats := {
+		"mass": 100.0, "cost": 5000, "power_balance": 10.0, "delta_v": 1000.0, "weapon_dps": 50.0, "crew_used": 10, "crew_capacity": 20,
+		"max_stress_ratio": 0.4, "overstressed_edges": [],
+		"load_result": {"max_stress_ratio": 0.4, "overstressed_edges": [], "balance_offset": 0.2, "torque_magnitude": 1.0}
+	}
+	var after_stats := {
+		"mass": 104.0, "cost": 5200, "power_balance": 12.0, "delta_v": 1010.0, "weapon_dps": 50.0, "crew_used": 10, "crew_capacity": 20,
+		"max_stress_ratio": 0.5, "overstressed_edges": ["e1"],
+		"load_result": {"max_stress_ratio": 0.5, "overstressed_edges": ["e1"], "balance_offset": 0.3, "torque_magnitude": 1.5}
+	}
+	var before_audit := {"error_count": 3, "warning_count": 2, "findings": []}
+	var after_audit := {"error_count": 1, "warning_count": 2, "findings": []}
+	var preview_model: Dictionary = ChangePreviewScript.build(
+		{"stats": before_stats, "audit": before_audit},
+		{"stats": after_stats, "audit": after_audit},
+		"reroute_link",
+		{}
+	)
+	var sections: Array = preview_model.get("sections", [])
+	var section_ids: Array[String] = []
+	for raw_section in sections:
+		section_ids.append(str((raw_section as Dictionary).get("id", "")))
+	var rows: Dictionary = preview_model.get("rows_by_key", {}) if preview_model.get("rows_by_key", {}) is Dictionary else {}
+	var mass_row: Dictionary = rows.get("mass", {})
+	var stress_row: Dictionary = rows.get("max_stress_ratio", {})
+	var clearance_row: Dictionary = rows.get("clearance_errors", {})
+	var preview_model_ok := (
+		section_ids == ["performance", "structure", "interior"]
+		and str(mass_row.get("verdict", "")) == "worse"
+		and str((rows.get("power_balance", {}) as Dictionary).get("verdict", "")) == "better"
+		and str(stress_row.get("kind", "")) == "gauge"
+		and is_equal_approx(float(stress_row.get("gauge_value", -1.0)), 0.5)
+		and str(stress_row.get("verdict", "")) == "worse"
+		and str(clearance_row.get("verdict", "")) == "better"
+		and float(clearance_row.get("delta", 0.0)) == -2.0
+		and str(preview_model.get("verdict_text", "")).length() > 0
+		and str(preview_model.get("compact_summary", "")).contains("Clearance -2 err")
+	)
+	var locate_model: Dictionary = ChangePreviewScript.build(
+		{"stats": before_stats, "audit": before_audit},
+		{"stats": before_stats, "audit": before_audit},
+		"locate",
+		{}
+	)
+	var node_model: Dictionary = ChangePreviewScript.build(
+		{"stats": before_stats, "audit": before_audit},
+		{"stats": after_stats, "audit": after_audit},
+		"add_node",
+		{"is_weapon": true}
+	)
+	var node_section_ids: Array[String] = []
+	for raw_section in node_model.get("sections", []):
+		node_section_ids.append(str((raw_section as Dictionary).get("id", "")))
+	_check(
+		preview_model_ok and (locate_model.get("sections", []) as Array).is_empty()
+		and node_section_ids == ["performance", "structure"]
+		and (node_model.get("sections", []) as Array).size() == 2,
+		"Unified Change Preview builds performance rows, flat-gauge structure/interior rows with direction verdicts, and omits irrelevant sections."
+	)
+	# Additive acknowledgment field normalization on the v3 design record (no version bump).
+	var roster_script = load("res://scripts/core/roster_store.gd")
+	var legacy_record: Dictionary = roster_script.normalize_design_record({"id": "ack_formula", "name": "Ack Formula", "hull_class": "kestrel_corvette", "blueprint": {}}, false, shipbuilding)
+	var ack_record: Dictionary = roster_script.normalize_design_record({"id": "ack_formula2", "name": "Ack Formula 2", "hull_class": "kestrel_corvette", "blueprint": {}, "acknowledged_findings": ["b:2", "a:1", "a:1"]}, false, shipbuilding)
+	_check(
+		(legacy_record.get("acknowledged_findings", ["missing"]) as Array).is_empty()
+		and (ack_record.get("acknowledged_findings", []) as Array) == ["a:1", "b:2"]
+		and BlueprintSerializerScript.CURRENT_VERSION == 4
+		and int(roster_script.DESIGN_SCHEMA_VERSION) == 3,
+		"acknowledged_findings is an additive normalized field on the v3 design record with no blueprint/schema version bump."
+	)
 
 func _run_visual_and_tuning_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
 	var visuals: Dictionary = shipbuilding.get("visuals", {})
@@ -571,10 +1034,13 @@ func _run_palette_and_dry_dock_checks(shipbuilding: Dictionary, components: Dict
 	var exceptions: Dictionary = guardrail.get("exceptions", {}) if guardrail.get("exceptions", {}) is Dictionary else {}
 
 	_check(
-		int(palette.get("schema_version", 0)) == 1 and colors.size() >= 204
+		int(palette.get("schema_version", 0)) == 1 and colors.size() >= 210
 		and colors.has("ship.mount.offline") and colors.has("fx.system.flicker") and colors.has("ui.badge.offline")
 		and colors.has("fx.debris.steel") and colors.has("fx.spark")
-		and colors.has("fx.vapor")
+		and colors.has("fx.vapor") and colors.has("fx.fuel.mist")
+		and colors.has("debug.module.intact") and colors.has("debug.module.breached")
+		and colors.has("debug.module.destroyed") and colors.has("debug.module.bar")
+		and colors.has("debug.module.tank")
 		and colors.has("ui.accent") and colors.has("ship.team.player")
 		and colors.has("ship.team.enemy") and colors.has("ship.module.shield")
 		and colors.has("fx.debris.hot") and colors.has("fx.debris.steel")
@@ -2393,6 +2859,340 @@ func _run_pressure_checks(hulls: Array, components: Dictionary, combat: Dictiona
 		and max_depth_seen <= int(pressure_cfg.get("max_cascade_depth", 2))
 		and not (load_finalize.get("explosive_events", []) as Array).is_empty(),
 		"Explosive decompression applies pressure_load damage through existing panel/edge functions within the cascade depth cap."
+	)
+
+func _module_fuel_fixture_graph() -> Dictionary:
+	return _graph_source(
+		[
+			_node_record("core", 0.0, 0.0, 0.0),
+			_node_record("n1", 2.0, 0.0, 0.0),
+			_node_record("n2", 2.0, 0.0, 2.0),
+			_node_record("n3", 0.0, 0.0, 2.0)
+		],
+		[
+			_edge_record("e000", "core", "n1", "steel", "i_beam"),
+			_edge_record("e001", "n1", "n2", "steel", "i_beam"),
+			_edge_record("e002", "n2", "n3", "steel", "i_beam"),
+			_edge_record("e003", "n3", "core", "steel", "i_beam")
+		],
+		[],
+		[
+			{"id": "m_reactor", "node": "core", "type": "fusion_core", "normal": [0.0, 1.0, 0.0]},
+			{"id": "m_engine", "node": "n1", "type": "plasma_drive", "normal": [0.0, 1.0, 0.0]},
+			{"id": "m_tank", "node": "n3", "type": "fuel_tank_small", "normal": [0.0, 1.0, 0.0]},
+			{"id": "m_dc", "node": "n2", "type": "damage_control", "normal": [0.0, 1.0, 0.0]},
+			{"id": "m_weapon", "node": "n2", "type": "pulse_laser", "normal": [1.0, 0.0, 0.0]},
+			{"id": "m_shield", "node": "n1", "type": "deflector_mk1", "normal": [0.0, 1.0, 0.0]}
+		],
+		{},
+		"bastion_frigate"
+	)
+
+func _module_fuel_state(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary, override_components: Dictionary = {}) -> Dictionary:
+	var design = ShipDesignScript.from_dict(_module_fuel_fixture_graph(), shipbuilding)
+	ResourceNetworkScript.auto_route_missing(design, components, shipbuilding)
+	var hull: Dictionary = _hull_by_id(hulls, "bastion_frigate")
+	var stats: Dictionary = ShipCalculatorScript.calculate_design(hull, design, components, combat, shipbuilding)
+	var state: Dictionary = StructuralCombatScript.initialize_state(design, stats.get("load_result", {}), shipbuilding, combat, hull, components)
+	return {"design": design, "stats": stats, "state": state, "hull": hull}
+
+func _run_module_fuel_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
+	var structural: Dictionary = combat.get("structural", {}) if combat.get("structural", {}) is Dictionary else {}
+	var module_cfg: Dictionary = structural.get("integrity", {}).get("module_integrity", {}) if structural.get("integrity", {}).get("module_integrity", {}) is Dictionary else {}
+	var fuel_cfg: Dictionary = combat.get("fuel_runtime", {}) if combat.get("fuel_runtime", {}) is Dictionary else {}
+	var fuel_fx_cfg: Dictionary = fuel_cfg.get("fx", {}) if fuel_cfg.get("fx", {}) is Dictionary else {}
+	var multipliers: Dictionary = module_cfg.get("category_multipliers", {}) if module_cfg.get("category_multipliers", {}) is Dictionary else {}
+	_check(
+		bool(fuel_cfg.get("enabled", false))
+		and float(fuel_cfg.get("tank_conductance", 0.0)) > 0.0
+		and float(fuel_cfg.get("line_volume_tonnes", 0.0)) > 0.0
+		and fuel_fx_cfg.get("color", "") == "palette:fx.fuel.mist"
+		and float(fuel_fx_cfg.get("max_mist_per_tick", 0)) > 0.0
+		and float(module_cfg.get("per_mass_point", 0.0)) > 0.0
+		and float(module_cfg.get("breach_ratio", 0.0)) > 0.0
+		and multipliers.has("reactor") and multipliers.has("fuel_tank") and multipliers.has("weapon")
+		and float(multipliers.get("reactor", 0.0)) > float(multipliers.get("weapon", 0.0))
+		and float(multipliers.get("weapon", 0.0)) > float(multipliers.get("fuel_tank", 0.0)),
+		"data/combat.json declares module integrity ratios/category multipliers (reactor tough, weapon medium, fuel tank fragile) and fuel runtime conductance/line volume/FX caps."
+	)
+
+	# Ray ordering across panels, modules, and edges: distance, panel, arc match, module, stable ID.
+	var tie_panel_metrics := {
+		"p_a": {"center": Vector3.ZERO, "basis": Basis.IDENTITY, "half_extents": Vector3.ONE, "primary_arc": "aft", "edge": "e_panel"},
+		"p_b": {"center": Vector3.ZERO, "basis": Basis.IDENTITY, "half_extents": Vector3.ONE, "primary_arc": "fore", "edge": "e_panel2"}
+	}
+	var tie_edge_metrics := {
+		"e_a": {"center": Vector3.ZERO, "basis": Basis.IDENTITY, "half_extents": Vector3.ONE}
+	}
+	var tie_module_metrics := {
+		"m_a": {"center": Vector3.ZERO, "basis": Basis.IDENTITY, "half_extents": Vector3.ONE, "primary_arc": "fore"},
+		"m_b": {"center": Vector3.ZERO, "basis": Basis.IDENTITY, "half_extents": Vector3.ONE, "primary_arc": "aft"}
+	}
+	var tie_hits: Array = StructuralGeometryScript.cast_ray(
+		tie_edge_metrics, tie_panel_metrics, {"p_a": "intact", "p_b": "intact"},
+		{"e_panel": true, "e_panel2": true, "e_a": true},
+		Vector3(0.0, 0.0, -5.0), Vector3(0.0, 0.0, 1.0), 20.0, "fore",
+		tie_module_metrics, {"m_a": "intact", "m_b": "intact"}
+	)
+	var tie_ids: Array[String] = []
+	for raw_hit in tie_hits:
+		tie_ids.append(str((raw_hit as Dictionary).get("id", "")))
+	var destroyed_skip_hits: Array = StructuralGeometryScript.cast_ray(
+		tie_edge_metrics, tie_panel_metrics, {"p_a": "intact", "p_b": "intact"},
+		{"e_panel": true, "e_panel2": true, "e_a": true},
+		Vector3(0.0, 0.0, -5.0), Vector3(0.0, 0.0, 1.0), 20.0, "fore",
+		tie_module_metrics, {"m_a": "destroyed", "m_b": "intact"}
+	)
+	var skip_ids: Array[String] = []
+	for raw_hit in destroyed_skip_hits:
+		skip_ids.append(str((raw_hit as Dictionary).get("id", "")))
+	_check(
+		tie_ids.size() == 5 and tie_ids[0] == "p_b" and tie_ids[1] == "p_a"
+		and tie_ids[2] == "m_a" and tie_ids[3] == "m_b" and tie_ids[4] == "e_a"
+		and not skip_ids.has("m_a"),
+		"cast_ray resolves panel > arc match > module > edge ties and excludes destroyed modules from the active set."
+	)
+
+	# Integrity derivation from mass, per_mass_point, category multiplier, and optional component multiplier.
+	var instance: Dictionary = _module_fuel_state(hulls, components, combat, shipbuilding)
+	var state: Dictionary = instance.get("state", {})
+	var per_mass := float(module_cfg.get("per_mass_point", 1.0))
+	var expected_tank := float(components.get("fuel_tank_small", {}).get("mass", 0.0)) * per_mass * float(multipliers.get("fuel_tank", 1.0))
+	var expected_reactor := float(components.get("fusion_core", {}).get("mass", 0.0)) * per_mass * float(multipliers.get("reactor", 1.0))
+	var expected_weapon := float(components.get("pulse_laser", {}).get("mass", 0.0)) * per_mass * float(multipliers.get("weapon", 1.0))
+	var override_components: Dictionary = components.duplicate(true)
+	override_components["pulse_laser"]["integrity_multiplier"] = 1.5
+	var override_instance: Dictionary = _module_fuel_state(hulls, override_components, combat, shipbuilding)
+	var override_state: Dictionary = override_instance.get("state", {})
+	_check(
+		absf(float(state.get("module_base_integrity", {}).get("m_tank", 0.0)) - expected_tank) < 0.001
+		and absf(float(state.get("module_base_integrity", {}).get("m_reactor", 0.0)) - expected_reactor) < 0.001
+		and absf(float(state.get("module_base_integrity", {}).get("m_weapon", 0.0)) - expected_weapon) < 0.001
+		and absf(float(override_state.get("module_base_integrity", {}).get("m_weapon", 0.0)) - expected_weapon * 1.5) < 0.001,
+		"Module integrity derives from mass x per_mass_point x category multiplier with optional component integrity_multiplier."
+	)
+
+	# Stock spawn contract: intact modules, full tanks, seeded pressure, installed totals unchanged.
+	var leviathan_blueprint: Dictionary = HullTemplateGeneratorScript.generate_blueprint("leviathan_destroyer", components)
+	var leviathan_design = ShipDesignScript.from_dict(leviathan_blueprint, shipbuilding)
+	var leviathan_hull: Dictionary = _hull_by_id(hulls, "leviathan_destroyer")
+	var leviathan_stats: Dictionary = ShipCalculatorScript.calculate_design(leviathan_hull, leviathan_design, components, combat, shipbuilding)
+	var leviathan_state: Dictionary = StructuralCombatScript.initialize_state(leviathan_design, leviathan_stats.get("load_result", {}), shipbuilding, combat, leviathan_hull, components)
+	var stock_intact := not (leviathan_state.get("module_metrics", {}) as Dictionary).is_empty()
+	for raw_module_id in (leviathan_state.get("module_state", {}) as Dictionary).keys():
+		if str(leviathan_state["module_state"][raw_module_id]) != "intact":
+			stock_intact = false
+	var stock_tanks_full := not (leviathan_state.get("fuel_state", {}).get("tanks", {}) as Dictionary).is_empty()
+	for raw_tank_id in (leviathan_state.get("fuel_state", {}).get("tanks", {}) as Dictionary).keys():
+		var tank: Dictionary = leviathan_state["fuel_state"]["tanks"][raw_tank_id]
+		if absf(float(tank.get("amount", 0.0)) - float(tank.get("capacity", 0.0))) > 0.001:
+			stock_tanks_full = false
+	var stock_pressure_ok := false
+	for raw_comp_id in (leviathan_state.get("compartments", {}).get("compartments", {}) as Dictionary).keys():
+		var comp: Dictionary = leviathan_state["compartments"]["compartments"][raw_comp_id]
+		if bool(comp.get("seeded", false)) and float(comp.get("pressure", 0.0)) > 0.0:
+			stock_pressure_ok = true
+	var runtime_serialization_before := BlueprintSerializerScript.stringify(leviathan_design, false, shipbuilding)
+	var runtime_serialization_clean := not runtime_serialization_before.contains("fuel_state") \
+		and not runtime_serialization_before.contains("module_state") \
+		and not runtime_serialization_before.contains("module_integrity") \
+		and not runtime_serialization_before.contains("ruptured_link_ids") \
+		and not runtime_serialization_before.contains("compartments")
+	_check(
+		stock_intact and stock_tanks_full and stock_pressure_ok
+		and absf(float(leviathan_stats.get("delta_v", 0.0)) - float(ShipCalculatorScript.calculate_design(leviathan_hull, leviathan_design, components, combat, shipbuilding).get("delta_v", 0.0))) < 0.001
+		and absf(float(leviathan_stats.get("usable_fuel", 0.0)) - float(leviathan_stats.get("fuel_capacity", 0.0))) < 0.001
+		and runtime_serialization_clean,
+		"Stock Leviathan spawns with intact modules, full tanks, seeded pressure, unchanged installed fuel/delta-v totals, and runtime state never serialized."
+	)
+
+	# Module state transitions and destroyed-module exclusion from snapshot/stats/supply graph.
+	var module_state: Dictionary = state.get("module_state", {})
+	var module_base := float(state.get("module_base_integrity", {}).get("m_weapon", 0.0))
+	var breach_result: Dictionary = StructuralCombatScript.apply_module_damage(state, "m_weapon", module_base * 0.45, {"tick": 5, "cause": "weapon_impact"})
+	var breached_ok := str(module_state.get("m_weapon", "")) == "breached" and not (breach_result.get("events", []) as Array).is_empty()
+	var breach_event: Dictionary = (breach_result.get("events", []) as Array)[0] if not (breach_result.get("events", []) as Array).is_empty() else {}
+	var destroy_result: Dictionary = StructuralCombatScript.apply_module_damage(state, "m_weapon", module_base * 2.0, {"tick": 6, "cause": "weapon_impact"})
+	var destroy_kind_ok := false
+	for raw_event in destroy_result.get("events", []):
+		if raw_event is Dictionary and str((raw_event as Dictionary).get("kind", "")) == "module_destroyed" \
+				and str((raw_event as Dictionary).get("cause", "")) == "weapon_impact":
+			destroy_kind_ok = true
+	var pressure_destroy_state: Dictionary = _module_fuel_state(hulls, components, combat, shipbuilding).get("state", {})
+	var pressure_result: Dictionary = StructuralCombatScript.apply_module_damage(pressure_destroy_state, "m_tank", 999.0, {"tick": 9, "cause": "pressure_load"})
+	var pressure_cause_ok := false
+	for raw_event in pressure_result.get("events", []):
+		if raw_event is Dictionary and str((raw_event as Dictionary).get("kind", "")) == "module_destroyed" \
+				and str((raw_event as Dictionary).get("cause", "")) == "pressure_load":
+			pressure_cause_ok = true
+	var snapshot_after_destroy = StructuralCombatScript.build_live_snapshot(state)
+	var snapshot_module_ids: Array = []
+	for raw_module in snapshot_after_destroy.modules:
+		if raw_module is Dictionary:
+			snapshot_module_ids.append(str((raw_module as Dictionary).get("id", "")))
+	var live_after_destroy: Dictionary = StructuralCombatScript.refresh_live_state(state, {"tick": 7}, "")
+	var core_stats_after_destroy: Dictionary = ShipCalculatorScript.calculate_graph(
+		instance.get("hull", {}), state.get("design"), components, combat, shipbuilding, live_after_destroy.get("live_evaluation", {})
+	)
+	_check(
+		breached_ok and str(breach_event.get("kind", "")) == "module_breached"
+		and str(module_state.get("m_weapon", "")) == "destroyed"
+		and destroy_kind_ok and pressure_cause_ok
+		and not snapshot_module_ids.has("m_weapon")
+		and int(core_stats_after_destroy.get("weapon_count", -1)) == 0
+		and float(core_stats_after_destroy.get("weapon_dps", 1.0)) <= 0.001,
+		"Modules transition intact -> breached -> destroyed at data ratios, emit cause-tagged events, and destroyed modules leave the stats/evaluate_live snapshot."
+	)
+
+	# Tank vent: exponential 0.13.0 orifice model, monotonic to zero, start/end events only.
+	var vent_instance: Dictionary = _module_fuel_state(hulls, components, combat, shipbuilding)
+	var vent_state: Dictionary = vent_instance.get("state", {})
+	var tank_id := "m_tank"
+	var tank_base := float(vent_state.get("module_base_integrity", {}).get(tank_id, 0.0))
+	var vent_breach: Dictionary = StructuralCombatScript.apply_module_damage(vent_state, tank_id, tank_base * 0.45, {"tick": 20, "cause": "weapon_impact"})
+	var tank_ref: Dictionary = vent_state.get("fuel_state", {}).get("tanks", {}).get(tank_id, {})
+	var vent_event_kinds: Dictionary = {}
+	for raw_event in vent_breach.get("events", []):
+		if raw_event is Dictionary:
+			vent_event_kinds[str((raw_event as Dictionary).get("kind", ""))] = true
+	var opening := float(tank_ref.get("opening_area", 0.0))
+	var capacity := float(tank_ref.get("capacity", 0.0))
+	var amount_before := float(tank_ref.get("amount", 0.0))
+	var k := float(fuel_cfg.get("tank_conductance", 0.0))
+	var dt := 1.0 / 60.0
+	var expected_after_tick := amount_before * exp(-k * opening / maxf(capacity, 0.000001) * dt)
+	FuelSystemScript.tick(vent_state, dt, 21)
+	var amount_after_tick := float(vent_state["fuel_state"]["tanks"][tank_id].get("amount", 0.0))
+	var monotonic := true
+	var tick_events := 0
+	var previous_amount := amount_after_tick
+	for step in range(2400):
+		var tick_result: Dictionary = FuelSystemScript.tick(vent_state, dt, 22 + step)
+		tick_events += (tick_result.get("events", []) as Array).size()
+		var current_amount := float(vent_state["fuel_state"]["tanks"][tank_id].get("amount", 0.0))
+		if current_amount > previous_amount + 0.000001:
+			monotonic = false
+		previous_amount = current_amount
+		if current_amount <= 0.0 and (vent_state["fuel_state"].get("active_tanks", []) as Array).is_empty():
+			break
+	var vent_final: Dictionary = FuelSystemScript.get_snapshot(vent_state)
+	var final_kinds: Dictionary = {}
+	var event_count_total := 0
+	# Final event was emitted on the drying tick; capture its kind from state totals/log parity.
+	_check(
+		vent_event_kinds.has("module_breached") and vent_event_kinds.has("tank_ruptured") and vent_event_kinds.has("fuel_vented")
+		and opening > 0.0 and absf(amount_after_tick - expected_after_tick) < 0.001
+		and monotonic and float(vent_state["fuel_state"]["tanks"][tank_id].get("amount", 0.0)) == 0.0
+		and (vent_state["fuel_state"].get("active_tanks", []) as Array).is_empty()
+		and tick_events <= 2 and absf(float(vent_final.get("total_vented", 0.0)) - capacity) < 0.01
+		and FuelSystemScript.get_emitters(vent_state).is_empty(),
+		"Breached tank vents via the 0.13.0 orifice function with tank_conductance monotonically to zero using start/end events only (no per-tick spam)."
+	)
+
+	# Destroyed tank dumps remaining amount in one burst and cuts engine fuel feed.
+	var dump_instance: Dictionary = _module_fuel_state(hulls, components, combat, shipbuilding)
+	var dump_state: Dictionary = dump_instance.get("state", {})
+	var dump_tank_capacity := float(dump_state.get("fuel_state", {}).get("tanks", {}).get("m_tank", {}).get("capacity", 0.0))
+	var dump_result: Dictionary = StructuralCombatScript.apply_module_damage(dump_state, "m_tank", 999.0, {"tick": 30, "cause": "weapon_impact"})
+	var dump_burst_amount := -1.0
+	var dump_saw_tank_ruptured := false
+	for raw_event in dump_result.get("events", []):
+		if not (raw_event is Dictionary):
+			continue
+		var dump_event: Dictionary = raw_event
+		if str(dump_event.get("kind", "")) == "tank_ruptured":
+			dump_saw_tank_ruptured = true
+		if str(dump_event.get("kind", "")) == "fuel_vented" and str(dump_event.get("phase", "")) == "burst":
+			dump_burst_amount = float(dump_event.get("amount", 0.0))
+	var dump_snapshot_after: Dictionary = FuelSystemScript.get_snapshot(dump_state)
+	var dump_supply_map: Dictionary = FuelSystemScript.fuel_supply_map(dump_state)
+	var dump_live: Dictionary = StructuralCombatScript.refresh_live_state(dump_state, {"tick": 31}, "")
+	var dump_eval: Dictionary = dump_live.get("live_evaluation", {})
+	_check(
+		dump_saw_tank_ruptured and absf(dump_burst_amount - dump_tank_capacity) < 0.001
+		and float(dump_snapshot_after.get("usable_remaining", -1.0)) == 0.0
+		and absf(float(dump_supply_map.get("m_tank", -1.0))) < 0.001
+		and not bool((dump_eval.get("module_states", {}) as Dictionary).get("m_engine", {}).get("fuel", true))
+		and not bool((dump_eval.get("module_states", {}) as Dictionary).get("m_engine", {}).get("online", true)),
+		"Destroyed tank emits tank_ruptured plus one fuel_vented burst for its remaining amount and removes fuel supply through evaluate_live."
+	)
+
+	# Link rupture by ray: line volume vented, blocked, engine offline, then damage-control auto-reroute restores.
+	var link_instance: Dictionary = _module_fuel_state(hulls, components, combat, shipbuilding)
+	var link_state: Dictionary = link_instance.get("state", {})
+	var fuel_link: Dictionary = {}
+	for raw_link in link_state.get("link_records", []):
+		if raw_link is Dictionary and str((raw_link as Dictionary).get("resource_type", "")) == "fuel":
+			fuel_link = raw_link
+			break
+	var link_id := str(fuel_link.get("id", ""))
+	var link_cells: Array[Vector3i] = ResourceNetworkScript.link_path_cells(fuel_link, shipbuilding)
+	var grid_unit := float(MaterialLibraryScript.get_grid_unit(shipbuilding))
+	var chosen_cell: Vector3i = link_cells[0] if not link_cells.is_empty() else Vector3i.ZERO
+	var graph_center := Vector3(float(chosen_cell.x), float(chosen_cell.y), float(chosen_cell.z)) * grid_unit
+	var combat_center := Vector3(graph_center.z, graph_center.y, -graph_center.x)
+	var link_origin := combat_center + Vector3(0.0, 0.0, -3.0)
+	var link_ray: Dictionary = FuelSystemScript.detect_ray_link_hits(link_state, link_origin, Vector3(0.0, 0.0, 1.0), 10.0, {"tick": 40})
+	var ruptured_ok := (link_ray.get("ruptured_links", []) as Array).has(link_id)
+	var ruptured_flag_before_reroute := str(link_state.get("ruptured_link_ids", {}).get(link_id, "")) == "true"
+	var link_rupture_event := false
+	var link_vent_event := false
+	for raw_event in link_ray.get("events", []):
+		if raw_event is Dictionary and str((raw_event as Dictionary).get("kind", "")) == "fuel_link_ruptured":
+			link_rupture_event = str((raw_event as Dictionary).get("link_id", "")) == link_id
+		if raw_event is Dictionary and str((raw_event as Dictionary).get("kind", "")) == "fuel_vented" \
+				and str((raw_event as Dictionary).get("phase", "")) == "link":
+			link_vent_event = absf(float((raw_event as Dictionary).get("amount", 0.0)) - float(fuel_cfg.get("line_volume_tonnes", -1.0))) < 0.0001
+	var blocked_update: Dictionary = StructuralCombatScript.refresh_live_state(link_state, {"tick": 41}, "")
+	var blocked_eval: Dictionary = blocked_update.get("live_evaluation", {})
+	var engine_offline_event := false
+	for raw_event in blocked_update.get("system_events", []):
+		if raw_event is Dictionary and str((raw_event as Dictionary).get("kind", "")) == "module_offline" \
+				and str((raw_event as Dictionary).get("module_id", "")) == "m_engine":
+			engine_offline_event = str((raw_event as Dictionary).get("link_id", "")) == link_id
+	var reroute_snapshot = StructuralCombatScript.build_live_snapshot(link_state)
+	var kept_links: Array[Dictionary] = []
+	for raw_link in link_state.get("link_records", []):
+		if raw_link is Dictionary and str((raw_link as Dictionary).get("id", "")) != link_id:
+			kept_links.append(raw_link)
+	reroute_snapshot.links = kept_links
+	var created_links: Array = ResourceNetworkScript.auto_route_missing(reroute_snapshot, components, shipbuilding)
+	link_state["link_records"] = StructuralCombatScript._duplicate_links(reroute_snapshot.links)
+	var ruptured_ids: Dictionary = link_state.get("ruptured_link_ids", {}) if link_state.get("ruptured_link_ids", {}) is Dictionary else {}
+	ruptured_ids.erase(link_id)
+	link_state["ruptured_link_ids"] = ruptured_ids
+	var rerouted_update: Dictionary = StructuralCombatScript.refresh_live_state(link_state, {"tick": 42}, "rerouted", reroute_snapshot)
+	var rerouted_eval: Dictionary = rerouted_update.get("live_evaluation", {})
+	var reroute_online_event := false
+	for raw_event in rerouted_update.get("system_events", []):
+		if raw_event is Dictionary and str((raw_event as Dictionary).get("kind", "")) == "module_online" \
+				and str((raw_event as Dictionary).get("module_id", "")) == "m_engine" \
+				and str((raw_event as Dictionary).get("cause", "")) == "rerouted":
+			reroute_online_event = true
+	_check(
+		ruptured_ok and link_rupture_event and link_vent_event and ruptured_flag_before_reroute
+		and str((blocked_eval.get("link_states", {}) as Dictionary).get(link_id, "")) == "blocked"
+		and not bool((blocked_eval.get("module_states", {}) as Dictionary).get("m_engine", {}).get("fuel", true))
+		and not bool((blocked_eval.get("module_states", {}) as Dictionary).get("m_engine", {}).get("online", true))
+		and engine_offline_event
+		and not created_links.is_empty() and reroute_online_event
+		and bool((rerouted_eval.get("module_states", {}) as Dictionary).get("m_engine", {}).get("online", false)),
+		"A fuel-link ray rupture vents line volume, marks the link blocked, takes the engine offline, and feeds the existing reroute path to restore online state."
+	)
+
+	# Structure loss removes a path cell and ruptures the fuel link once with cause structure_loss.
+	var loss_instance: Dictionary = _module_fuel_state(hulls, components, combat, shipbuilding)
+	var loss_state: Dictionary = loss_instance.get("state", {})
+	loss_state["active_edge_ids"] = {}
+	var loss_update: Dictionary = StructuralCombatScript.refresh_live_state(loss_state, {"tick": 50}, "")
+	var structure_loss_ok := false
+	for raw_event in loss_update.get("system_events", []):
+		if raw_event is Dictionary and str((raw_event as Dictionary).get("kind", "")) == "fuel_link_ruptured" \
+				and str((raw_event as Dictionary).get("cause", "")) == "structure_loss":
+			structure_loss_ok = true
+	_check(
+		structure_loss_ok and not (loss_state.get("fuel_state", {}).get("link_ruptures", {}) as Dictionary).is_empty(),
+		"Structure loss that removes a fuel path cell ruptures the link once with the structure_loss cause tag."
 	)
 
 func _run_impact_fx_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
@@ -4816,9 +5616,9 @@ func _run_live_systems_checks(hulls: Array, components: Dictionary, combat: Dict
 	)
 	# Stock-stat regression guard: stock designs are fully routed and unchanged.
 	var baseline := {
-		"stock_kestrel_corvette": {"mass": 389.850208, "cost": 5713, "thrust": 440.0, "max_speed": 10.157748, "weapon_dps": 76.8, "weapon_effective_dps": 75.264, "shield_capacity": 190.0, "shield_regen": 8.0, "max_weapon_range": 68.0, "average_accuracy": 0.98, "turn_rate": 52.0, "hull_repair": 0.0},
-		"stock_bastion_frigate": {"mass": 1057.458944, "cost": 14272, "thrust": 920.0, "max_speed": 7.830091, "weapon_dps": 160.8, "weapon_effective_dps": 153.384, "shield_capacity": 570.0, "shield_regen": 26.45, "max_weapon_range": 82.0, "average_accuracy": 0.955, "turn_rate": 34.0, "hull_repair": 4.0},
-		"stock_leviathan_destroyer": {"mass": 2126.243934, "cost": 27285, "thrust": 1380.0, "max_speed": 5.841287, "weapon_dps": 237.36, "weapon_effective_dps": 227.0424, "shield_capacity": 950.0, "shield_regen": 43.7, "max_weapon_range": 125.44, "average_accuracy": 0.958333, "turn_rate": 22.0, "hull_repair": 4.0}
+		"stock_kestrel_corvette": {"mass": 389.741990, "cost": 5697, "thrust": 440.0, "max_speed": 10.160568, "weapon_dps": 76.8, "weapon_effective_dps": 75.264, "shield_capacity": 190.0, "shield_regen": 8.0, "max_weapon_range": 68.0, "average_accuracy": 0.98, "turn_rate": 52.0, "hull_repair": 0.0},
+		"stock_bastion_frigate": {"mass": 1057.956288, "cost": 14347, "thrust": 920.0, "max_speed": 7.826410, "weapon_dps": 160.8, "weapon_effective_dps": 153.384, "shield_capacity": 570.0, "shield_regen": 26.45, "max_weapon_range": 82.0, "average_accuracy": 0.955, "turn_rate": 34.0, "hull_repair": 4.0},
+		"stock_leviathan_destroyer": {"mass": 2127.997709, "cost": 27548, "thrust": 1380.0, "max_speed": 5.836472, "weapon_dps": 237.36, "weapon_effective_dps": 227.0424, "shield_capacity": 950.0, "shield_regen": 43.7, "max_weapon_range": 125.44, "average_accuracy": 0.958333, "turn_rate": 22.0, "hull_repair": 4.0}
 	}
 	var stock_doc = _load_json("res://data/designs_stock.json")
 	var stock_entries: Array = (stock_doc as Dictionary).get("designs", []) if stock_doc is Dictionary else []

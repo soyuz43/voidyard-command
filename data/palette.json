@@ -212,6 +212,12 @@
     "debug.compartment.mid": "#b08a48",
     "debug.compartment.high": "#d9aa4a",
     "debug.compartment.leak": "#d9954e",
-    "debug.compartment.label": "#d6c5a8"
+    "debug.compartment.label": "#d6c5a8",
+    "fx.fuel.mist": "#e69a4e",
+    "debug.module.intact": "#7fa86f",
+    "debug.module.breached": "#d9aa4a",
+    "debug.module.destroyed": "#d26057",
+    "debug.module.bar": "#c9b78f",
+    "debug.module.tank": "#e0a050"
   }
 }

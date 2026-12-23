@@ -128,7 +128,28 @@
       "panel_integrity_per_mass": 4,
       "minimum_panel_integrity": 1,
       "panel_breach_ratio": 0.6,
-      "panel_destroyed_ratio": 0
+      "panel_destroyed_ratio": 0,
+      "module_integrity": {
+        "per_mass_point": 1.0,
+        "minimum_module_integrity": 1.0,
+        "category_multipliers": {
+          "reactor": 1.5,
+          "fuel_tank": 0.55,
+          "weapon": 0.9,
+          "engine": 1.0,
+          "shield": 0.85,
+          "utility": 0.7,
+          "crew": 0.8,
+          "bridge": 1.1,
+          "armor": 1.0,
+          "hardpoint": 0.8,
+          "conduit": 0.7,
+          "default": 0.85
+        },
+        "breach_ratio": 0.6,
+        "destroyed_ratio": 0.0,
+        "ray_damage_retention": 0.25
+      }
     },
     "penetration": {
       "armor_class_scale": 1,
@@ -204,6 +225,11 @@
       "panel_intact_color": "palette:fx.panel.intact",
       "panel_breached_color": "palette:fx.panel.breached",
       "panel_destroyed_color": "palette:ui.danger",
+      "module_intact_color": "palette:debug.module.intact",
+      "module_breached_color": "palette:debug.module.breached",
+      "module_destroyed_color": "palette:debug.module.destroyed",
+      "module_bar_color": "palette:debug.module.bar",
+      "tank_color": "palette:debug.module.tank",
       "island_colors": [
         "palette:fx.island.1",
         "palette:fx.island.2",
@@ -366,6 +392,37 @@
         160,
         440
       ]
+    }
+  },
+  "fuel_runtime": {
+    "enabled": true,
+    "tank_conductance": 160,
+    "line_volume_tonnes": 0.05,
+    "venting_end_tonnes": 0.0005,
+    "empty_epsilon": 0.0001,
+    "breach_area_fraction": 0.6,
+    "breach_area_min_fraction": 0.05,
+    "breach_area_max_fraction": 0.6,
+    "fx": {
+      "color": "palette:fx.fuel.mist",
+      "max_mist_per_tick": 16,
+      "emission_rate_scale": 3.0,
+      "spread_deg": 24,
+      "speed": [
+        1.4,
+        3.8
+      ],
+      "ttl": [
+        0.7,
+        1.4
+      ],
+      "size": [
+        0.22,
+        0.62
+      ],
+      "damping": 0.5,
+      "burst_instances": 18,
+      "link_burst_instances": 4
     }
   },
   "defense": {

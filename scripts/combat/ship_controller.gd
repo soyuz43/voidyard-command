@@ -15,6 +15,7 @@ const CombatTelemetryScript = preload("res://scripts/combat/combat_telemetry.gd"
 const StructuralCombatScript = preload("res://scripts/combat/structural_combat.gd")
 const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_network.gd")
 const PressureSystemScript = preload("res://scripts/combat/pressure_system.gd")
+const FuelSystemScript = preload("res://scripts/combat/fuel_system.gd")
 
 const TEAM_PLAYER := 0
 const TEAM_ENEMY := 1
@@ -488,6 +489,17 @@ func _resolve_structural_impact(amount: float, hit_position: Vector3, impact_dir
 		structural_state["design"] = design
 	var live_update: Dictionary = {}
 	var structural_batch := false
+	var runtime_supply_change := bool(structural_result.get("fuel_supply_changed", false))
+	if not runtime_supply_change:
+		for raw_module_event in structural_result.get("module_events", []):
+			if raw_module_event is Dictionary and str((raw_module_event as Dictionary).get("kind", "")) == "module_destroyed":
+				runtime_supply_change = true
+				break
+	if not runtime_supply_change:
+		for raw_system_event in structural_result.get("system_events", []):
+			if raw_system_event is Dictionary and str((raw_system_event as Dictionary).get("kind", "")) == "module_destroyed":
+				runtime_supply_change = true
+				break
 	if structural_result.has("core_stats"):
 		if structural_result.has("core_compiled"):
 			compiled = (structural_result["core_compiled"] as Dictionary).duplicate(true)
@@ -503,7 +515,9 @@ func _resolve_structural_impact(amount: float, hit_position: Vector3, impact_dir
 			"system_events": structural_result.get("system_events", []),
 			"system_log_lines": structural_result.get("system_log_lines", [])
 		}
-		structural_batch = not (structural_result.get("severed_edges", []) as Array).is_empty()
+		structural_batch = not (structural_result.get("severed_edges", []) as Array).is_empty() \
+			or not (structural_result.get("ruptured_links", []) as Array).is_empty() \
+			or runtime_supply_change
 	elif panel_state_changed:
 		var panel_route_affected := false
 		for panel_id in destroyed_panels:
@@ -513,20 +527,17 @@ func _resolve_structural_impact(amount: float, hit_position: Vector3, impact_dir
 				panel_route_affected = true
 				break
 		if panel_route_affected and not structural_state.is_empty():
-			live_update = StructuralCombatScript.refresh_live_state(structural_state, context, "route_severed")
+			live_update = _refresh_live_after_state_change(context, "route_severed")
 			live_update["system_events"] = (live_update.get("system_events", []) as Array).duplicate()
 			live_update["system_log_lines"] = (live_update.get("system_log_lines", []) as Array).duplicate()
 			(live_update["system_events"] as Array).append_array(structural_result.get("system_events", []))
 			(live_update["system_log_lines"] as Array).append_array(structural_result.get("system_log_lines", []))
-			var panel_live_eval: Dictionary = live_update.get("live_evaluation", {})
-			if not panel_live_eval.is_empty():
-				design = structural_state.get("design")
-				var panel_stats: Dictionary = ShipCalculator.calculate_graph(
-					hull, design, Catalog.components, combat_config, Catalog.shipbuilding, panel_live_eval)
-				_apply_core_structural_stats(panel_stats)
-				structural_batch = true
-			else:
-				_build_graph_visuals(_team_color())
+			structural_batch = not (live_update.get("live_evaluation", {}) as Dictionary).is_empty() \
+				or runtime_supply_change or not (structural_result.get("ruptured_links", []) as Array).is_empty()
+		elif runtime_supply_change and not structural_state.is_empty():
+			live_update = _refresh_live_after_state_change(context, "")
+			live_update = _merge_direct_structural_events(live_update, structural_result)
+			structural_batch = true
 		else:
 			_build_graph_visuals(_team_color())
 			if not (structural_result.get("system_events", []) as Array).is_empty() or not (structural_result.get("system_log_lines", []) as Array).is_empty():
@@ -535,11 +546,43 @@ func _resolve_structural_impact(amount: float, hit_position: Vector3, impact_dir
 					"system_events": structural_result.get("system_events", []),
 					"system_log_lines": structural_result.get("system_log_lines", [])
 				}
+	elif runtime_supply_change and not structural_state.is_empty():
+		live_update = _refresh_live_after_state_change(context, "")
+		live_update = _merge_direct_structural_events(live_update, structural_result)
+		structural_batch = true
+	elif not (structural_result.get("system_events", []) as Array).is_empty() or not (structural_result.get("system_log_lines", []) as Array).is_empty():
+		live_update = {
+			"live_evaluation": {},
+			"system_events": structural_result.get("system_events", []),
+			"system_log_lines": structural_result.get("system_log_lines", [])
+		}
 	if not live_update.is_empty():
 		_emit_system_transitions(live_update.get("system_events", []), live_update.get("system_log_lines", []))
 		if structural_batch:
 			_schedule_reroute(live_update.get("live_evaluation", {}), true)
 	return structural_events
+
+func _refresh_live_after_state_change(context: Dictionary, cause_hint: String = "") -> Dictionary:
+	if structural_state.is_empty():
+		return {}
+	var live_update: Dictionary = StructuralCombatScript.refresh_live_state(structural_state, context, cause_hint)
+	var live_eval: Dictionary = live_update.get("live_evaluation", {}) if live_update.get("live_evaluation", {}) is Dictionary else {}
+	if not live_eval.is_empty():
+		design = structural_state.get("design")
+		var new_stats: Dictionary = ShipCalculator.calculate_graph(
+			hull, design, Catalog.components, combat_config, Catalog.shipbuilding, live_eval)
+		_apply_core_structural_stats(new_stats)
+	return live_update
+
+func _merge_direct_structural_events(live_update: Dictionary, structural_result: Dictionary) -> Dictionary:
+	var merged: Dictionary = live_update.duplicate()
+	var events: Array = (structural_result.get("system_events", []) as Array).duplicate()
+	events.append_array(merged.get("system_events", []))
+	var logs: Array = (structural_result.get("system_log_lines", []) as Array).duplicate()
+	logs.append_array(merged.get("system_log_lines", []))
+	merged["system_events"] = events
+	merged["system_log_lines"] = logs
+	return merged
 
 func _emit_system_transitions(events: Array, log_lines: Array) -> void:
 	if not events.is_empty():
@@ -661,8 +704,28 @@ func _attempt_reroute(due_keys: Array[String]) -> void:
 	if bool(reroute_config.get("requires_damage_control", true)) and not _is_damage_control_online(current_states):
 		return
 	var snapshot = StructuralCombatScript.build_live_snapshot(structural_state)
+	var ruptured: Dictionary = structural_state.get("ruptured_link_ids", {}) if structural_state.get("ruptured_link_ids", {}) is Dictionary else {}
+	if not ruptured.is_empty():
+		var kept_rupture_links: Array[Dictionary] = []
+		for raw_link in snapshot.links:
+			if raw_link is Dictionary:
+				var link_ref: Dictionary = raw_link
+				var link_ref_id := str(link_ref.get("id", ""))
+				if ruptured.has(link_ref_id) and not bool(link_ref.get("manual", false)):
+					continue
+				kept_rupture_links.append(link_ref)
+		snapshot.links = kept_rupture_links
 	ResourceNetworkScript.auto_route_missing(snapshot, Catalog.components, Catalog.shipbuilding)
 	structural_state["link_records"] = StructuralCombatScript._duplicate_links(snapshot.links)
+	if not ruptured.is_empty():
+		var present_link_ids: Dictionary = {}
+		for raw_link in structural_state["link_records"]:
+			if raw_link is Dictionary:
+				present_link_ids[str((raw_link as Dictionary).get("id", ""))] = true
+		for raw_ruptured_id in ruptured.keys():
+			if not present_link_ids.has(str(raw_ruptured_id)):
+				ruptured.erase(raw_ruptured_id)
+		structural_state["ruptured_link_ids"] = ruptured
 	var live_update := StructuralCombatScript.refresh_live_state(structural_state, {"tick": _simulation_tick}, "rerouted", snapshot)
 	var live_eval: Dictionary = live_update.get("live_evaluation", {})
 	var online_events := 0
@@ -829,10 +892,13 @@ func _update_module_visual_visibility() -> void:
 			mount_base.visible = active_modules.has(str(module_id))
 
 func _rebuild_mounts_after_prune() -> void:
+	var module_states: Dictionary = structural_state.get("module_state", {}) if structural_state.get("module_state", {}) is Dictionary else {}
 	var previous_mounts: Dictionary = {}
 	for old_mount in mount_components:
 		var old_spec: Dictionary = old_mount.spec
 		var old_id := str(old_spec.get("module_id", old_spec.get("slot", "")))
+		if str(module_states.get(old_id, "intact")) == "destroyed":
+			old_mount.set_destroyed()
 		if not old_id.is_empty():
 			previous_mounts[old_id] = {
 				"yaw": old_mount.current_yaw,
@@ -865,7 +931,10 @@ func _rebuild_mounts_after_prune() -> void:
 			mount._offline_start_yaw = float(previous.get("offline_start_yaw", mount.current_yaw))
 			mount._offline_start_pitch = float(previous.get("offline_start_pitch", mount.current_pitch))
 			mount.online = bool(previous.get("online", true))
-		mount.set_online(bool(weapon.get("online", true)))
+		if str(module_states.get(module_id, "intact")) == "destroyed":
+			mount.set_destroyed()
+		else:
+			mount.set_online(bool(weapon.get("online", true)))
 		mount_components.append(mount)
 	for visual_index in _mount_pivots.keys():
 		var pivot = _mount_pivots[visual_index]
@@ -892,6 +961,18 @@ func simulation_tick(delta: float) -> void:
 		var topology = structural_state.get("compartments", {})
 		if topology is Dictionary and bool((topology as Dictionary).get("enabled", false)):
 			_telemetry().record_pressure_state(_telemetry_id(), PressureSystemScript.get_snapshot(structural_state))
+		var fuel_tick: Dictionary = FuelSystemScript.tick(structural_state, delta, _simulation_tick)
+		var fuel_events: Array = fuel_tick.get("events", [])
+		var fuel_logs: Array = fuel_tick.get("log_lines", [])
+		if bool(fuel_tick.get("supply_changed", false)):
+			var fuel_update := _refresh_live_after_state_change({"tick": _simulation_tick}, "supply_lost")
+			var combined_events: Array = fuel_events.duplicate()
+			combined_events.append_array(fuel_update.get("system_events", []))
+			var combined_logs: Array = fuel_logs.duplicate()
+			combined_logs.append_array(fuel_update.get("system_log_lines", []))
+			_emit_system_transitions(combined_events, combined_logs)
+		elif not fuel_events.is_empty() or not fuel_logs.is_empty():
+			_emit_system_transitions(fuel_events, fuel_logs)
 	defense.tick(delta)
 	if design != null and bool(stats.get("graph_mode", false)) and velocity.length_squared() > 0.0001:
 		# Fatigue only modifies effective structural integrity in combat; it never severs edges on its own.
