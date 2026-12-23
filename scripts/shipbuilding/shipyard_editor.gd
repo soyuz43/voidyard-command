@@ -7,6 +7,11 @@ const ShipyardCameraScript = preload("res://scripts/shipbuilding/shipyard_camera
 const PlacementRuleEngineScript = preload("res://scripts/shipbuilding/placement_rule_engine.gd")
 const PartCatalogScript = preload("res://scripts/shipbuilding/part_catalog.gd")
 const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_network.gd")
+const InteriorAuditScript = preload("res://scripts/shipbuilding/interior_audit.gd")
+const LayoutTradeoffScript = preload("res://scripts/shipbuilding/layout_tradeoff.gd")
+const BlueprintCompilerScript = preload("res://scripts/shipbuilding/blueprint_compiler.gd")
+const ChangePreviewScript = preload("res://scripts/shipbuilding/change_preview.gd")
+const InteriorWorkOrdersScript = preload("res://scripts/shipbuilding/interior_work_orders.gd")
 const BlueprintCommandStackScript = preload("res://scripts/shipbuilding/blueprint_command_stack.gd")
 const DryDockScene = preload("res://scenes/drydock/dry_dock.tscn")
 const OrbitalEnvironmentScene = preload("res://scenes/drydock/orbital_environment.tscn")
@@ -18,6 +23,8 @@ signal placement_feedback(message: String, valid: bool)
 signal document_revision_changed(revision: int)
 signal depth_offset_changed(value: float)
 signal view_mode_changed(explode_enabled: bool, explode_amount: float)
+signal view_layout_changed(mode: String)
+signal audit_changed(report: Dictionary)
 signal placement_candidate_changed(candidate)
 
 const TOOL_SELECT := "select"
@@ -35,6 +42,9 @@ const WORK_PLANE_LABELS := {
 	WORK_PLANE_FLOOR: "Floor (XZ)",
 	WORK_PLANE_SIDE: "Side (YZ)"
 }
+const VIEW_EXTERIOR := "exterior"
+const VIEW_COMPONENTS := "components"
+const ROLL_STEP_DEGREES := 15.0
 const TOOL_LABELS := {
 	TOOL_SELECT: "Select",
 	TOOL_NODE: "Place Node",
@@ -70,6 +80,7 @@ var debug_enabled: bool = false
 var silhouette_enabled: bool = false
 var explode_enabled: bool = false
 var explode_amount: float = 0.0
+var view_mode: String = VIEW_EXTERIOR
 var network_overlay_enabled: bool = true
 var port_overlay_enabled: bool = true
 var dry_dock_enabled: bool = true
@@ -97,6 +108,12 @@ var _orbital_environment
 var _grid_root: Node3D
 var _visual_root: Node3D
 var _debug_root: Node3D
+var _audit_root: Node3D
+var _audit_report: Dictionary = {}
+var _relocating_module_id: String = ""
+var _exterior_view_state: Dictionary = {}
+var _interior_ghost_material: StandardMaterial3D
+var _dragging_roll: bool = false
 var _dry_dock_host: Node3D
 var _dry_dock_instance
 var _dry_dock_result: Dictionary = {}
@@ -141,6 +158,17 @@ var _panel_target_weights: Dictionary = {}
 var _panel_target_offsets: Dictionary = {}
 var _panel_exposure_weights: Dictionary = {}
 var _panel_offsets: Dictionary = {}
+var _before_state_cache: Dictionary = {}
+var _before_state_revision: int = -1
+var _before_state_build_count: int = 0
+var _before_state_hit_count: int = 0
+var _candidate_preview_cache: Dictionary = {}
+var _work_order_preview_cache: Dictionary = {}
+var _work_order_pulse_targets: Array[Dictionary] = []
+var _work_order_pulse_restore: Array[Dictionary] = []
+var _work_order_pulse_material: StandardMaterial3D
+var _work_order_pulse_phase: float = 0.0
+var _work_order_pulse_active: bool = false
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_PASS
@@ -154,6 +182,7 @@ func _process(delta: float) -> void:
 		_pointer_exposure_dirty = false
 	_update_panel_exposure(delta)
 	_update_part_flashes(delta)
+	_update_work_order_pulse(delta)
 	_sync_process_state()
 
 func _build_viewport() -> void:
@@ -189,6 +218,9 @@ func _build_viewport() -> void:
 	_world_root.add_child(_visual_root)
 	_debug_root = Node3D.new()
 	_world_root.add_child(_debug_root)
+	_audit_root = Node3D.new()
+	_audit_root.name = "InteriorAuditMarkers"
+	_world_root.add_child(_audit_root)
 	_dry_dock_host = Node3D.new()
 	_dry_dock_host.name = "DryDockHost"
 	_world_root.add_child(_dry_dock_host)
@@ -264,6 +296,8 @@ func _make_preview_material(color: Color, alpha: float) -> StandardMaterial3D:
 	return material
 
 func set_design(p_design: ShipDesign) -> void:
+	_relocating_module_id = ""
+	clear_work_order_hover()
 	_reset_placement_preview_state()
 	_clear_part_flashes()
 	_dry_dock_plan_signature = ""
@@ -275,6 +309,7 @@ func set_design(p_design: ShipDesign) -> void:
 	_graph = SkeletonGraph.new(config)
 	_graph.load_design(design)
 	_command_stack.reset(_document_fingerprint())
+	_invalidate_preview_caches()
 	_pending_before_snapshot = {}
 	_pending_command_label = ""
 	_edge_start_node = ""
@@ -291,17 +326,20 @@ func set_design(p_design: ShipDesign) -> void:
 		hover_text = ""
 		hover_changed.emit(hover_text)
 	_reset_panel_exposure_state()
-	explode_enabled = design != null and bool(design.volumetric)
+	explode_enabled = design != null and bool(design.volumetric) and view_mode != VIEW_COMPONENTS
 	explode_amount = VOLUMETRIC_EXPLODE_DEFAULT if explode_enabled else 0.0
+	_audit_report = _compute_audit_report()
 	_rebuild_visuals()
 	_rebuild_port_indicators()
 	_fit_camera_to_design()
 	document_revision_changed.emit(_command_stack.revision)
 	view_mode_changed.emit(explode_enabled, explode_amount)
+	audit_changed.emit(get_audit_report())
 
 func set_read_only(value: bool) -> void:
 	read_only = value
 	if read_only:
+		_relocating_module_id = ""
 		active_tool = TOOL_SELECT
 		_edge_start_node = ""
 		_clear_placement_preview()
@@ -324,6 +362,7 @@ func set_tool(tool: String) -> void:
 		_mark_pointer_exposure_dirty()
 		return
 	if TOOL_LABELS.has(tool):
+		_relocating_module_id = ""
 		active_tool = tool
 		_edge_start_node = ""
 		if tool != TOOL_LINK:
@@ -338,8 +377,9 @@ func set_tool(tool: String) -> void:
 		_mark_pointer_exposure_dirty()
 
 func cancel_placement() -> bool:
-	if active_tool == TOOL_SELECT and _edge_start_node.is_empty() and _link_start_port.is_empty():
+	if active_tool == TOOL_SELECT and _edge_start_node.is_empty() and _link_start_port.is_empty() and _relocating_module_id.is_empty():
 		return false
+	_relocating_module_id = ""
 	_edge_start_node = ""
 	_link_start_port = {}
 	_set_placement_candidate(null)
@@ -420,6 +460,624 @@ func set_port_overlay_enabled(value: bool) -> void:
 		return
 	port_overlay_enabled = value
 	_rebuild_port_indicators()
+
+func get_view_mode() -> String:
+	return view_mode
+
+func is_components_mode() -> bool:
+	return view_mode == VIEW_COMPONENTS
+
+func set_view_mode(mode: String) -> void:
+	var normalized := VIEW_COMPONENTS if str(mode).to_lower() == VIEW_COMPONENTS else VIEW_EXTERIOR
+	if normalized == view_mode:
+		return
+	_dragging_roll = false
+	if normalized == VIEW_COMPONENTS:
+		_exterior_view_state = _camera.get_view_state() if _camera != null else {}
+		_reset_panel_exposure_state()
+	view_mode = normalized
+	if view_mode != VIEW_COMPONENTS:
+		explode_enabled = design != null and bool(design.volumetric)
+		explode_amount = VOLUMETRIC_EXPLODE_DEFAULT if explode_enabled else 0.0
+	_rebuild_visuals()
+	if _camera != null:
+		if view_mode == VIEW_COMPONENTS:
+			_camera.set_preset("top")
+			_camera.fit_to_bounds(false)
+		elif not _exterior_view_state.is_empty():
+			_camera.apply_view_state(_exterior_view_state)
+			_exterior_view_state = {}
+		else:
+			_camera.set_preset("hero")
+			fit_camera_to_design()
+	_rebuild_port_indicators()
+	view_layout_changed.emit(view_mode)
+	view_mode_changed.emit(explode_enabled, explode_amount)
+	_mark_pointer_exposure_dirty()
+
+func toggle_components_mode() -> void:
+	set_view_mode(VIEW_EXTERIOR if view_mode == VIEW_COMPONENTS else VIEW_COMPONENTS)
+
+func roll_camera(angle: float) -> void:
+	if _camera != null:
+		_camera.roll_by(angle)
+
+func adjust_camera_roll(steps: int) -> bool:
+	if _camera == null or steps == 0:
+		return false
+	roll_camera(deg_to_rad(ROLL_STEP_DEGREES) * float(steps))
+	return true
+
+func get_audit_report() -> Dictionary:
+	return _audit_report.duplicate(true)
+
+func get_layout_snapshot() -> Dictionary:
+	if design == null or _graph == null:
+		return {"rigidity": {}, "clearance": {}}
+	return LayoutTradeoffScript.snapshot(_graph, Catalog.components, config, Catalog.get_combat_config())
+
+func preview_layout_tradeoff(candidate) -> Dictionary:
+	if design == null or _graph == null or candidate == null or not bool(candidate.valid):
+		return {}
+	var after_source := _build_after_source_for_candidate(candidate)
+	if after_source.is_empty():
+		return {}
+	return LayoutTradeoffScript.evaluate(_graph, after_source, Catalog.components, config, Catalog.get_combat_config())
+
+func get_active_work_order_keys() -> Array[String]:
+	var report := _audit_report
+	if report.is_empty():
+		report = _compute_audit_report()
+	return InteriorWorkOrdersScript.active_keys(report, config)
+
+func _preview_options() -> Dictionary:
+	return {
+		"config": config,
+		"components": Catalog.components,
+		"combat_config": Catalog.get_combat_config(),
+		"hulls": Catalog.hulls
+	}
+
+func _invalidate_preview_caches() -> void:
+	_before_state_cache = {}
+	_before_state_revision = -1
+	_candidate_preview_cache.clear()
+	_work_order_preview_cache.clear()
+	_before_state_build_count = 0
+	_before_state_hit_count = 0
+
+func _sync_preview_cache_revision() -> void:
+	var revision: int = _command_stack.revision if _command_stack != null else 0
+	if revision == _before_state_revision:
+		return
+	_before_state_revision = revision
+	_before_state_cache = {}
+	_candidate_preview_cache.clear()
+	_work_order_preview_cache.clear()
+
+func get_preview_cache_stats() -> Dictionary:
+	_sync_preview_cache_revision()
+	return {
+		"revision": _before_state_revision,
+		"before_builds": _before_state_build_count,
+		"before_hits": _before_state_hit_count,
+		"before_cached": not _before_state_cache.is_empty(),
+		"candidate_entries": _candidate_preview_cache.size(),
+		"work_order_entries": _work_order_preview_cache.size()
+	}
+
+func _compiled_state_for_source(source) -> Dictionary:
+	var compiled: Dictionary = BlueprintCompilerScript.compile(source, _preview_options())
+	var stats: Dictionary = {}
+	if compiled.get("stats", {}) is Dictionary:
+		stats = (compiled.get("stats", {}) as Dictionary).duplicate(true)
+	var audit: Dictionary = InteriorAuditScript.analyze(source, Catalog.components, config)
+	return {"compiled": compiled, "stats": stats, "audit": audit}
+
+## Compiled before-state cache keyed by document revision; cleared only when the
+## revision changes (or a new document is loaded). Hover previews read this.
+func get_before_state() -> Dictionary:
+	if design == null or _graph == null:
+		return {"compiled": {}, "stats": {}, "audit": {}}
+	_sync_preview_cache_revision()
+	if _before_state_cache.has("state"):
+		_before_state_hit_count += 1
+		return _before_state_cache["state"]
+	var state := _compiled_state_for_source(_graph_source_dict(""))
+	_before_state_cache = {"state": state}
+	_before_state_build_count += 1
+	return state
+
+func _candidate_preview_key(candidate) -> String:
+	var relocating := _relocating_module_id if active_tool == TOOL_MODULE else ""
+	return "%d|%s|%s" % [_before_state_revision, relocating, _placement_candidate_signature(candidate)]
+
+func get_change_preview_for_candidate(candidate) -> Dictionary:
+	if design == null or _graph == null or candidate == null or not bool(candidate.valid):
+		return {}
+	_sync_preview_cache_revision()
+	var cache_key := _candidate_preview_key(candidate)
+	if _candidate_preview_cache.has(cache_key):
+		return _candidate_preview_cache[cache_key]
+	var after_source := _build_after_source_for_candidate(candidate)
+	if after_source.is_empty():
+		return {}
+	var before_state := get_before_state()
+	var after_state := _compiled_state_for_source(after_source)
+	var action := "relocate_module" if (not _relocating_module_id.is_empty() and active_tool == TOOL_MODULE) else str(candidate.action)
+	var is_weapon := candidate.part != null and str(candidate.part.category).to_lower() == "weapon"
+	var preview := ChangePreviewScript.build(before_state, after_state, action, {"is_weapon": is_weapon})
+	_candidate_preview_cache[cache_key] = preview
+	return preview
+
+func get_work_order_preview(order: Dictionary) -> Dictionary:
+	if design == null or _graph == null or order.is_empty():
+		return {"ok": false, "reason": "No work order is selected.", "preview": {}}
+	_sync_preview_cache_revision()
+	var action := str(order.get("primary_action", "locate"))
+	var cache_key := "%d|%s|%s" % [_before_state_revision, str(order.get("key", "")), action]
+	if _work_order_preview_cache.has(cache_key):
+		return _work_order_preview_cache[cache_key]
+	var plan: Dictionary = InteriorWorkOrdersScript.resolve_action_plan(order, _graph, Catalog.components, config)
+	var result: Dictionary = {}
+	if not bool(plan.get("ok", false)):
+		result = {
+			"ok": false, "action": action, "reason": str(plan.get("reason", "This fix is not available.")),
+			"guided": bool(plan.get("guided", false)), "no_change": bool(plan.get("no_change", false)),
+			"plan": plan, "preview": {}
+		}
+	elif bool(plan.get("guided", false)) or bool(plan.get("no_change", false)):
+		result = {
+			"ok": true, "action": action, "reason": "",
+			"guided": bool(plan.get("guided", false)), "no_change": bool(plan.get("no_change", false)),
+			"plan": plan, "preview": {}
+		}
+	else:
+		var before_state := get_before_state()
+		var after_source = plan.get("after_source", {})
+		var after_state := _compiled_state_for_source(after_source)
+		var preview := ChangePreviewScript.build(before_state, after_state, action, {"is_weapon": false})
+		result = {
+			"ok": true, "action": action, "reason": "", "guided": false, "no_change": false,
+			"plan": plan, "preview": preview
+		}
+	_work_order_preview_cache[cache_key] = result
+	return result
+
+func focus_work_order(order: Dictionary) -> Dictionary:
+	var object_type := str(order.get("object_type", ""))
+	var object_id := str(order.get("object_id", ""))
+	if not object_id.is_empty():
+		select_object(object_type, object_id)
+	var raw_position = order.get("position", Vector3.ZERO)
+	if raw_position is Vector3:
+		focus_view_point(raw_position)
+	return {"ok": true, "action": "locate", "no_change": true, "message": "Located %s %s." % [object_type, object_id]}
+
+func begin_work_order_relocate(order: Dictionary) -> bool:
+	var module_id := str(order.get("related_id", "")) if str(order.get("related_type", "")) == "module" else str(order.get("object_id", ""))
+	if module_id.is_empty() or _graph == null or not _graph.has_module(module_id):
+		return false
+	selection_type = "module"
+	selection_id = module_id
+	selection_changed.emit(selection_type, selection_id)
+	return begin_module_relocation()
+
+func apply_work_order_fix(order: Dictionary) -> Dictionary:
+	if design == null or read_only:
+		return {"ok": false, "message": "Read-only designs cannot apply work orders."}
+	if str(order.get("primary_action", "")) == InteriorWorkOrdersScript.ACTION_LOCATE:
+		return focus_work_order(order)
+	var plan: Dictionary = InteriorWorkOrdersScript.resolve_action_plan(order, _graph, Catalog.components, config)
+	if not bool(plan.get("ok", false)):
+		return {"ok": false, "message": str(plan.get("reason", "The fix is not available."))}
+	if bool(plan.get("guided", false)):
+		begin_work_order_relocate(order)
+		return {"ok": false, "message": "Choose a destination port for the module."}
+	var link_id := str(plan.get("link_id", ""))
+	var route_path = plan.get("path", [])
+	if link_id.is_empty() or not (route_path is Array):
+		return {"ok": false, "message": "The work-order plan has no route to apply."}
+	var before := _snapshot()
+	var found := false
+	for raw_link in _graph.links:
+		if not (raw_link is Dictionary):
+			continue
+		var link: Dictionary = raw_link
+		if str(link.get("id", "")) == link_id:
+			link["path"] = (route_path as Array).duplicate(true)
+			found = true
+			break
+	if not found:
+		return {"ok": false, "message": "Link %s no longer exists." % link_id}
+	_graph.sort_graph()
+	_graph.apply_to_design(design)
+	_command_stack.record(before, _snapshot(), "Apply work order")
+	document_revision_changed.emit(_command_stack.revision)
+	selection_type = "link"
+	selection_id = link_id
+	_after_mutation(true)
+	selection_changed.emit(selection_type, selection_id)
+	_flash_holders(_holders_for_ids([link_id]), [link_id], PaletteData.color("ui.good"), 1.2, PART_FLASH_DURATION)
+	_sync_preview_cache_revision()
+	var message := "Work order applied: re-routed %s." % link_id
+	_emit_placement_feedback(message, true)
+	return {"ok": true, "action": str(plan.get("action", "")), "link_id": link_id, "message": message}
+
+func set_work_order_hover(object_type: String, object_id: String, related_type: String, related_id: String) -> void:
+	_work_order_pulse_targets.clear()
+	if not object_id.is_empty():
+		_work_order_pulse_targets.append({"type": object_type, "id": object_id})
+	if not related_id.is_empty() and related_id != object_id:
+		_work_order_pulse_targets.append({"type": related_type, "id": related_id})
+	_clear_work_order_pulse_restore()
+	_apply_work_order_pulse()
+	_sync_process_state()
+
+func clear_work_order_hover() -> void:
+	_work_order_pulse_targets.clear()
+	_work_order_pulse_active = false
+	_clear_work_order_pulse_restore()
+	_sync_process_state()
+
+func get_work_order_pulse_state() -> Dictionary:
+	return {
+		"active": _work_order_pulse_active,
+		"targets": _work_order_pulse_targets.duplicate(true),
+		"mesh_count": _work_order_pulse_restore.size(),
+		"phase": _work_order_pulse_phase
+	}
+
+func _ensure_work_order_pulse_material() -> void:
+	if _work_order_pulse_material != null:
+		return
+	var color := PaletteData.color("ui.accent.bright")
+	_work_order_pulse_material = StandardMaterial3D.new()
+	_work_order_pulse_material.albedo_color = color
+	_work_order_pulse_material.emission_enabled = true
+	_work_order_pulse_material.emission = color
+	_work_order_pulse_material.emission_energy_multiplier = 1.0
+	_work_order_pulse_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+
+func _apply_work_order_pulse() -> void:
+	_clear_work_order_pulse_restore()
+	if _work_order_pulse_targets.is_empty():
+		_work_order_pulse_active = false
+		return
+	_ensure_work_order_pulse_material()
+	var applied := false
+	for raw_target in _work_order_pulse_targets:
+		var target: Dictionary = raw_target
+		var ids: Array[String] = [str(target.get("id", ""))]
+		for holder in _holders_for_ids(ids):
+			if holder is Node3D and is_instance_valid(holder):
+				if _apply_pulse_material_recursive(holder as Node3D):
+					applied = true
+	_work_order_pulse_active = applied
+	_update_work_order_pulse(0.0)
+
+func _apply_pulse_material_recursive(node: Node3D) -> bool:
+	var touched := false
+	for child in node.get_children():
+		if child is MeshInstance3D:
+			var mesh_instance: MeshInstance3D = child
+			_work_order_pulse_restore.append({"instance": mesh_instance, "material": mesh_instance.material_override})
+			mesh_instance.material_override = _work_order_pulse_material
+			touched = true
+		elif child is Node3D:
+			if _apply_pulse_material_recursive(child as Node3D):
+				touched = true
+	return touched
+
+func _clear_work_order_pulse_restore() -> void:
+	for raw_entry in _work_order_pulse_restore:
+		if not (raw_entry is Dictionary):
+			continue
+		var entry: Dictionary = raw_entry
+		var instance = entry.get("instance", null)
+		if instance is MeshInstance3D and is_instance_valid(instance):
+			(instance as MeshInstance3D).material_override = entry.get("material", null)
+	_work_order_pulse_restore.clear()
+
+func _update_work_order_pulse(delta: float) -> void:
+	if not _work_order_pulse_active or _work_order_pulse_material == null:
+		return
+	_work_order_pulse_phase = fmod(_work_order_pulse_phase + delta * 2.0, 1.0)
+	var pulse := 0.5 + 0.5 * sin(_work_order_pulse_phase * TAU)
+	_work_order_pulse_material.emission_energy_multiplier = 0.45 + 0.95 * pulse
+
+func is_relocating_module() -> bool:
+	return not _relocating_module_id.is_empty()
+
+func get_relocating_module_id() -> String:
+	return _relocating_module_id
+
+func begin_module_relocation() -> bool:
+	if design == null or read_only or selection_type != "module" or selection_id.is_empty():
+		return false
+	var module := _module_from_graph(selection_id)
+	if module.is_empty():
+		return false
+	var component_id := str(module.get("type", ""))
+	if Catalog.get_component(component_id).is_empty():
+		return false
+	_relocating_module_id = selection_id
+	selected_module_type = component_id
+	var module_normal := ModuleMountSystem.parse_normal(module.get("normal", "+x"), SkeletonGraph.face_normal("+x"))
+	selected_mount_normal = SkeletonGraph.normal_to_face(module_normal)
+	active_tool = TOOL_MODULE
+	_edge_start_node = ""
+	_link_start_port = {}
+	_set_placement_candidate(null)
+	_last_placement_result = {}
+	_clear_placement_preview()
+	_update_status_banner()
+	_rebuild_port_indicators()
+	_emit_placement_feedback("Relocating module %s (%s). Choose a highlighted mount port; Esc cancels." % [selection_id, component_id], true)
+	_mark_pointer_exposure_dirty()
+	show_selected_part_preview()
+	return true
+
+func reroute_auto_links() -> Dictionary:
+	if design == null or read_only or _graph == null:
+		return {"ok": false, "rerouted": 0, "fallback": 0, "failed": 0}
+	var before := _snapshot()
+	var rerouted := 0
+	var fallback := 0
+	var failed := 0
+	for raw_link in _graph.links:
+		if not (raw_link is Dictionary):
+			continue
+		var link: Dictionary = raw_link
+		if bool(link.get("manual", false)):
+			continue
+		var route := ResourceNetworkScript.route_between_ports(
+			_graph,
+			str(link.get("from_part", "")),
+			str(link.get("from_port", "")),
+			str(link.get("to_part", "")),
+			str(link.get("to_port", "")),
+			Catalog.components,
+			config
+		)
+		if not bool(route.get("ok", false)):
+			failed += 1
+			continue
+		var route_path = route.get("path", [])
+		if not (route_path is Array):
+			failed += 1
+			continue
+		link["path"] = InteriorWorkOrdersScript.normalize_path(route_path)
+		rerouted += 1
+		if bool(route.get("fallback_through_module", false)):
+			fallback += 1
+	if rerouted > 0:
+		_graph.sort_graph()
+		_graph.apply_to_design(design)
+		_command_stack.record(before, _snapshot(), "Reroute conduits")
+		document_revision_changed.emit(_command_stack.revision)
+		_after_mutation(true)
+		_emit_placement_feedback("Rerouted %d auto conduit%s (%d kept a module fallback)." % [
+			rerouted, "" if rerouted == 1 else "s", fallback], true)
+	return {"ok": rerouted > 0, "rerouted": rerouted, "fallback": fallback, "failed": failed}
+
+func _placement_source() -> Variant:
+	if _relocating_module_id.is_empty():
+		return _graph
+	return _graph_source_dict(_relocating_module_id)
+
+func _graph_source_dict(exclude_module_id: String = "") -> Dictionary:
+	var nodes: Array = []
+	for raw_node in _graph.nodes:
+		if raw_node is Dictionary:
+			nodes.append((raw_node as Dictionary).duplicate(true))
+	var edges: Array = []
+	for raw_edge in _graph.edges:
+		if raw_edge is Dictionary:
+			edges.append((raw_edge as Dictionary).duplicate(true))
+	var panels: Array = []
+	for raw_panel in _graph.panels:
+		if raw_panel is Dictionary:
+			panels.append((raw_panel as Dictionary).duplicate(true))
+	var modules: Array = []
+	for raw_module in _graph.modules:
+		if not (raw_module is Dictionary):
+			continue
+		if not exclude_module_id.is_empty() and str((raw_module as Dictionary).get("id", "")) == exclude_module_id:
+			continue
+		modules.append((raw_module as Dictionary).duplicate(true))
+	var links: Array = []
+	for raw_link in _graph.links:
+		if not (raw_link is Dictionary):
+			continue
+		var link: Dictionary = raw_link
+		if not exclude_module_id.is_empty() and (str(link.get("from_part", "")) == exclude_module_id or str(link.get("to_part", "")) == exclude_module_id):
+			continue
+		links.append(link.duplicate(true))
+	return {
+		"version": _graph.version,
+		"hull_class": _graph.hull_class,
+		"grid_unit": _graph.grid_unit,
+		"volumetric": _graph.volumetric,
+		"hull_template": _graph.hull_template,
+		"nodes": nodes,
+		"edges": edges,
+		"panels": panels,
+		"modules": modules,
+		"links": links,
+		"fatigue": _graph.fatigue.duplicate(true)
+	}
+
+func _apply_relocation_parameters(module: Dictionary, parameters: Dictionary) -> void:
+	var host_type := str(parameters.get("host_type", "node"))
+	var host_id := str(parameters.get("host_id", parameters.get("node_id", "")))
+	module["host_type"] = host_type
+	module["host_id"] = host_id
+	module["node"] = str(parameters.get("node_id", host_id if host_type == "node" else ""))
+	module["host_port"] = str(parameters.get("host_port", ""))
+	module["port"] = str(parameters.get("port_id", ""))
+	module["port_ordinal"] = int(parameters.get("port_ordinal", 0))
+	var normal_array = parameters.get("normal_array", [])
+	if normal_array is Array and not (normal_array as Array).is_empty():
+		module["normal"] = (normal_array as Array).duplicate()
+	else:
+		var normal_value = parameters.get("normal", Vector3.RIGHT)
+		if normal_value is Vector3:
+			module["normal"] = SkeletonGraph.vector_to_array(normal_value)
+
+## Trial copy for read-only previews. Route evaluation is intentionally omitted
+## here (no auto_route_missing): link routing is deferred to Apply so hover
+## previews never run the full auto-router per mouse move.
+func _build_after_source_for_candidate(candidate) -> Dictionary:
+	if candidate == null:
+		return {}
+	var source_dict := _graph_source_dict("")
+	if not _relocating_module_id.is_empty() and active_tool == TOOL_MODULE:
+		var modules: Array = source_dict.get("modules", [])
+		var replaced := false
+		for index in range(modules.size()):
+			if not (modules[index] is Dictionary):
+				continue
+			var module: Dictionary = modules[index]
+			if str(module.get("id", "")) != _relocating_module_id:
+				continue
+			var updated: Dictionary = module.duplicate(true)
+			_apply_relocation_parameters(updated, candidate.parameters)
+			modules[index] = updated
+			replaced = true
+			break
+		if not replaced:
+			return {}
+		source_dict["modules"] = modules
+		return source_dict
+	var result := PlacementRuleEngineScript.commit(source_dict, candidate, config, Catalog.components)
+	if not result.ok:
+		return {}
+	return source_dict
+
+func _compute_audit_report() -> Dictionary:
+	if design == null or _graph == null:
+		return {"findings": [], "error_count": 0, "warning_count": 0, "metrics": {}}
+	return InteriorAuditScript.analyze(_graph, Catalog.components, config)
+
+func _recompute_audit() -> void:
+	_audit_report = _compute_audit_report()
+	_rebuild_audit_markers()
+	audit_changed.emit(get_audit_report())
+
+func _interior_config() -> Dictionary:
+	var raw = config.get("interior", {})
+	return raw if raw is Dictionary else {}
+
+func _interior_network_scale() -> float:
+	return clampf(float(_interior_config().get("network_scale", 1.6)), 0.5, 4.0)
+
+func _interior_color(key: String, fallback_token: String) -> Color:
+	var colors: Dictionary = _interior_config().get("colors", {}) if _interior_config().get("colors", {}) is Dictionary else {}
+	var token := str(colors.get(key, "palette:%s" % fallback_token))
+	return PaletteData.resolve(token, PaletteData.color(fallback_token))
+
+func _apply_interior_presentation() -> void:
+	if _last_visual_result.is_empty():
+		return
+	var module_nodes: Dictionary = _last_visual_result.get("module_nodes", {})
+	if view_mode != VIEW_COMPONENTS:
+		for raw_id in module_nodes.keys():
+			var holder = module_nodes[raw_id]
+			if holder is Node3D and is_instance_valid(holder):
+				(holder as Node3D).remove_meta("interior_ghost")
+		return
+	var rules: Dictionary = config.get("exposure_rules", {})
+	var resolved := _resolved_module_map()
+	var interior_config := _interior_config()
+	var ghost_color := _interior_color("ghost", "ship.marker.muted")
+	var ghost_alpha := clampf(float(interior_config.get("ghost_alpha", 0.16)), 0.0, 1.0)
+	if _interior_ghost_material == null:
+		_interior_ghost_material = StandardMaterial3D.new()
+		_interior_ghost_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_interior_ghost_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_interior_ghost_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+		_interior_ghost_material.no_depth_test = false
+	_interior_ghost_material.albedo_color = PaletteData.with_alpha(ghost_color, ghost_alpha)
+	for raw_id in module_nodes.keys():
+		var module_id := str(raw_id)
+		var holder = module_nodes[raw_id]
+		if not (holder is Node3D) or not is_instance_valid(holder):
+			continue
+		var entry: Dictionary = resolved.get(module_id, {})
+		var exposure := _exposure_for_module_entry(entry, rules)
+		if exposure == "internal":
+			(holder as Node3D).remove_meta("interior_ghost")
+			continue
+		(holder as Node3D).set_meta("interior_ghost", true)
+		_apply_ghost_material_recursive(holder as Node3D)
+
+func _apply_ghost_material_recursive(node: Node3D) -> void:
+	for child in node.get_children():
+		if child is MeshInstance3D:
+			var mesh_instance := child as MeshInstance3D
+			mesh_instance.material_override = _interior_ghost_material
+			mesh_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		elif child is Node3D:
+			_apply_ghost_material_recursive(child as Node3D)
+
+func _rebuild_audit_markers() -> void:
+	if _audit_root == null:
+		return
+	_clear_children(_audit_root)
+	if view_mode != VIEW_COMPONENTS or _audit_report.is_empty():
+		return
+	var findings = _audit_report.get("findings", [])
+	if not (findings is Array) or (findings as Array).is_empty():
+		return
+	var interior_config := _interior_config()
+	var marker_size := maxf(float(interior_config.get("marker_size", 0.22)), 0.05)
+	var marker_mesh := SphereMesh.new()
+	marker_mesh.radius = marker_size * 0.5
+	marker_mesh.height = marker_size
+	marker_mesh.radial_segments = 4
+	marker_mesh.rings = 2
+	var shared_mesh := BoxMesh.new()
+	shared_mesh.size = Vector3.ONE * (marker_size * 0.72)
+	var materials: Dictionary = {}
+	for raw_finding in findings:
+		if not (raw_finding is Dictionary):
+			continue
+		var finding: Dictionary = raw_finding
+		var severity := str(finding.get("severity", "warning"))
+		var material = materials.get(severity, null)
+		if material == null:
+			var fallback_token := "shipyard.preview.warning"
+			if severity == "error":
+				fallback_token = "ship.network.blocked"
+			elif severity == "ok":
+				fallback_token = "shipyard.preview.valid"
+			var color := _interior_color(severity, fallback_token)
+			material = _make_unshaded_material(PaletteData.with_alpha(color, 0.95))
+			material.no_depth_test = true
+			materials[severity] = material
+		var raw_position = finding.get("position", Vector3.ZERO)
+		var position: Vector3 = raw_position if raw_position is Vector3 else Vector3.ZERO
+		var marker := MeshInstance3D.new()
+		var sanitized_id := str(finding.get("id", "finding")).replace(":", "_").replace("|", "_")
+		marker.name = "Audit_%s" % sanitized_id
+		marker.mesh = marker_mesh
+		marker.material_override = material
+		marker.position = position
+		marker.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		marker.set_meta("finding_id", str(finding.get("id", "")))
+		_audit_root.add_child(marker)
+		var points = finding.get("points", [])
+		if points is Array and (points as Array).size() > 1:
+			for raw_point in points:
+				if not (raw_point is Vector3):
+					continue
+				var pin := MeshInstance3D.new()
+				pin.mesh = shared_mesh
+				pin.material_override = material
+				pin.position = raw_point
+				pin.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				_audit_root.add_child(pin)
 
 func select_object(object_type: String, object_id: String) -> void:
 	selection_type = object_type if not object_id.is_empty() else ""
@@ -699,6 +1357,8 @@ func commit_placement_candidate(candidate: PlacementCandidate) -> PlacementResul
 		blocked.message = "Select a part and a valid construction target."
 		_present_placement_result(blocked)
 		return blocked
+	if not _relocating_module_id.is_empty() and active_tool == TOOL_MODULE:
+		return _commit_module_relocation(candidate)
 	var before := _snapshot()
 	var result := PlacementRuleEngineScript.commit(_graph, candidate, config, Catalog.components)
 	_last_placement_result = result.to_dict()
@@ -1496,6 +2156,7 @@ func _after_mutation(emit_signal: bool = true) -> void:
 		_rebuild_dry_dock_if_needed()
 		_update_camera_bounds()
 	_rebuild_port_indicators()
+	_recompute_audit()
 	if emit_signal:
 		graph_changed.emit()
 
@@ -1524,8 +2185,14 @@ func _fit_camera_to_design() -> void:
 		_dry_dock_bounds_max,
 		_has_dry_dock_bounds
 	)
-	_camera.fit_to_bounds(dry_dock_enabled and _has_dry_dock_bounds)
+	_camera.fit_to_bounds(dry_dock_enabled and _has_dry_dock_bounds and view_mode != VIEW_COMPONENTS)
 	_mark_pointer_exposure_dirty()
+
+func focus_view_point(point: Vector3) -> void:
+	if _camera == null:
+		return
+	_camera.target = point
+	_camera.update_camera_transform()
 
 func _on_viewport_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
@@ -1538,12 +2205,19 @@ func _on_viewport_input(event: InputEvent) -> void:
 			if not mouse_button.pressed:
 				_dragging_orbit = false
 				_dragging_pan = false
+				_dragging_roll = false
+			elif mouse_button.ctrl_pressed:
+				_dragging_roll = true
+				_dragging_pan = false
+				_dragging_orbit = false
 			elif pan_modifier:
 				_dragging_pan = true
 				_dragging_orbit = false
+				_dragging_roll = false
 			else:
 				_dragging_orbit = true
 				_dragging_pan = false
+				_dragging_roll = false
 			_last_mouse = mouse_button.position
 			_mark_pointer_exposure_dirty()
 			_viewport_container.accept_event()
@@ -1579,6 +2253,8 @@ func _on_viewport_input(event: InputEvent) -> void:
 		_record_pointer_position(motion.position, true)
 		if _dragging_orbit:
 			orbit_camera(motion.relative.x, motion.relative.y)
+		elif _dragging_roll:
+			roll_camera(motion.relative.x * 0.008)
 		elif _dragging_pan:
 			pan_camera(motion.relative.x, motion.relative.y)
 		else:
@@ -1821,6 +2497,7 @@ func _panel_pointer_config() -> Dictionary:
 func _can_pointer_explode() -> bool:
 	return (
 		design != null
+		and view_mode != VIEW_COMPONENTS
 		and explode_enabled
 		and explode_amount > 0.0001
 		and _pointer_in_viewport
@@ -1848,7 +2525,7 @@ func _has_active_panel_exposure() -> bool:
 	return not _panel_target_weights.is_empty() or not _panel_exposure_weights.is_empty() or not _panel_offsets.is_empty()
 
 func _sync_process_state() -> void:
-	set_process(not _part_flashes.is_empty() or _pointer_exposure_dirty or _has_active_panel_exposure())
+	set_process(not _part_flashes.is_empty() or _pointer_exposure_dirty or _has_active_panel_exposure() or _work_order_pulse_active)
 
 func _rest_shell_probe(screen_position: Vector2) -> Dictionary:
 	if _camera == null or _last_visual_result.is_empty():
@@ -2054,10 +2731,11 @@ func _pick_part_at_screen(screen_position: Vector2) -> Dictionary:
 	if direction.length_squared() <= 0.000001:
 		return {}
 	direction = direction.normalized()
+	var components_mode := view_mode == VIEW_COMPONENTS
 	var panel_hits := _raycast_part_holders(panel_nodes, origin, direction)
-	var module_hits := _raycast_part_holders(module_nodes, origin, direction)
+	var module_hits := _raycast_part_holders(module_nodes, origin, direction, components_mode)
 	var shell_ids := _shell_panel_ids()
-	var has_shell := not shell_ids.is_empty()
+	var has_shell := not shell_ids.is_empty() and not components_mode
 	var pointer_config := _panel_pointer_config()
 	var pick_min_weight := clampf(float(pointer_config.get("pick_min_weight", 0.65)), 0.0, 1.0)
 	var shell_open_for_pick := has_shell and _opened_shell_weight_at_screen(screen_position) >= pick_min_weight
@@ -2091,6 +2769,8 @@ func _pick_part_at_screen(screen_position: Vector2) -> Dictionary:
 	return {"type": best_kind, "id": best_id}
 
 func _pick_part_center_fallback(screen_position: Vector2) -> Dictionary:
+	if view_mode == VIEW_COMPONENTS:
+		return _projected_module_hit(screen_position, true)
 	var pointer_config := _panel_pointer_config()
 	var pick_min_weight := clampf(float(pointer_config.get("pick_min_weight", 0.65)), 0.0, 1.0)
 	if _opened_shell_weight_at_screen(screen_position) >= pick_min_weight:
@@ -2110,12 +2790,15 @@ func _pick_part_center_fallback(screen_position: Vector2) -> Dictionary:
 		return {"type": "panel", "id": best_panel}
 	return _projected_module_hit(screen_position)
 
-func _projected_module_hit(screen_position: Vector2) -> Dictionary:
+func _projected_module_hit(screen_position: Vector2, internal_only: bool = false) -> Dictionary:
 	var best_module := ""
 	var best_module_distance := 14.0
+	var rules: Dictionary = config.get("exposure_rules", {})
 	for raw_module in ModuleMountSystem.resolve_modules(_graph, Catalog.components, config):
 		var module: Dictionary = raw_module
 		if not bool(module.get("host_valid", false)) or not bool(module.get("component_valid", false)):
+			continue
+		if internal_only and _exposure_for_module_entry(module, rules) != "internal":
 			continue
 		var module_world: Vector3 = module.get("center", Vector3.ZERO)
 		var module_distance := _camera.unproject_position(module_world).distance_to(screen_position)
@@ -2126,13 +2809,15 @@ func _projected_module_hit(screen_position: Vector2) -> Dictionary:
 		return {}
 	return {"type": "module", "id": best_module}
 
-func _raycast_part_holders(holders: Dictionary, origin: Vector3, direction: Vector3) -> Dictionary:
+func _raycast_part_holders(holders: Dictionary, origin: Vector3, direction: Vector3, skip_ghost: bool = false) -> Dictionary:
 	var hits := {}
 	for raw_id in holders.keys():
 		var holder = holders[raw_id]
 		if not (holder is Node3D) or not is_instance_valid(holder):
 			continue
 		var holder_node: Node3D = holder
+		if skip_ghost and bool(holder_node.get_meta("interior_ghost", false)):
+			continue
 		var hit := _raycast_holder_meshes(holder_node, origin, direction)
 		if hit.is_empty():
 			continue
@@ -2332,6 +3017,8 @@ func _update_status_banner() -> void:
 	var suffix := ""
 	if not _edge_start_node.is_empty():
 		suffix = " | edge start: %s" % _edge_start_node
+	if not _relocating_module_id.is_empty():
+		suffix = " | RELOCATE %s" % _relocating_module_id
 	if read_only:
 		suffix = " | READ-ONLY PREVIEW"
 	var depth_axis := "Z"
@@ -2349,6 +3036,7 @@ func _rebuild_visuals() -> void:
 	if _visual_root == null:
 		return
 	_clear_part_flashes()
+	_clear_work_order_pulse_restore()
 	_clear_subsystem_highlight()
 	_clear_children(_grid_root)
 	_clear_children(_visual_root)
@@ -2372,8 +3060,11 @@ func _rebuild_visuals() -> void:
 	_update_ship_bounds_from_visuals()
 	_rebuild_dry_dock_if_needed()
 	_update_camera_bounds()
+	_apply_interior_presentation()
 	_apply_panel_offsets_to_visuals()
 	_apply_subsystem_highlight(get_hovered_subsystem())
+	_rebuild_audit_markers()
+	_apply_work_order_pulse()
 
 func _refresh_work_plane_visuals() -> void:
 	if debug_enabled:
@@ -2526,6 +3217,61 @@ func preview_at_world_position(world_point: Vector3, hit: Dictionary = {}) -> Di
 		return get_placement_preview_state()
 	return _update_placement_preview_from(world_point, hit)
 
+func _commit_module_relocation(candidate: PlacementCandidate) -> PlacementResult:
+	var module_id := _relocating_module_id
+	var result := PlacementResult.new()
+	if not bool(candidate.valid):
+		result.add_reason("TARGET_REQUIRED", candidate.message())
+		result.message = candidate.message()
+		_present_placement_result(result)
+		return result
+	var module_index := -1
+	for index in range(_graph.modules.size()):
+		if str(_graph.modules[index].get("id", "")) == module_id:
+			module_index = index
+			break
+	if module_index < 0:
+		_relocating_module_id = ""
+		result.add_reason("TARGET_MISSING", "The module being relocated no longer exists.")
+		result.message = "The module being relocated no longer exists."
+		_present_placement_result(result)
+		return result
+	var before := _snapshot()
+	var module: Dictionary = _graph.modules[module_index]
+	_apply_relocation_parameters(module, candidate.parameters)
+	var kept_links: Array[Dictionary] = []
+	for raw_link in _graph.links:
+		if not (raw_link is Dictionary):
+			continue
+		var link: Dictionary = raw_link
+		if str(link.get("from_part", "")) == module_id or str(link.get("to_part", "")) == module_id:
+			continue
+		kept_links.append(link)
+	_graph.links = kept_links
+	var created_links: Array[Dictionary] = ResourceNetworkScript.auto_route_missing(_graph, Catalog.components, config)
+	_relocating_module_id = ""
+	active_tool = TOOL_SELECT
+	_set_placement_candidate(null)
+	_edge_start_node = ""
+	_clear_placement_preview()
+	_graph.sort_graph()
+	_graph.apply_to_design(design)
+	_command_stack.record(before, _snapshot(), "Relocate module")
+	document_revision_changed.emit(_command_stack.revision)
+	selection_type = "module"
+	selection_id = module_id
+	_after_mutation(true)
+	selection_changed.emit(selection_type, selection_id)
+	UiSfx.play_place("medium")
+	_flash_holders(_holders_for_ids([module_id]), [module_id], PaletteData.color("ui.accent.bright"), 1.35, PART_FLASH_DURATION)
+	result.ok = true
+	result.message = "Relocated module %s; links re-routed (%d created)." % [module_id, created_links.size()]
+	result.operation = {"type": "relocate_module", "module_id": module_id, "changed_ids": [module_id]}
+	result.changed_ids = [module_id]
+	_last_placement_result = result.to_dict()
+	_emit_placement_feedback(result.message, true)
+	return result
+
 func _evaluate_placement_from(world_point: Vector3, hit: Dictionary) -> PlacementCandidate:
 	if design == null or _graph == null or not _is_placement_tool(active_tool):
 		return null
@@ -2596,7 +3342,7 @@ func _evaluate_placement_from(world_point: Vector3, hit: Dictionary) -> Placemen
 			}
 		_:
 			return null
-	return PlacementRuleEngineScript.evaluate(_graph, part, context, config, Catalog.components)
+	return PlacementRuleEngineScript.evaluate(_placement_source(), part, context, config, Catalog.components)
 
 func _required_port_type_for_part(part: PartDefinition) -> String:
 	if part == null:
@@ -3060,6 +3806,8 @@ func _contextual_instruction() -> String:
 		TOOL_PANEL:
 			return "Choose a girder edge to plate on face %s; Escape cancels." % selected_panel_face
 		TOOL_MODULE:
+			if not _relocating_module_id.is_empty():
+				return "Relocating %s: choose a highlighted mounting port or compatible host; Escape cancels." % _relocating_module_id
 			if selected_module_type.is_empty():
 				return "Select a module from the catalog, then choose a highlighted mounting port or structural host."
 			return "Choose a highlighted mounting port or compatible host for %s; Escape cancels." % selected_module_type
@@ -3407,6 +4155,7 @@ func _build_ship_visuals(edge_results: Dictionary) -> void:
 	holder.name = "ShipGraphVisuals"
 	holder.basis = ShipVisualBuilderScript.combat_to_graph_basis()
 	_visual_root.add_child(holder)
+	var components_mode := view_mode == VIEW_COMPONENTS
 	var result: Dictionary = ShipVisualBuilderScript.build(holder, {
 		"design": design,
 		"config": config,
@@ -3417,8 +4166,10 @@ func _build_ship_visuals(edge_results: Dictionary) -> void:
 		"selection_id": selection_id,
 		"hover_type": hover_type,
 		"hover_id": hover_id,
-		"show_networks": network_overlay_enabled,
-		"silhouette": silhouette_enabled,
+		"show_panels": not components_mode,
+		"show_networks": network_overlay_enabled or components_mode,
+		"network_scale": _interior_network_scale() if components_mode else 1.0,
+		"silhouette": silhouette_enabled and not components_mode,
 		"metrics": _validated_geometry_metrics()
 	})
 	result["holder"] = holder
@@ -3463,7 +4214,9 @@ func _refresh_ship_visuals() -> bool:
 	var holder = _last_visual_result.get("holder", null)
 	if not (holder is Node3D) or not is_instance_valid(holder) or (holder as Node3D).get_parent() != _visual_root:
 		return false
+	_clear_work_order_pulse_restore()
 	_clear_subsystem_highlight()
+	var components_mode := view_mode == VIEW_COMPONENTS
 	var refreshed: Dictionary = ShipVisualBuilderScript.refresh(holder, _last_visual_result, {
 		"design": design,
 		"config": config,
@@ -3474,16 +4227,21 @@ func _refresh_ship_visuals() -> bool:
 		"selection_id": selection_id,
 		"hover_type": hover_type,
 		"hover_id": hover_id,
-		"show_networks": network_overlay_enabled,
-		"silhouette": silhouette_enabled,
+		"show_panels": not components_mode,
+		"show_networks": network_overlay_enabled or components_mode,
+		"network_scale": _interior_network_scale() if components_mode else 1.0,
+		"silhouette": silhouette_enabled and not components_mode,
 		"metrics": _validated_geometry_metrics()
 	})
 	if refreshed.is_empty() or refreshed.get("root", null) == null:
 		return false
 	refreshed["holder"] = holder
 	_last_visual_result = refreshed
+	_apply_interior_presentation()
 	_apply_panel_offsets_to_visuals()
 	_apply_subsystem_highlight(get_hovered_subsystem())
+	_rebuild_audit_markers()
+	_apply_work_order_pulse()
 	return true
 
 func get_visual_result() -> Dictionary:

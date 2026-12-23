@@ -58,6 +58,7 @@ static func build(parent: Node3D, options: Dictionary) -> Dictionary:
 	var show_panels := bool(options.get("show_panels", true))
 	var show_modules := bool(options.get("show_modules", true))
 	var show_networks := bool(options.get("show_networks", false))
+	var network_scale := maxf(float(options.get("network_scale", 1.0)), 0.1)
 	var show_silhouette := bool(options.get("silhouette", false))
 	var panel_states: Dictionary = options.get("panel_states", {}) if options.get("panel_states", {}) is Dictionary else {}
 	var module_online: Dictionary = options.get("module_online", {}) if options.get("module_online", {}) is Dictionary else {}
@@ -152,7 +153,7 @@ static func build(parent: Node3D, options: Dictionary) -> Dictionary:
 				result["weapon_pivots"][module_id] = holder.get_meta("pivot_info", {})
 
 	if show_networks and not components.is_empty():
-		for entry in _link_entries(design, components, config, offset, live_link_states):
+		for entry in _link_entries(design, components, config, offset, live_link_states, network_scale):
 			_expand_link_bounds(result, entry)
 			var link_holder := _build_link(entry, material_cache)
 			if link_holder == null:
@@ -234,6 +235,7 @@ static func refresh(parent: Node3D, previous: Dictionary, options: Dictionary) -
 	var show_panels := bool(options.get("show_panels", true))
 	var show_modules := bool(options.get("show_modules", true))
 	var show_networks := bool(options.get("show_networks", false))
+	var network_scale := maxf(float(options.get("network_scale", 1.0)), 0.1)
 	var show_silhouette := bool(options.get("silhouette", false))
 	var panel_states: Dictionary = options.get("panel_states", {}) if options.get("panel_states", {}) is Dictionary else {}
 	var module_online: Dictionary = options.get("module_online", {}) if options.get("module_online", {}) is Dictionary else {}
@@ -341,7 +343,7 @@ static func refresh(parent: Node3D, previous: Dictionary, options: Dictionary) -
 
 	var previous_links: Dictionary = previous.get("link_nodes", {})
 	if show_networks and not components.is_empty():
-		for entry in _link_entries(design, components, config, offset, live_link_states):
+		for entry in _link_entries(design, components, config, offset, live_link_states, network_scale):
 			_expand_link_bounds(result, entry)
 			var link_id := str(entry.get("id", ""))
 			var signature := str(entry.get("signature", ""))
@@ -446,14 +448,14 @@ static func _expand_link_bounds(result: Dictionary, entry: Dictionary) -> void:
 		_expand_bounds(result, point - Vector3.ONE * width)
 		_expand_bounds(result, point + Vector3.ONE * width)
 
-static func _link_entries(design, components: Dictionary, config: Dictionary, offset: Vector3, live_link_states: Dictionary = {}) -> Array[Dictionary]:
+static func _link_entries(design, components: Dictionary, config: Dictionary, offset: Vector3, live_link_states: Dictionary = {}, network_scale: float = 1.0) -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
 	if design == null or components.is_empty():
 		return result
 	var data := MaterialLibraryScript.load_config(config)
 	var network: Dictionary = ResourceNetworkScript.analyze(design, components, data)
 	var network_visuals: Dictionary = data.get("network_visuals", {})
-	var width := maxf(float(network_visuals.get("link_width", 0.075)), 0.015)
+	var width := maxf(float(network_visuals.get("link_width", 0.075)), 0.015) * maxf(network_scale, 0.1)
 	var power_ref := str(network_visuals.get("power_color", "palette:ship.network.power"))
 	var fuel_ref := str(network_visuals.get("fuel_color", "palette:ship.network.fuel"))
 	var blocked_ref := str(network_visuals.get("blocked_color", "palette:ship.network.blocked"))

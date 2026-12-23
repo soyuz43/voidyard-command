@@ -11,11 +11,15 @@ const BlueprintCompilerScript = preload("res://scripts/shipbuilding/blueprint_co
 const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_network.gd")
 const CompartmentSystemScript = preload("res://scripts/combat/compartment_system.gd")
 const PressureSystemScript = preload("res://scripts/combat/pressure_system.gd")
+const FuelSystemScript = preload("res://scripts/combat/fuel_system.gd")
 
 const EPSILON := 0.000001
 const PANEL_INTACT := "intact"
 const PANEL_BREACHED := "breached"
 const PANEL_DESTROYED := "destroyed"
+const MODULE_INTACT := "intact"
+const MODULE_BREACHED := "breached"
+const MODULE_DESTROYED := "destroyed"
 
 static func initialize_state(
 		design,
@@ -39,6 +43,10 @@ static func initialize_state(
 	var panel_records: Dictionary = {}
 	var node_records: Dictionary = {}
 	var module_records: Dictionary = {}
+	var module_base_integrity: Dictionary = {}
+	var module_integrity: Dictionary = {}
+	var module_state: Dictionary = {}
+	var module_last_damage: Dictionary = {}
 	var edge_base_unmodified: Dictionary = {}
 	var edge_base_integrity: Dictionary = {}
 	var edge_overstress: Dictionary = {}
@@ -91,8 +99,17 @@ static func initialize_state(
 				var module_id := str(module.get("id", ""))
 				if not module_id.is_empty():
 					module_records[module_id] = module.duplicate(true)
-	var metrics: Dictionary = compiled_geometry if not compiled_geometry.is_empty() else StructuralGeometryScript.build_metrics(design, data, combat_config)
+					module_state[module_id] = MODULE_INTACT
+	var metrics: Dictionary = compiled_geometry if not compiled_geometry.is_empty() else StructuralGeometryScript.build_metrics(design, data, combat_config, components)
 	var panel_metrics: Dictionary = metrics.get("panel_metrics", {})
+	var module_metrics: Dictionary = metrics.get("module_metrics", {})
+	var module_integrity_cfg: Dictionary = integrity_config.get("module_integrity", {}) if integrity_config.get("module_integrity", {}) is Dictionary else {}
+	for module_id in _sorted_keys(module_metrics):
+		var module_metric: Dictionary = module_metrics[module_id]
+		var module_record: Dictionary = module_records.get(module_id, {})
+		var base := _raw_module_integrity(module_record, module_metrics.get(module_id, {}), components, module_integrity_cfg)
+		module_base_integrity[module_id] = base
+		module_integrity[module_id] = base
 	var panel_per_mass := maxf(float(integrity_config.get("panel_integrity_per_mass", 0.0)), 0.0)
 	var minimum_panel := maxf(float(integrity_config.get("minimum_panel_integrity", 0.0)), 0.0)
 	for panel_id in _sorted_keys(panel_metrics):
@@ -133,6 +150,11 @@ static func initialize_state(
 		"module_records": module_records,
 		"edge_metrics": metrics.get("edge_metrics", {}),
 		"panel_metrics": panel_metrics,
+		"module_metrics": module_metrics,
+		"module_base_integrity": module_base_integrity,
+		"module_integrity": module_integrity,
+		"module_state": module_state,
+		"module_last_damage": module_last_damage,
 		"edge_base_unmodified": edge_base_unmodified,
 		"edge_base_integrity": edge_base_integrity,
 		"edge_overstress": edge_overstress,
@@ -152,9 +174,12 @@ static func initialize_state(
 		"event_sequence": 0,
 		"next_section_serial": 0,
 		"compartments": {},
-		"pressure_dirty": false
+		"pressure_dirty": false,
+		"fuel_state": {},
+		"ruptured_link_ids": {}
 	}
 	initial_state["compartments"] = CompartmentSystemScript.derive(initial_state, {})
+	initial_state["fuel_state"] = FuelSystemScript.initialize_state(initial_state)
 	return initial_state
 
 static func _raw_edge_base(edge: Dictionary, data: Dictionary, integrity_config: Dictionary) -> float:
@@ -170,6 +195,102 @@ static func _raw_edge_base(edge: Dictionary, data: Dictionary, integrity_config:
 	var girder_multiplier := float(girder_multipliers.get(girder_type, 1.0))
 	var material_multiplier := float(material_multipliers.get(material, 1.0))
 	return maxf(rating, 0.0) * per_strength * girder_multiplier * material_multiplier
+
+static func _raw_module_integrity(module_record: Dictionary, module_metric: Dictionary, components: Dictionary, config: Dictionary) -> float:
+	var component_id := str(module_record.get("type", module_metric.get("type", "")))
+	var component: Dictionary = components.get(component_id, {}) if components.get(component_id, {}) is Dictionary else {}
+	var category := str(component.get("category", module_metric.get("category", "")))
+	var mass := maxf(float(component.get("mass", 0.0)), 0.0)
+	var per_mass := maxf(float(config.get("per_mass_point", 1.0)), 0.0)
+	var multipliers: Dictionary = config.get("category_multipliers", {}) if config.get("category_multipliers", {}) is Dictionary else {}
+	var category_multiplier := float(multipliers.get(category, multipliers.get("default", 1.0)))
+	var module_multiplier := maxf(float(component.get("integrity_multiplier", 1.0)), 0.0)
+	var minimum := maxf(float(config.get("minimum_module_integrity", 1.0)), 0.0)
+	return maxf(mass * per_mass * category_multiplier * module_multiplier, minimum)
+
+static func get_module_integrity_ratio(state: Dictionary, module_id: String) -> float:
+	var base := float(state.get("module_base_integrity", {}).get(module_id, 0.0))
+	if base <= EPSILON:
+		return 0.0
+	return clampf(float(state.get("module_integrity", {}).get(module_id, 0.0)) / base, 0.0, 1.0)
+
+static func get_module_current_integrity(state: Dictionary, module_id: String) -> float:
+	return maxf(float(state.get("module_integrity", {}).get(module_id, 0.0)), 0.0)
+
+static func apply_module_damage(state: Dictionary, module_id: String, amount: float, context: Dictionary = {}) -> Dictionary:
+	if state.is_empty() or amount <= 0.0 or not (state.get("module_metrics", {}) as Dictionary).has(module_id):
+		return {}
+	if str(state.get("module_state", {}).get(module_id, MODULE_INTACT)) == MODULE_DESTROYED:
+		return {"module_id": module_id, "damage": 0.0, "destroyed": true, "state": MODULE_DESTROYED, "events": [], "log_lines": [], "supply_changed": false}
+	var before := float(state.get("module_integrity", {}).get(module_id, 0.0))
+	var previous_state_name := str(state.get("module_state", {}).get(module_id, MODULE_INTACT))
+	var after := maxf(before - amount, 0.0)
+	state["module_integrity"][module_id] = after
+	var state_name := MODULE_INTACT
+	var ratio := get_module_integrity_ratio(state, module_id)
+	var integrity_config: Dictionary = state.get("structural_config", {}).get("integrity", {})
+	var module_cfg: Dictionary = integrity_config.get("module_integrity", {}) if integrity_config.get("module_integrity", {}) is Dictionary else {}
+	var destroyed_ratio := float(module_cfg.get("destroyed_ratio", 0.0))
+	var breach_ratio := float(module_cfg.get("breach_ratio", 0.6))
+	if after <= EPSILON or ratio <= destroyed_ratio + EPSILON:
+		state_name = MODULE_DESTROYED
+		state["module_integrity"][module_id] = 0.0
+	elif ratio <= breach_ratio + EPSILON:
+		state_name = MODULE_BREACHED
+	state["module_state"][module_id] = state_name
+	var event := _damage_event(state, amount, context)
+	state["module_last_damage"][module_id] = {
+		"weapon": str(event.get("weapon", "unknown")),
+		"weapon_id": str(event.get("weapon_id", "")),
+		"source_id": str(event.get("source_id", "")),
+		"cause": str(event.get("cause", "")),
+		"tick": int(event.get("tick", 0)),
+		"sequence": int(event.get("sequence", 0)),
+		"amount": amount,
+		"integrity_before": before,
+		"integrity_after": float(state["module_integrity"][module_id]),
+		"state": state_name
+	}
+	var result := {
+		"module_id": module_id,
+		"damage": minf(amount, before),
+		"integrity_before": before,
+		"integrity_after": float(state["module_integrity"][module_id]),
+		"ratio": ratio,
+		"destroyed": state_name == MODULE_DESTROYED,
+		"breached": state_name == MODULE_BREACHED,
+		"state_before": previous_state_name,
+		"state": state_name,
+		"events": [],
+		"log_lines": [],
+		"supply_changed": state_name == MODULE_DESTROYED
+	}
+	if state_name != previous_state_name:
+		var category := _module_category(state, module_id)
+		var cause_tag := "pressure_load" if str(context.get("cause", "")) == "pressure_load" else "weapon_impact"
+		var tick := int(context.get("tick", 0))
+		var module_event := {
+			"kind": "module_destroyed" if state_name == MODULE_DESTROYED else "module_breached",
+			"module_id": module_id,
+			"category": category,
+			"cause": cause_tag,
+			"state": state_name,
+			"integrity": float(state["module_integrity"][module_id]),
+			"integrity_ratio": get_module_integrity_ratio(state, module_id),
+			"tick": tick
+		}
+		(result["events"] as Array).append(module_event)
+		if state_name == MODULE_DESTROYED:
+			(result["log_lines"] as Array).append("Module %s (%s) destroyed by %s." % [module_id, category, cause_tag.replace("_", " ")])
+		else:
+			(result["log_lines"] as Array).append("Module %s (%s) breached by %s." % [module_id, category, cause_tag.replace("_", " ")])
+		if category == "fuel_tank":
+			var tank_result := FuelSystemScript.on_module_state_changed(state, module_id, previous_state_name, state_name, context)
+			(result["events"] as Array).append_array(tank_result.get("events", []))
+			(result["log_lines"] as Array).append_array(tank_result.get("log_lines", []))
+			if bool(tank_result.get("supply_changed", false)):
+				result["supply_changed"] = true
+	return result
 
 static func get_fatigue_modifier(state: Dictionary, edge_id: String) -> float:
 	var integrity_config: Dictionary = state.get("structural_config", {}).get("integrity", {})
@@ -317,6 +438,13 @@ static func resolve_ray_damage(
 		"hits": [],
 		"panels_hit": [],
 		"edges_hit": [],
+		"modules_hit": [],
+		"module_events": [],
+		"fuel_events": [],
+		"link_rupture_events": [],
+		"module_state_changed": false,
+		"fuel_supply_changed": false,
+		"ruptured_links": [],
 		"damage_remaining": 0.0,
 		"first_hit_distance": INF,
 		"penetrated": false,
@@ -369,6 +497,12 @@ static func resolve_ray_damage(
 	var impact_arc := str(context.get("impact_arc", ""))
 	var last_panel_exit := -1.0
 	var panel_state_changed := false
+	var module_cfg: Dictionary = structural.get("integrity", {}).get("module_integrity", {}) if structural.get("integrity", {}).get("module_integrity", {}) is Dictionary else {}
+	var module_retention := clampf(float(module_cfg.get("ray_damage_retention", 0.25)), 0.0, 1.0)
+	var direct_events: Array = []
+	var direct_log_lines: Array = []
+	var ray_end_distance := ray_length
+	var ray_origin_start := origin
 	var guard := 0
 	while remaining_damage >= minimum_damage and remaining_distance > 0.0 and guard < 128:
 		guard += 1
@@ -380,7 +514,9 @@ static func resolve_ray_damage(
 			ray_origin,
 			ray_direction,
 			remaining_distance,
-			impact_arc
+			impact_arc,
+			state.get("module_metrics", {}),
+			state.get("module_state", {})
 		)
 		if hits.is_empty():
 			break
@@ -457,6 +593,7 @@ static func resolve_ray_damage(
 						hit, ray_direction, float(panel_result.get("damage", 0.0)),
 						residual_ap, metric, context
 					))
+					ray_end_distance = minf(ray_end_distance, hit_distance)
 					remaining_damage = 0.0
 					break
 				var ap_after := maxf(0.0, ap_at_armor - armor_class)
@@ -522,14 +659,71 @@ static func resolve_ray_damage(
 					edge_kind, hit_id, hit_id, hit, ray_direction,
 					float(edge_result.get("amount", 0.0)), residual_ap, metric, context
 				))
+		elif kind == StructuralGeometryScript.KIND_MODULE:
+			var module_state_before := str(state.get("module_state", {}).get(hit_id, MODULE_INTACT))
+			var module_damage_before := remaining_damage
+			var module_result := apply_module_damage(state, hit_id, module_damage_before, context)
+			if not module_result.is_empty():
+				remaining_damage *= module_retention
+				var module_hit := {
+					"kind": "module",
+					"id": hit_id,
+					"module_id": hit_id,
+					"category": _module_category(state, hit_id),
+					"distance": hit_distance,
+					"exit_distance": exit_distance,
+					"damage_before": module_damage_before,
+					"damage_applied": float(module_result.get("damage", 0.0)),
+					"damage_after": remaining_damage,
+					"integrity_before": float(module_result.get("integrity_before", 0.0)),
+					"integrity_after": float(module_result.get("integrity_after", 0.0)),
+					"ratio": float(module_result.get("ratio", 0.0)),
+					"destroyed": bool(module_result.get("destroyed", false)),
+					"state": str(module_result.get("state", MODULE_INTACT))
+				}
+				summary["hits"].append(module_hit)
+				summary["modules_hit"].append(module_hit)
+				if str(module_result.get("state", MODULE_INTACT)) != module_state_before:
+					summary["module_state_changed"] = true
+				for raw_module_event in module_result.get("events", []):
+					if not (raw_module_event is Dictionary):
+						continue
+					var module_event: Dictionary = raw_module_event
+					var event_kind := str(module_event.get("kind", ""))
+					if event_kind == "tank_ruptured" or event_kind == "fuel_vented":
+						(summary["fuel_events"] as Array).append(module_event.duplicate(true))
+					else:
+						(summary["module_events"] as Array).append(module_event.duplicate(true))
+					direct_events.append(module_event.duplicate(true))
+				direct_log_lines.append_array(module_result.get("log_lines", []))
+				if bool(module_result.get("supply_changed", false)):
+					summary["fuel_supply_changed"] = true
+				var module_event_kind := "module_hit"
+				if str(module_result.get("state", MODULE_INTACT)) == MODULE_DESTROYED:
+					module_event_kind = "module_destroyed"
+				elif str(module_result.get("state", MODULE_INTACT)) == MODULE_BREACHED and module_state_before != MODULE_BREACHED:
+					module_event_kind = "module_breached"
+				(summary["impact_events"] as Array).append(_impact_event(
+					module_event_kind, hit_id, hit_id, hit, ray_direction,
+					float(module_result.get("damage", 0.0)), residual_ap, metric, context
+				))
 		else:
 			break
+		if remaining_damage < minimum_damage:
+			ray_end_distance = minf(ray_end_distance, exit_distance)
 		var advance_local := local_exit + advance_epsilon
 		if advance_local <= EPSILON or advance_local > remaining_distance:
 			break
 		distance_offset += advance_local
 		remaining_distance -= advance_local
 		ray_origin += ray_direction * advance_local
+	var link_hits := FuelSystemScript.detect_ray_link_hits(state, ray_origin_start, ray_direction, ray_end_distance, context)
+	if not (link_hits.get("ruptured_links", []) as Array).is_empty():
+		summary["ruptured_links"] = (link_hits.get("ruptured_links", []) as Array).duplicate()
+		summary["fuel_supply_changed"] = true
+		(summary["link_rupture_events"] as Array).append_array(link_hits.get("events", []))
+		direct_events.append_array(link_hits.get("events", []))
+		direct_log_lines.append_array(link_hits.get("log_lines", []))
 	summary["damage_remaining"] = remaining_damage
 	if finalize and (panel_state_changed or not (state.get("pending_severed", []) as Array).is_empty() or bool(state.get("pressure_dirty", false))):
 		var severing := finalize_pending_severing(state, context)
@@ -538,8 +732,10 @@ static func resolve_ray_damage(
 		summary["islands"] = severing.get("islands", [])
 		summary["battle_log_lines"] = severing.get("battle_log_lines", [])
 		summary["has_detachment"] = bool(severing.get("has_detachment", false))
-		summary["system_events"] = severing.get("system_events", [])
-		summary["system_log_lines"] = severing.get("system_log_lines", [])
+		direct_events.append_array(severing.get("system_events", []))
+		direct_log_lines.append_array(severing.get("system_log_lines", []))
+		(summary["module_events"] as Array).append_array(severing.get("module_events", []))
+		(summary["fuel_events"] as Array).append_array(severing.get("fuel_events", []))
 		summary["live_evaluation"] = severing.get("live_evaluation", {})
 		summary["pressure_events"] = severing.get("pressure_events", [])
 		summary["explosive_events"] = severing.get("explosive_events", [])
@@ -553,6 +749,8 @@ static func resolve_ray_damage(
 			summary["core_compiled"] = severing.get("core_compiled")
 		if severing.has("core_geometry"):
 			summary["core_geometry"] = severing.get("core_geometry")
+	summary["system_events"] = direct_events
+	summary["system_log_lines"] = direct_log_lines
 	return summary
 
 static func _impact_event(
@@ -599,7 +797,9 @@ static func finalize_pending_severing(state: Dictionary, context: Dictionary = {
 		"pressure_log_lines": [],
 		"explosive_events": [],
 		"pressure_loads": [],
-		"pressure_consequences": []
+		"pressure_consequences": [],
+		"module_events": [],
+		"fuel_events": []
 	}
 	if state.is_empty():
 		return result
@@ -812,7 +1012,7 @@ static func _max_cascade_depth(state: Dictionary) -> int:
 	return maxi(int(pressure.get("max_cascade_depth", 0)), 0)
 
 static func _merge_finalize_results(result: Dictionary, nested: Dictionary) -> void:
-	for key in ["severed_edges", "islands", "detached_sections", "battle_log_lines", "system_events", "system_log_lines", "pressure_events", "pressure_log_lines", "explosive_events", "pressure_loads", "pressure_consequences"]:
+	for key in ["severed_edges", "islands", "detached_sections", "battle_log_lines", "system_events", "system_log_lines", "pressure_events", "pressure_log_lines", "explosive_events", "pressure_loads", "pressure_consequences", "module_events", "fuel_events"]:
 		if nested.get(key, null) is Array:
 			(result[key] as Array).append_array(nested.get(key, []))
 	for key in ["core_design", "core_stats", "core_compiled", "core_geometry", "live_evaluation"]:
@@ -873,6 +1073,21 @@ static func _run_pressure_stage(state: Dictionary, context: Dictionary, result: 
 			elif kind == "edge":
 				var edge_result := apply_edge_damage(state, load_id, amount, damage_context)
 				applied = float(edge_result.get("amount", 0.0))
+			elif kind == "module":
+				var module_result := apply_module_damage(state, load_id, amount, damage_context)
+				applied = float(module_result.get("damage", 0.0))
+				for raw_module_event in module_result.get("events", []):
+					if not (raw_module_event is Dictionary):
+						continue
+					var module_event: Dictionary = raw_module_event
+					var event_kind := str(module_event.get("kind", ""))
+					if event_kind == "tank_ruptured" or event_kind == "fuel_vented":
+						(result["fuel_events"] as Array).append(module_event.duplicate(true))
+					else:
+						(result["module_events"] as Array).append(module_event.duplicate(true))
+					(result["system_events"] as Array).append(module_event.duplicate(true))
+				for raw_line in module_result.get("log_lines", []):
+					(result["system_log_lines"] as Array).append(str(raw_line))
 			if applied <= 0.0 and kind != "panel":
 				continue
 			var load_record: Dictionary = load.duplicate(true)
@@ -925,15 +1140,22 @@ static func build_live_snapshot(state: Dictionary) -> ShipDesign:
 		var panel: Dictionary = panel_records.get(panel_id, {})
 		if not panel.is_empty():
 			design.panels.append((panel as Dictionary).duplicate(true))
+	var module_states: Dictionary = state.get("module_state", {}) if state.get("module_state", {}) is Dictionary else {}
+	var node_set: Dictionary = state.get("active_node_ids", {})
 	if source != null:
 		for raw_module in source.modules:
 			if raw_module is Dictionary:
-				design.modules.append((raw_module as Dictionary).duplicate(true))
+				var source_module: Dictionary = raw_module
+				var source_module_id := str(source_module.get("id", ""))
+				if str(module_states.get(source_module_id, MODULE_INTACT)) == MODULE_DESTROYED:
+					continue
+				design.modules.append(source_module.duplicate(true))
 	else:
 		var module_records: Dictionary = state.get("module_records", {})
-		var node_set: Dictionary = state.get("active_node_ids", {})
 		for module_id in _sorted_keys(module_records):
 			var module: Dictionary = module_records.get(module_id, {})
+			if str(module_states.get(module_id, MODULE_INTACT)) == MODULE_DESTROYED:
+				continue
 			if not module.is_empty() and node_set.has(str(module.get("node", ""))):
 				design.modules.append((module as Dictionary).duplicate(true))
 	var link_records: Dictionary = state.get("link_records", {}) if state.get("link_records", {}) is Dictionary else {}
@@ -963,17 +1185,43 @@ static func refresh_live_state(state: Dictionary, context: Dictionary = {}, caus
 	var eval_links = state.get("link_records", [])
 	if not (eval_links is Array):
 		eval_links = live_design.links
-	var evaluation: Dictionary = ResourceNetworkScript.evaluate_live(live_design, eval_links, components, data)
+	var runtime_fuel := FuelSystemScript.fuel_supply_map(state)
+	var runtime_blocked: Dictionary = state.get("ruptured_link_ids", {}) if state.get("ruptured_link_ids", {}) is Dictionary else {}
+	var evaluation: Dictionary = ResourceNetworkScript.evaluate_live(live_design, eval_links, components, data, runtime_fuel, runtime_blocked)
 	var old_states: Dictionary = state.get("module_states", {}) if state.get("module_states", {}) is Dictionary else {}
 	var old_links: Dictionary = state.get("link_states", {}) if state.get("link_states", {}) is Dictionary else {}
+	var new_link_states: Dictionary = evaluation.get("link_states", {}) if evaluation.get("link_states", {}) is Dictionary else {}
+	var fuel_events: Array = []
+	var fuel_log_lines: Array = []
+	# Structure loss that newly blocks a fuel link ruptures it once (vents line volume + emits event).
+	var fuel_links: Array[Dictionary] = []
+	var raw_links_for_rupture = state.get("link_records", [])
+	if raw_links_for_rupture is Array:
+		for raw_link in raw_links_for_rupture:
+			if raw_link is Dictionary and str((raw_link as Dictionary).get("resource_type", "")) == "fuel":
+				fuel_links.append(raw_link)
+	fuel_links.sort_custom(func(first, second): return str(first.get("id", "")) < str(second.get("id", "")))
+	for link in fuel_links:
+		var link_id := str(link.get("id", ""))
+		if str(old_links.get(link_id, "")) != "active" or str(new_link_states.get(link_id, "")) != "blocked":
+			continue
+		var rupture := FuelSystemScript.rupture_link(state, link_id, {"cause": "structure_loss", "tick": int(context.get("tick", 0))})
+		if bool(rupture.get("supply_changed", false)):
+			fuel_events.append_array(rupture.get("events", []))
+			fuel_log_lines.append_array(rupture.get("log_lines", []))
 	var transition := _build_system_transitions(state, live_design, old_states, old_links, evaluation, context, cause_hint)
 	state["design"] = live_design
 	state["live_evaluation"] = evaluation.duplicate(true)
 	state["module_states"] = (evaluation.get("module_states", {}) as Dictionary).duplicate(true)
 	state["link_states"] = (evaluation.get("link_states", {}) as Dictionary).duplicate(true)
 	result["live_evaluation"] = evaluation
-	result["system_events"] = transition.get("system_events", [])
-	result["system_log_lines"] = transition.get("system_log_lines", [])
+	result["fuel_events"] = fuel_events
+	var combined_events: Array = fuel_events.duplicate()
+	combined_events.append_array(transition.get("system_events", []))
+	var combined_logs: Array = fuel_log_lines.duplicate()
+	combined_logs.append_array(transition.get("system_log_lines", []))
+	result["system_events"] = combined_events
+	result["system_log_lines"] = combined_logs
 	return result
 
 static func _duplicate_links(links: Array) -> Array[Dictionary]:
@@ -1059,6 +1307,8 @@ static func _build_system_transitions(state: Dictionary, live_design: ShipDesign
 		var old_online := bool(old_state.get("online", false)) if not old_state.is_empty() else false
 		var new_online := bool(new_state.get("online", false)) if not new_state.is_empty() else false
 		if old_online == new_online:
+			continue
+		if str(state.get("module_state", {}).get(module_id, MODULE_INTACT)) == MODULE_DESTROYED:
 			continue
 		var category := _module_category(state, module_id)
 		var cause := ""
@@ -1327,6 +1577,8 @@ static func build_island_design(state: Dictionary, island: Dictionary, suffix: S
 	var modules: Array[Dictionary] = []
 	for raw_module_id in island.get("modules", []):
 		var module_id := str(raw_module_id)
+		if str(state.get("module_state", {}).get(module_id, MODULE_INTACT)) == MODULE_DESTROYED:
+			continue
 		var record: Dictionary = state.get("module_records", {}).get(module_id, {})
 		if not record.is_empty():
 			modules.append(record.duplicate(true))
@@ -1435,6 +1687,17 @@ static func _prune_state_to_core(
 		if not merged_edge_metrics.has(str(metric.get("edge", ""))):
 			merged_panel_metrics.erase(panel_id)
 	state["panel_metrics"] = merged_panel_metrics
+	var new_module_metrics: Dictionary = metrics.get("module_metrics", {})
+	var merged_module_metrics: Dictionary = (state.get("module_metrics", {}) as Dictionary).duplicate()
+	for module_id in _sorted_keys(new_module_metrics):
+		merged_module_metrics[module_id] = new_module_metrics[module_id]
+	var module_records: Dictionary = state.get("module_records", {}) if state.get("module_records", {}) is Dictionary else {}
+	var active_node_set: Dictionary = state.get("active_node_ids", {}) if state.get("active_node_ids", {}) is Dictionary else {}
+	for module_id in _sorted_keys(merged_module_metrics):
+		var module_record: Dictionary = module_records.get(module_id, {}) if module_records.get(module_id, {}) is Dictionary else {}
+		if not module_record.is_empty() and not active_node_set.has(str(module_record.get("node", ""))):
+			merged_module_metrics.erase(module_id)
+	state["module_metrics"] = merged_module_metrics
 	var overstressed: Dictionary = {}
 	for raw_edge_id in state.get("load_result", {}).get("overstressed_edges", []):
 		overstressed[str(raw_edge_id)] = true
@@ -1656,6 +1919,43 @@ static func get_panel_debug_data(state: Dictionary) -> Array[Dictionary]:
 			"corners": StructuralGeometryScript.panel_corners(metric),
 			"last_damage": (state.get("panel_last_damage", {}).get(panel_id, {}) as Dictionary).duplicate(true)
 		})
+	return result
+
+static func get_module_debug_data(state: Dictionary) -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	if state.is_empty():
+		return result
+	var metrics: Dictionary = state.get("module_metrics", {})
+	var fuel = state.get("fuel_state", {}) if state.get("fuel_state", {}) is Dictionary else {}
+	var tanks = fuel.get("tanks", {}) if fuel.get("tanks", {}) is Dictionary else {}
+	for module_id in _sorted_keys(metrics):
+		var metric: Dictionary = metrics[module_id]
+		var module_state_name := str(state.get("module_state", {}).get(module_id, MODULE_INTACT))
+		var entry := {
+			"module_id": module_id,
+			"node": str(metric.get("node", "")),
+			"type": str(metric.get("type", "")),
+			"category": str(metric.get("category", _module_category(state, module_id))),
+			"state": module_state_name,
+			"integrity": float(state.get("module_integrity", {}).get(module_id, 0.0)),
+			"base_integrity": float(state.get("module_base_integrity", {}).get(module_id, 0.0)),
+			"ratio": get_module_integrity_ratio(state, module_id),
+			"center": metric.get("center", Vector3.ZERO),
+			"basis": metric.get("basis", Basis.IDENTITY),
+			"half_extents": metric.get("half_extents", Vector3.ZERO),
+			"primary_arc": str(metric.get("primary_arc", "")),
+			"last_damage": (state.get("module_last_damage", {}).get(module_id, {}) as Dictionary).duplicate(true)
+		}
+		if tanks.has(module_id):
+			var tank: Dictionary = tanks.get(module_id, {})
+			entry["tank"] = {
+				"amount": float(tank.get("amount", 0.0)),
+				"capacity": float(tank.get("capacity", 0.0)),
+				"opening_area": float(tank.get("opening_area", 0.0)),
+				"venting": bool(tank.get("venting", false)),
+				"destroyed": bool(tank.get("destroyed", false))
+			}
+		result.append(entry)
 	return result
 
 static func get_island_debug_data(state: Dictionary) -> Array[Dictionary]:

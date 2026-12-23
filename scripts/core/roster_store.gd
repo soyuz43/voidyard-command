@@ -1,5 +1,7 @@
 extends Node
 
+const InteriorAuditScript = preload("res://scripts/shipbuilding/interior_audit.gd")
+const InteriorWorkOrdersScript = preload("res://scripts/shipbuilding/interior_work_orders.gd")
 const STOCK_DESIGNS_PATH := "res://data/designs_stock.json"
 const STOCK_FLEETS_PATH := "res://data/fleets_stock.json"
 const ARENAS_PATH := "res://data/arenas.json"
@@ -264,6 +266,7 @@ static func normalize_design_record(raw: Dictionary, force_stock: bool = false, 
 		"notes": str(raw.get("notes", "")),
 		"favorite": bool(raw.get("favorite", false)),
 		"load_error": load_error,
+		"acknowledged_findings": InteriorWorkOrdersScript.normalize_acknowledged_keys(raw.get("acknowledged_findings", [])),
 		"created_at": created_at,
 		"updated_at": updated_at
 	}
@@ -420,7 +423,8 @@ static func evaluate_blueprint(record: Dictionary, hulls: Dictionary, components
 			"model": null,
 			"stats": {},
 			"validation": {"valid": false, "errors": [str(record.get("load_error", "Malformed blueprint."))], "warnings": []},
-			"compiled": {}
+			"compiled": {},
+			"work_orders": _empty_work_order_summary()
 		}
 	if hull.is_empty():
 		return {
@@ -428,7 +432,8 @@ static func evaluate_blueprint(record: Dictionary, hulls: Dictionary, components
 			"model": null,
 			"stats": {},
 			"validation": {"valid": false, "errors": ["Unknown hull class '%s'." % hull_class], "warnings": []},
-			"compiled": {}
+			"compiled": {},
+			"work_orders": _empty_work_order_summary()
 		}
 	var model := blueprint_record_to_model(record, shipbuilding_config)
 	var compiled := BlueprintCompiler.compile(model, {
@@ -441,12 +446,44 @@ static func evaluate_blueprint(record: Dictionary, hulls: Dictionary, components
 	if compiled_hull.is_empty():
 		compiled_hull = hull
 	var compiled_model = compiled.get("design", model)
+	var evaluated_source = compiled_model if compiled_model != null else model
+	var audit_report: Dictionary = InteriorAuditScript.analyze(evaluated_source, components, shipbuilding_config) if evaluated_source != null else {"findings": []}
+	var work_orders: Dictionary = InteriorWorkOrdersScript.build(audit_report, record.get("acknowledged_findings", []), shipbuilding_config, components)
 	return {
 		"hull": compiled_hull,
 		"model": compiled_model,
 		"stats": compiled.get("stats", {}),
 		"validation": compiled.get("validation", {}),
-		"compiled": compiled
+		"compiled": compiled,
+		"work_orders": work_orders
+	}
+
+static func _empty_work_order_summary() -> Dictionary:
+	return {
+		"orders": [], "open": [], "acknowledged": [],
+		"open_count": 0, "acknowledged_count": 0,
+		"unmapped_rules": [], "rule_table_present": false
+	}
+
+static func _work_order_counts(evaluation: Dictionary) -> Dictionary:
+	var work_orders = evaluation.get("work_orders", {})
+	if not (work_orders is Dictionary):
+		return {"open_count": 0, "acknowledged_count": 0, "open_errors": 0, "open_warnings": 0}
+	var open_orders = (work_orders as Dictionary).get("open", [])
+	var acknowledged_orders = (work_orders as Dictionary).get("acknowledged", [])
+	var open_errors := 0
+	var open_warnings := 0
+	if open_orders is Array:
+		for raw_order in open_orders:
+			if raw_order is Dictionary and str((raw_order as Dictionary).get("severity", "")) == "error":
+				open_errors += 1
+			else:
+				open_warnings += 1
+	return {
+		"open_count": (open_orders as Array).size() if open_orders is Array else 0,
+		"acknowledged_count": (acknowledged_orders as Array).size() if acknowledged_orders is Array else 0,
+		"open_errors": open_errors,
+		"open_warnings": open_warnings
 	}
 
 static func validate_fleet_with_evaluations(fleet: Dictionary, design_records: Dictionary, evaluations: Dictionary, supported_sizes: Array) -> Dictionary:
@@ -485,28 +522,48 @@ static func validate_fleet_with_evaluations(fleet: Dictionary, design_records: D
 		var validation: Dictionary = evaluation.get("validation", {})
 		var design_errors: Array = validation.get("errors", [])
 		var design_warnings: Array = validation.get("warnings", [])
+		var work_order_counts := _work_order_counts(evaluation)
+		var interior_open := int(work_order_counts.get("open_count", 0))
+		var interior_acknowledged := int(work_order_counts.get("acknowledged_count", 0))
+		var interior_open_errors := int(work_order_counts.get("open_errors", 0))
+		var interior_open_warnings := int(work_order_counts.get("open_warnings", 0))
+		if interior_open > 0:
+			warnings.append("Slot %d '%s': %d interior work order(s) open (%d error, %d warning)." % [
+				index + 1, design_name, interior_open, interior_open_errors, interior_open_warnings])
+		var slot_interior := {
+			"interior_open_count": interior_open,
+			"interior_acknowledged_count": interior_acknowledged,
+			"interior_open_errors": interior_open_errors,
+			"interior_open_warnings": interior_open_warnings
+		}
 		if not bool(validation.get("valid", false)):
 			var details := PackedStringArray()
 			for raw_error in design_errors:
 				details.append(str(raw_error))
 			var suffix := "; ".join(details) if not details.is_empty() else "design failed validation"
 			blocking_errors.append("Slot %d '%s' is blocked: %s" % [index + 1, design_name, suffix])
-			slot_states.append({
+			var blocked_state := {
 				"index": index, "design_id": design_id, "design_name": design_name, "hull_class": str(record.get("hull_class", "")),
 				"status": "blocked", "blocking_errors": design_errors, "warnings": design_warnings, "stats": stats
-			})
-		elif not design_warnings.is_empty():
+			}
+			blocked_state.merge(slot_interior)
+			slot_states.append(blocked_state)
+		elif not design_warnings.is_empty() or interior_open > 0:
 			for raw_warning in design_warnings:
 				warnings.append("Slot %d '%s': %s" % [index + 1, design_name, str(raw_warning)])
-			slot_states.append({
+			var warning_state := {
 				"index": index, "design_id": design_id, "design_name": design_name, "hull_class": str(record.get("hull_class", "")),
 				"status": "warning", "blocking_errors": [], "warnings": design_warnings, "stats": stats
-			})
+			}
+			warning_state.merge(slot_interior)
+			slot_states.append(warning_state)
 		else:
-			slot_states.append({
+			var ok_state := {
 				"index": index, "design_id": design_id, "design_name": design_name, "hull_class": str(record.get("hull_class", "")),
 				"status": "ok", "blocking_errors": [], "warnings": [], "stats": stats
-			})
+			}
+			ok_state.merge(slot_interior)
+			slot_states.append(ok_state)
 		if int(stats.get("weapon_count", 0)) > 0:
 			weapon_bearing_count += 1
 	if filled_count > 0 and weapon_bearing_count == 0:
@@ -533,6 +590,8 @@ static func summarize_fleet_with_evaluations(fleet: Dictionary, evaluations: Dic
 	var connected_ships := 0
 	var total_active_links := 0
 	var total_blocked_links := 0
+	var total_interior_open := 0
+	var total_interior_acknowledged := 0
 	var slots: Array = fleet.get("slots", []) if fleet.get("slots", []) is Array else []
 	for raw_entry in slots:
 		if raw_entry == null:
@@ -562,6 +621,9 @@ static func summarize_fleet_with_evaluations(fleet: Dictionary, evaluations: Dic
 			connected_ships += 1
 		total_active_links += int(connectivity.get("active_link_count", 0))
 		total_blocked_links += int(connectivity.get("blocked_link_count", 0))
+		var work_order_counts := _work_order_counts(evaluation)
+		total_interior_open += int(work_order_counts.get("open_count", 0))
+		total_interior_acknowledged += int(work_order_counts.get("acknowledged_count", 0))
 		ship_count += 1
 	if ship_count == 0:
 		min_delta_v = 0.0
@@ -581,6 +643,8 @@ static func summarize_fleet_with_evaluations(fleet: Dictionary, evaluations: Dic
 		"connected_ships": connected_ships,
 		"total_active_links": total_active_links,
 		"total_blocked_links": total_blocked_links,
+		"interior_open_count": total_interior_open,
+		"interior_acknowledged_count": total_interior_acknowledged,
 		"ship_count": ship_count
 	}
 
@@ -886,13 +950,83 @@ func get_design_model(design_id: String) -> ShipDesign:
 func get_design_evaluation(design_id: String) -> Dictionary:
 	var record := get_design_record(design_id)
 	if record.is_empty():
-		return {"hull": {}, "model": null, "stats": {}, "validation": {"valid": false, "errors": ["Design not found."], "warnings": []}}
+		return {"hull": {}, "model": null, "stats": {}, "validation": {"valid": false, "errors": ["Design not found."], "warnings": []}, "work_orders": _empty_work_order_summary()}
 	if _evaluation_cache.has(design_id):
 		return _evaluation_cache[design_id]
 	var evaluation := evaluate_blueprint(record, Catalog.hulls, Catalog.components, Catalog.get_combat_config(), Catalog.shipbuilding)
 	evaluation["record"] = record
 	_evaluation_cache[design_id] = evaluation
 	return evaluation
+
+func get_design_work_orders(design_id: String) -> Dictionary:
+	var evaluation := get_design_evaluation(design_id)
+	var work_orders = evaluation.get("work_orders", {})
+	return work_orders if work_orders is Dictionary else _empty_work_order_summary()
+
+func get_acknowledged_findings(design_id: String) -> Array:
+	var record := get_design_record(design_id)
+	if record.is_empty():
+		return []
+	return InteriorWorkOrdersScript.normalize_acknowledged_keys(record.get("acknowledged_findings", []))
+
+func acknowledge_finding(design_id: String, finding_key: String) -> bool:
+	var key := str(finding_key).strip_edges()
+	if key.is_empty():
+		return false
+	if is_stock_design(design_id):
+		last_error = "Stock designs are read-only. Duplicate to edit or acknowledge work orders."
+		return false
+	var record := _find_user_design_ref(design_id)
+	if record.is_empty():
+		last_error = "Design '%s' was not found." % design_id
+		return false
+	var keys: Array = InteriorWorkOrdersScript.normalize_acknowledged_keys(record.get("acknowledged_findings", []))
+	if not keys.has(key):
+		keys.append(key)
+		keys.sort()
+	record["acknowledged_findings"] = keys
+	record["updated_at"] = _now()
+	_evaluation_cache.erase(design_id)
+	return save_designs()
+
+func restore_acknowledged_finding(design_id: String, finding_key: String) -> bool:
+	if is_stock_design(design_id):
+		last_error = "Stock designs are read-only."
+		return false
+	var record := _find_user_design_ref(design_id)
+	if record.is_empty():
+		last_error = "Design '%s' was not found." % design_id
+		return false
+	var key := str(finding_key).strip_edges()
+	var kept: Array = []
+	for raw_key in InteriorWorkOrdersScript.normalize_acknowledged_keys(record.get("acknowledged_findings", [])):
+		if str(raw_key) != key:
+			kept.append(str(raw_key))
+	record["acknowledged_findings"] = kept
+	record["updated_at"] = _now()
+	_evaluation_cache.erase(design_id)
+	return save_designs()
+
+func prune_acknowledged_findings(design_id: String, active_keys: Array, save_now: bool = true) -> bool:
+	if is_stock_design(design_id):
+		return false
+	var record := _find_user_design_ref(design_id)
+	if record.is_empty():
+		return false
+	var active: Dictionary = {}
+	for raw_key in active_keys:
+		active[str(raw_key)] = true
+	var kept: Array = []
+	for raw_key in InteriorWorkOrdersScript.normalize_acknowledged_keys(record.get("acknowledged_findings", [])):
+		if active.has(str(raw_key)):
+			kept.append(str(raw_key))
+	var previous = record.get("acknowledged_findings", [])
+	if JSON.stringify(previous) == JSON.stringify(kept):
+		return true
+	record["acknowledged_findings"] = kept
+	record["updated_at"] = _now()
+	_evaluation_cache.erase(design_id)
+	return save_designs() if save_now else true
 
 func get_design_validation_badge(design_id: String) -> Dictionary:
 	var evaluation := get_design_evaluation(design_id)
@@ -1324,7 +1458,8 @@ func get_fleet_summary(fleet_or_id) -> Dictionary:
 			"total_mass": 0.0, "total_cost": 0, "total_dps": 0.0, "total_effective_dps": 0.0,
 			"total_crew": 0, "total_delta_v": 0.0, "average_delta_v": 0.0, "min_delta_v": 0.0,
 			"total_fuel_capacity": 0.0, "total_usable_fuel": 0.0, "connected_ships": 0,
-			"total_active_links": 0, "total_blocked_links": 0, "ship_count": 0
+			"total_active_links": 0, "total_blocked_links": 0,
+			"interior_open_count": 0, "interior_acknowledged_count": 0, "ship_count": 0
 		}
 	return summarize_fleet_with_evaluations(fleet, _evaluations_lookup())
 

@@ -6,12 +6,8 @@ signal library_requested
 signal menu_requested
 
 const HullTemplateGeneratorScript = preload("res://scripts/shipbuilding/hull_template_generator.gd")
-const StatChangePreviewScript = preload("res://scripts/shipbuilding/stat_change_preview.gd")
-
-const STAT_PREVIEW_DEFINITIONS := [
-	["mass", "Mass"], ["cost", "Cost"], ["power_balance", "Power Margin"],
-	["delta_v", "Delta-v"], ["weapon_dps", "DPS"], ["crew_used", "Crew"]
-]
+const ChangePreviewScript = preload("res://scripts/shipbuilding/change_preview.gd")
+const InteriorWorkOrdersScript = preload("res://scripts/shipbuilding/interior_work_orders.gd")
 
 const STAT_DEFINITIONS := [
 	["mass", "Total Mass"], ["edge_mass", "Girder Mass"], ["panel_mass", "Panel Mass"],
@@ -123,12 +119,20 @@ var _selection_controls: HBoxContainer
 var _selection_add_button: Button
 var _selection_secondary_button: Button
 var _selection_duplicate_button: Button
+var _selection_relocate_button: Button
 var _selection_delete_button: Button
 var _selection_impact_label: Label
 var _debug_button: Button
 var _network_button: Button
 var _port_button: Button
 var _silhouette_button: Button
+var _components_button: Button
+var _interior_audit_panel: PanelContainer
+var _interior_audit_summary_label: Label
+var _interior_audit_list: VBoxContainer
+var _interior_ack_label: Label
+var _interior_ack_list: VBoxContainer
+var _interior_reroute_button: Button
 var _explode_checkbox: CheckBox
 var _explode_slider: HSlider
 var _explode_value_label: Label
@@ -168,11 +172,17 @@ var _part_filter_option: OptionButton
 var _parts_tray_summary_label: Label
 var _part_info_label: Label
 var _subsystem_labels: Dictionary = {}
-var _stat_preview_panel: PanelContainer
-var _stat_preview_rows: Dictionary = {}
-var _stat_preview_note: Label
+var _change_preview_panel: PanelContainer
+var _change_preview_title: Label
+var _change_preview_body: VBoxContainer
+var _change_preview_note: Label
+var _change_preview_rows: Dictionary = {}
+var _change_preview_signature: String = ""
+var _hovered_work_order: Dictionary = {}
+var _work_order_cards: Dictionary = {}
+var _acknowledged_cards: Dictionary = {}
+var _work_order_set: Dictionary = {}
 var _active_placement_candidate: PlacementCandidate = null
-var _stat_preview_power_warning: bool = false
 var _last_validation_valid: bool = true
 var _has_validation_state: bool = false
 var _sound_button: Button
@@ -400,7 +410,7 @@ func _build_left_panel(body: HBoxContainer) -> void:
 	_module_controls.add_child(_make_field_label("Mount Normal"))
 	_module_controls.add_child(_normal_option)
 	var hint := _make_wrapped_label(
-		"Tools: 1 Select, 2 Joint, 3 Girder, 4 Plate, 5 Mount, 6 Link, 7 Delete\nOrbit: RMB / MMB drag  |  Pan: Shift+drag or Alt+LMB\nDepth: RMB + Wheel or [ / ]  |  Fit: F  |  Dry Dock: D\nFind part: Ctrl+F  |  Undo: Ctrl+Z  |  Redo: Ctrl+Y",
+		"Tools: 1 Select, 2 Joint, 3 Girder, 4 Plate, 5 Mount, 6 Link, 7 Delete\nOrbit: RMB / MMB drag  |  Pan: Shift+drag or Alt+LMB  |  Roll: Ctrl+RMB/MMB or Q/E (components)\nDepth: RMB + Wheel or [ / ]  |  Fit: F  |  Dry Dock: D\nComponents: I  |  Find part: Ctrl+F  |  Undo: Ctrl+Z  |  Redo: Ctrl+Y",
 		11, UiKit.COL_MUTED
 	)
 	controls.add_child(hint)
@@ -792,6 +802,12 @@ func _build_center_panel(body: HBoxContainer) -> void:
 	_silhouette_button.tooltip_text = "Toggle the filled hull-silhouette view (H). Skeleton view is the default for editing."
 	_silhouette_button.pressed.connect(_on_silhouette_pressed)
 	toolbar.add_child(_silhouette_button)
+	_components_button = Button.new()
+	_components_button.text = "COMPONENTS [I]"
+	_components_button.toggle_mode = true
+	_components_button.tooltip_text = "Switch between EXTERIOR and COMPONENTS views (I). Components view hides the hull shell, ghosts external modules, shows full-strength conduits, and runs the interior clearance audit."
+	_components_button.toggled.connect(_on_components_toggled)
+	toolbar.add_child(_components_button)
 	_explode_checkbox = CheckBox.new()
 	_explode_checkbox.text = "EXPLODE [E]"
 	_explode_checkbox.tooltip_text = "Toggle pointer-driven opaque shell explosion (E). Shell panels near the cursor move apart to reveal the structure underneath."
@@ -864,6 +880,8 @@ func _build_center_panel(body: HBoxContainer) -> void:
 	_editor.placement_candidate_changed.connect(_on_placement_candidate_changed)
 	_editor.depth_offset_changed.connect(_on_editor_depth_offset_changed)
 	_editor.view_mode_changed.connect(_on_editor_view_mode_changed)
+	_editor.view_layout_changed.connect(_on_view_layout_changed)
+	_editor.audit_changed.connect(_on_audit_changed)
 	var footer := HBoxContainer.new()
 	footer.add_theme_constant_override("separation", 10)
 	center.add_child(footer)
@@ -888,6 +906,9 @@ func _build_center_panel(body: HBoxContainer) -> void:
 	_selection_secondary_button = _make_small_button("MOUNT", _on_selection_secondary_pressed)
 	_selection_secondary_button.tooltip_text = "Add from the current catalog selection."
 	_selection_controls.add_child(_selection_secondary_button)
+	_selection_relocate_button = _make_small_button("RELOCATE", _on_selection_relocate_pressed)
+	_selection_relocate_button.tooltip_text = "Move the selected module to another mounting port. Interior clearance and structural rigidity are previewed before commit."
+	_selection_controls.add_child(_selection_relocate_button)
 	_selection_duplicate_button = _make_small_button("DUPLICATE", _on_selection_duplicate_pressed)
 	_selection_duplicate_button.tooltip_text = "Duplicate the selected part (Ctrl+D while selected)."
 	_selection_controls.add_child(_selection_duplicate_button)
@@ -948,7 +969,8 @@ func _build_right_panel(body: HBoxContainer) -> void:
 	summary.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	summary.add_theme_constant_override("separation", 4)
 	scroll.add_child(summary)
-	_build_stat_preview_panel(summary)
+	_build_change_preview_panel(summary)
+	_build_interior_audit_panel(summary)
 	summary.add_child(_make_section_label("LIVE PERFORMANCE"))
 	for definition in STAT_DEFINITIONS:
 		var row := HBoxContainer.new()
@@ -997,38 +1019,35 @@ func _build_right_panel(body: HBoxContainer) -> void:
 	_test_button.pressed.connect(_on_test_sortie_pressed)
 	vbox.add_child(_test_button)
 
-func _build_stat_preview_panel(parent: VBoxContainer) -> void:
-	_stat_preview_panel = PanelContainer.new()
-	_stat_preview_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_stat_preview_panel.visible = false
-	UiKit.apply_variation(_stat_preview_panel, "InsetPanel")
-	parent.add_child(_stat_preview_panel)
+func _build_change_preview_panel(parent: VBoxContainer) -> void:
+	_change_preview_panel = PanelContainer.new()
+	_change_preview_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_change_preview_panel.visible = false
+	UiKit.apply_variation(_change_preview_panel, "CardPanel")
+	parent.add_child(_change_preview_panel)
 	var content := VBoxContainer.new()
 	content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	content.add_theme_constant_override("separation", 3)
-	_stat_preview_panel.add_child(content)
-	content.add_child(_make_section_label("PLACEMENT PREVIEW"))
-	content.add_child(_make_wrapped_label("Read-only delta for the current placement ghost. Blueprint changes only on commit.", 10, UiKit.COL_MUTED))
-	for definition in STAT_PREVIEW_DEFINITIONS:
-		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 7)
-		row.visible = false
-		content.add_child(row)
-		var name_label := _make_label(str(definition[1]), 12, UiKit.COL_MUTED)
-		name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		row.add_child(name_label)
-		var value_label := _make_label("--", 12, UiKit.COL_MUTED)
-		value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-		value_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		row.add_child(value_label)
-		_stat_preview_rows[str(definition[0])] = {
-			"row": row,
-			"name": name_label,
-			"value": value_label
-		}
-	_stat_preview_note = _make_wrapped_label("", 11, UiKit.COL_WARN)
-	_stat_preview_note.visible = false
-	content.add_child(_stat_preview_note)
+	content.add_theme_constant_override("separation", 4)
+	_change_preview_panel.add_child(content)
+	var header := HBoxContainer.new()
+	header.add_theme_constant_override("separation", 6)
+	content.add_child(header)
+	var title := _make_section_label("CHANGE PREVIEW")
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header.add_child(title)
+	_change_preview_title = _make_label("", 10, UiKit.COL_MUTED)
+	_change_preview_title.theme_type_variation = &"DataSmallLabel"
+	_change_preview_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_change_preview_title.clip_text = true
+	header.add_child(_change_preview_title)
+	_change_preview_body = VBoxContainer.new()
+	_change_preview_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_change_preview_body.add_theme_constant_override("separation", 3)
+	content.add_child(_change_preview_body)
+	_change_preview_note = _make_wrapped_label("", 10, UiKit.COL_WARN)
+	_change_preview_note.theme_type_variation = &"StatusWarnLabel"
+	_change_preview_note.visible = false
+	content.add_child(_change_preview_note)
 	parent.add_child(HSeparator.new())
 
 func _build_subsystem_controls(parent: VBoxContainer) -> void:
@@ -1059,6 +1078,37 @@ func _build_subsystem_controls(parent: VBoxContainer) -> void:
 		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		section.add_child(label)
 		_subsystem_labels[subsystem_id] = label
+
+func _build_interior_audit_panel(parent: VBoxContainer) -> void:
+	_interior_audit_panel = PanelContainer.new()
+	_interior_audit_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	UiKit.apply_variation(_interior_audit_panel, "InsetPanel")
+	parent.add_child(_interior_audit_panel)
+	var content := VBoxContainer.new()
+	content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	content.add_theme_constant_override("separation", 4)
+	_interior_audit_panel.add_child(content)
+	content.add_child(_make_section_label("INTERIOR WORK ORDERS"))
+	_interior_audit_summary_label = _make_wrapped_label(
+		"Open COMPONENTS [I] for the interior view and engineering work orders.",
+		11, UiKit.COL_MUTED
+	)
+	content.add_child(_interior_audit_summary_label)
+	_interior_audit_list = VBoxContainer.new()
+	_interior_audit_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_interior_audit_list.add_theme_constant_override("separation", 4)
+	content.add_child(_interior_audit_list)
+	_interior_ack_label = _make_section_label("ACKNOWLEDGED")
+	_interior_ack_label.visible = false
+	content.add_child(_interior_ack_label)
+	_interior_ack_list = VBoxContainer.new()
+	_interior_ack_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_interior_ack_list.add_theme_constant_override("separation", 3)
+	content.add_child(_interior_ack_list)
+	_interior_reroute_button = _make_small_button("REROUTE AUTO CONDUITS", _on_reroute_conduits_pressed)
+	_interior_reroute_button.tooltip_text = "Re-route every automatic power/fuel link around non-conduit module footprints and opposite-resource raceways when a clear channel exists. Manual links stay hard-wired."
+	content.add_child(_interior_reroute_button)
+	parent.add_child(HSeparator.new())
 
 func _select_hull(hull_id: String) -> void:
 	var hull: Dictionary = Catalog.get_hull(hull_id)
@@ -1106,7 +1156,7 @@ func _apply_design_model(model: ShipDesign, is_stock: bool, design_id: String, h
 	_dirty = false
 	_has_validation_state = false
 	_active_placement_candidate = null
-	_hide_stat_preview()
+	_reset_change_preview()
 	_syncing_ui = true
 	_name_edit.text = _design.name
 	_syncing_ui = false
@@ -1231,7 +1281,7 @@ func _refresh_calculations() -> void:
 		UiSfx.play_validation_changed(not validation_valid)
 	_last_validation_valid = validation_valid
 	_has_validation_state = true
-	_refresh_stat_preview()
+	_refresh_change_preview()
 	_update_dirty_state()
 
 func _update_stat_labels() -> void:
@@ -1330,85 +1380,161 @@ func _update_validation_messages() -> void:
 
 func _on_placement_candidate_changed(candidate) -> void:
 	_active_placement_candidate = candidate
-	_refresh_stat_preview()
+	if _hovered_work_order.is_empty():
+		_refresh_change_preview()
 
-func _refresh_stat_preview() -> void:
-	if _stat_preview_panel == null:
-		return
-	if _design == null or _active_placement_candidate == null:
-		_hide_stat_preview()
-		return
-	var preview: Dictionary = StatChangePreviewScript.compute(_design, _active_placement_candidate, {
-		"config": Catalog.shipbuilding,
-		"components": Catalog.components,
-		"combat_config": Catalog.get_combat_config(),
-		"hulls": Catalog.hulls
-	})
-	if not bool(preview.get("ok", false)):
-		_hide_stat_preview()
-		return
-	_show_stat_preview(preview)
+func _reset_change_preview() -> void:
+	_hovered_work_order = {}
+	if _editor != null:
+		_editor.clear_work_order_hover()
+	_change_preview_signature = ""
+	if _change_preview_body != null:
+		_clear_children(_change_preview_body)
+	_change_preview_rows.clear()
+	_hide_change_preview()
 
-func _show_stat_preview(preview: Dictionary) -> void:
-	_stat_preview_panel.visible = true
-	var rows_by_key: Dictionary = {}
-	for raw_entry in preview.get("rows", []):
-		if raw_entry is Dictionary:
-			var entry: Dictionary = raw_entry
-			rows_by_key[str(entry.get("key", ""))] = entry
-	var warning_crossed := bool(preview.get("power_warning_crossed", false))
-	var power_after := str(preview.get("power_state_after", "ok"))
-	_stat_preview_power_warning = warning_crossed or power_after == "overload"
-	for raw_key in _stat_preview_rows.keys():
-		var key := str(raw_key)
-		var row_info: Dictionary = _stat_preview_rows[raw_key]
-		var row: HBoxContainer = row_info.get("row", null)
-		var name_label: Label = row_info.get("name", null)
-		var value_label: Label = row_info.get("value", null)
-		if row == null or name_label == null or value_label == null:
+func _candidate_action_title(candidate) -> String:
+	if _editor != null and _editor.is_relocating_module():
+		return "RELOCATE MODULE · %s" % _editor.get_relocating_module_id().to_upper()
+	if candidate == null:
+		return ""
+	return str(candidate.action).replace("_", " ").to_upper()
+
+func _refresh_change_preview() -> void:
+	if _change_preview_panel == null or _editor == null:
+		return
+	var preview: Dictionary = {}
+	var action_title := ""
+	var note := ""
+	if not _hovered_work_order.is_empty():
+		action_title = "WORK ORDER · %s" % str(_hovered_work_order.get("title", ""))
+		var result: Dictionary = _editor.get_work_order_preview(_hovered_work_order)
+		if bool(result.get("ok", false)):
+			var candidate_preview = result.get("preview", {})
+			if candidate_preview is Dictionary and bool((candidate_preview as Dictionary).get("ok", false)):
+				preview = candidate_preview
+				var plan = result.get("plan", {})
+				if plan is Dictionary and bool((plan as Dictionary).get("fallback_through_module", false)):
+					note = "Route still crosses a module; consider RELOCATE MODULE."
+			elif bool(result.get("guided", false)):
+				note = "Guided relocation: choose a destination port in the viewport."
+			elif bool(result.get("no_change", false)):
+				note = "Locate only — no blueprint change."
+		else:
+			note = str(result.get("reason", "No automatic fix is available."))
+	elif _active_placement_candidate != null and bool(_active_placement_candidate.valid):
+		action_title = _candidate_action_title(_active_placement_candidate)
+		preview = _editor.get_change_preview_for_candidate(_active_placement_candidate)
+	if preview.is_empty() or not bool(preview.get("ok", false)):
+		_hide_change_preview()
+		return
+	_show_change_preview(preview, action_title, note)
+
+func _show_change_preview(preview: Dictionary, action_title: String, note: String = "") -> void:
+	var signature := "%s|%s|%s|%s|%s" % [
+		action_title, note, str(preview.get("verdict", "")),
+		str(preview.get("compact_summary", "")), JSON.stringify(preview.get("rows_by_key", {}))
+	]
+	_change_preview_panel.visible = true
+	_change_preview_title.text = action_title
+	if _change_preview_note != null:
+		_change_preview_note.text = note
+		_change_preview_note.visible = not note.is_empty()
+	if signature == _change_preview_signature and not _change_preview_rows.is_empty():
+		return
+	_change_preview_signature = signature
+	_clear_children(_change_preview_body)
+	_change_preview_rows.clear()
+	for raw_section in preview.get("sections", []):
+		if not (raw_section is Dictionary):
 			continue
-		if not rows_by_key.has(key):
-			row.visible = false
-			value_label.text = "--"
-			continue
-		var entry: Dictionary = rows_by_key[key]
-		var verdict := str(entry.get("verdict", "even"))
-		var color := UiKit.COL_MUTED
-		if verdict == "better":
-			color = UiKit.COL_GOOD
-		elif verdict == "worse":
-			color = UiKit.COL_DANGER
-		var name_color := UiKit.COL_MUTED
-		if key == "power_balance" and _stat_preview_power_warning:
-			name_color = UiKit.COL_WARN
-			color = UiKit.COL_DANGER if power_after == "overload" else UiKit.COL_WARN
-		row.visible = true
-		name_label.add_theme_color_override("font_color", name_color)
-		value_label.text = str(entry.get("display_text", ""))
-		value_label.add_theme_color_override("font_color", color)
-	if _stat_preview_note != null:
-		_stat_preview_note.text = "Power margin crosses into the warning threshold." if warning_crossed else ""
-		_stat_preview_note.visible = warning_crossed
+		var section: Dictionary = raw_section
+		var section_id := str(section.get("id", ""))
+		_change_preview_body.add_child(_make_section_label(str(section.get("label", section_id.to_upper()))))
+		for raw_row in section.get("rows", []):
+			if not (raw_row is Dictionary):
+				continue
+			var row: Dictionary = raw_row
+			if str(row.get("kind", "row")) == "gauge":
+				_change_preview_body.add_child(_build_gauge_row(row, section_id))
+			else:
+				_change_preview_body.add_child(_build_performance_row(row, section_id))
+		if section_id == "interior":
+			var verdict_text := str(section.get("verdict_text", ""))
+			if not verdict_text.is_empty():
+				var verdict_label := Label.new()
+				verdict_label.text = verdict_text
+				verdict_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+				verdict_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				var verdict_key := str(section.get("verdict", "mixed"))
+				verdict_label.theme_type_variation = StringName(ChangePreviewScript.verdict_variation(verdict_key))
+				_change_preview_body.add_child(verdict_label)
+				_change_preview_rows["__verdict__"] = {"row": verdict_label, "value": verdict_label, "section": "interior", "kind": "verdict"}
 
-func _hide_stat_preview() -> void:
-	if _stat_preview_panel != null:
-		_stat_preview_panel.visible = false
-	if _stat_preview_note != null:
-		_stat_preview_note.visible = false
-		_stat_preview_note.text = ""
-	_stat_preview_power_warning = false
-	for raw_key in _stat_preview_rows.keys():
-		var row_info: Dictionary = _stat_preview_rows[raw_key]
-		var row: HBoxContainer = row_info.get("row", null)
-		var name_label: Label = row_info.get("name", null)
-		var value_label: Label = row_info.get("value", null)
-		if row != null:
-			row.visible = false
-		if name_label != null:
-			name_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
-		if value_label != null:
-			value_label.text = "--"
-			value_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
+func _build_performance_row(row: Dictionary, section_id: String) -> HBoxContainer:
+	var container := HBoxContainer.new()
+	container.add_theme_constant_override("separation", 7)
+	var name_label := Label.new()
+	name_label.text = str(row.get("label", ""))
+	name_label.theme_type_variation = &"MutedLabel"
+	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	name_label.clip_text = true
+	container.add_child(name_label)
+	var value_label := Label.new()
+	value_label.text = str(row.get("display_text", ""))
+	value_label.theme_type_variation = StringName(ChangePreviewScript.value_label_variation(str(row.get("verdict", "even"))))
+	value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	value_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	value_label.clip_text = true
+	container.add_child(value_label)
+	_change_preview_rows[str(row.get("key", ""))] = {
+		"row": container, "name": name_label, "value": value_label, "gauge": null,
+		"section": section_id, "kind": "row", "data": row
+	}
+	return container
+
+func _build_gauge_row(row: Dictionary, section_id: String) -> HBoxContainer:
+	var container := HBoxContainer.new()
+	container.add_theme_constant_override("separation", 6)
+	var name_label := Label.new()
+	name_label.text = str(row.get("label", ""))
+	name_label.theme_type_variation = &"MutedLabel"
+	name_label.custom_minimum_size.x = 102
+	name_label.clip_text = true
+	container.add_child(name_label)
+	var verdict := str(row.get("verdict", "even"))
+	var gauge_variation := ChangePreviewScript.direction_variation(verdict)
+	if str(row.get("key", "")) == "max_stress_ratio" and float(row.get("after", 0.0)) >= 1.0:
+		gauge_variation = "GaugeDanger"
+	var gauge := ProgressBar.new()
+	gauge.theme_type_variation = StringName(gauge_variation)
+	gauge.show_percentage = false
+	gauge.min_value = 0.0
+	gauge.max_value = 1.0
+	gauge.step = 0.001
+	gauge.value = clampf(float(row.get("gauge_value", 0.0)), 0.0, 1.0)
+	gauge.custom_minimum_size = Vector2(54.0, 10.0)
+	gauge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	container.add_child(gauge)
+	var value_label := Label.new()
+	value_label.text = str(row.get("display_text", ""))
+	value_label.theme_type_variation = StringName(ChangePreviewScript.value_label_variation(verdict))
+	value_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	value_label.clip_text = true
+	container.add_child(value_label)
+	_change_preview_rows[str(row.get("key", ""))] = {
+		"row": container, "name": name_label, "value": value_label, "gauge": gauge,
+		"section": section_id, "kind": "gauge", "data": row
+	}
+	return container
+
+func _hide_change_preview() -> void:
+	if _change_preview_panel != null:
+		_change_preview_panel.visible = false
+	if _change_preview_note != null:
+		_change_preview_note.visible = false
+		_change_preview_note.text = ""
 
 func _on_graph_changed() -> void:
 	if not _is_stock_design_active() and not _load_error_active:
@@ -1417,6 +1543,7 @@ func _on_graph_changed() -> void:
 	_update_contextual_controls()
 
 func _on_selection_changed(object_type: String, object_id: String) -> void:
+	_sync_tool_buttons()
 	if object_type.is_empty():
 		_selection_label.text = "No selection"
 		_update_selection_action_buttons()
@@ -1496,6 +1623,11 @@ func _selection_display_text(object_type: String, object_id: String) -> String:
 					var component: Dictionary = Catalog.get_component(component_id)
 					return "MODULE %s | %s" % [object_id, str(component.get("name", component_id)).to_upper()]
 			return "MODULE %s" % object_id
+		"link":
+			for link in _design.links:
+				if str(link.get("id", "")) == object_id:
+					return "CONDUIT %s | %s" % [object_id, str(link.get("resource_type", "link")).to_upper()]
+			return "CONDUIT %s" % object_id
 	return "%s %s" % [object_type.to_upper(), object_id]
 
 func _on_hover_changed(text: String) -> void:
@@ -1731,6 +1863,312 @@ func _sync_overlay_buttons() -> void:
 	if _port_button != null:
 		_port_button.set_pressed_no_signal(_editor.port_overlay_enabled)
 		_port_button.text = "PORTS ON [P]" if _editor.port_overlay_enabled else "PORTS OFF [P]"
+	_sync_components_button()
+
+func _sync_components_button() -> void:
+	if _components_button == null or _editor == null:
+		return
+	var components_mode := _editor.is_components_mode()
+	_components_button.set_pressed_no_signal(components_mode)
+	_components_button.text = "COMPONENTS ON [I]" if components_mode else "COMPONENTS [I]"
+
+func _on_components_toggled(pressed: bool) -> void:
+	if _syncing_ui or _editor == null:
+		return
+	_editor.set_view_mode(ShipyardEditor.VIEW_COMPONENTS if pressed else ShipyardEditor.VIEW_EXTERIOR)
+
+func _on_view_layout_changed(mode: String) -> void:
+	_sync_components_button()
+	_sync_view_controls()
+	_refresh_interior_audit()
+	_update_contextual_controls()
+	if mode == ShipyardEditor.VIEW_COMPONENTS:
+		_status_label.text = "COMPONENTS view: shell hidden, external modules ghosted, conduits highlighted. RMB orbit | Ctrl+RMB or Q/E roll."
+		_status_label.add_theme_color_override("font_color", UiKit.COL_ACCENT)
+		if _placement_feedback_label != null:
+			_placement_feedback_label.text = "Direct inspection: auto-routing avoids module footprints and opposite-resource channels when clear paths exist. RELOCATE a module to trade interior clearance against structural rigidity; findings mark remaining conflicts and missing service access."
+			_placement_feedback_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
+	else:
+		_status_label.text = "EXTERIOR view restored."
+		_status_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
+
+func _on_audit_changed(_report: Dictionary) -> void:
+	_refresh_interior_audit()
+
+func _refresh_interior_audit() -> void:
+	if _interior_audit_summary_label == null or _interior_audit_list == null or _editor == null:
+		return
+	_clear_children(_interior_audit_list)
+	if _interior_ack_list != null:
+		_clear_children(_interior_ack_list)
+	_work_order_cards.clear()
+	_acknowledged_cards.clear()
+	_work_order_set = {}
+	if not _editor.is_components_mode():
+		_interior_audit_summary_label.text = "Open COMPONENTS [I] for the interior view and engineering work orders."
+		_interior_audit_summary_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
+		if _interior_reroute_button != null:
+			_interior_reroute_button.visible = false
+		if _interior_ack_label != null:
+			_interior_ack_label.visible = false
+		if not _hovered_work_order.is_empty():
+			_reset_change_preview()
+		_refresh_change_preview()
+		return
+	var report: Dictionary = _editor.get_audit_report()
+	var ack_keys: Array = RosterStore.get_acknowledged_findings(_current_design_id) if not _current_design_id.is_empty() else []
+	var order_set: Dictionary = InteriorWorkOrdersScript.build(report, ack_keys, Catalog.shipbuilding, Catalog.components)
+	_work_order_set = order_set
+	var open_orders: Array = order_set.get("open", [])
+	var acknowledged_orders: Array = order_set.get("acknowledged", [])
+	var metrics: Dictionary = report.get("metrics", {})
+	var open_errors := 0
+	var open_warnings := 0
+	for raw_order in open_orders:
+		if raw_order is Dictionary and str((raw_order as Dictionary).get("severity", "")) == "error":
+			open_errors += 1
+		else:
+			open_warnings += 1
+	_interior_audit_summary_label.text = "%d open · %d acknowledged · %d conduit%s · %d serviceable module%s" % [
+		open_orders.size(), acknowledged_orders.size(),
+		int(metrics.get("active_link_count", 0)), "" if int(metrics.get("active_link_count", 0)) == 1 else "s",
+		int(metrics.get("serviceable_count", 0)), "" if int(metrics.get("serviceable_count", 0)) == 1 else "s"
+	]
+	var summary_color := UiKit.COL_DANGER if open_errors > 0 else (UiKit.COL_WARN if open_warnings > 0 else UiKit.COL_GOOD)
+	_interior_audit_summary_label.add_theme_color_override("font_color", summary_color)
+	for raw_order in open_orders:
+		if raw_order is Dictionary:
+			_build_work_order_card(raw_order as Dictionary, false)
+	for raw_order in acknowledged_orders:
+		if raw_order is Dictionary:
+			_build_work_order_card(raw_order as Dictionary, true)
+	if _interior_ack_label != null:
+		_interior_ack_label.visible = not acknowledged_orders.is_empty()
+		_interior_ack_label.text = "ACKNOWLEDGED (%d)" % acknowledged_orders.size()
+	if _interior_reroute_button != null:
+		_interior_reroute_button.visible = true
+		_interior_reroute_button.disabled = _editor.read_only or _is_stock_design_active() or int(metrics.get("active_link_count", 0)) == 0
+	if not _hovered_work_order.is_empty():
+		var still_open := false
+		for raw_order in open_orders:
+			if raw_order is Dictionary and str((raw_order as Dictionary).get("key", "")) == str(_hovered_work_order.get("key", "")):
+				still_open = true
+				_hovered_work_order = raw_order
+				break
+		if not still_open:
+			_hovered_work_order = {}
+			_editor.clear_work_order_hover()
+	_refresh_change_preview()
+
+func _build_work_order_card(order: Dictionary, acknowledged: bool) -> void:
+	var card := PanelContainer.new()
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	card.mouse_filter = Control.MOUSE_FILTER_STOP
+	UiKit.apply_variation(card, "InsetPanel")
+	if not acknowledged:
+		card.mouse_entered.connect(_on_work_order_card_hover.bind(order))
+		card.mouse_exited.connect(_on_work_order_card_unhover.bind(order))
+	var content := VBoxContainer.new()
+	content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	content.add_theme_constant_override("separation", 3)
+	content.mouse_filter = Control.MOUSE_FILTER_PASS
+	card.add_child(content)
+	var header := HBoxContainer.new()
+	header.add_theme_constant_override("separation", 5)
+	content.add_child(header)
+	var severity := str(order.get("severity", "warning"))
+	var severity_badge := Label.new()
+	severity_badge.text = "ERR" if severity == "error" else "WARN"
+	severity_badge.theme_type_variation = &"BadgeDanger" if severity == "error" else &"BadgeWarn"
+	header.add_child(severity_badge)
+	var title_label := Label.new()
+	title_label.text = str(order.get("title", "FINDING"))
+	title_label.theme_type_variation = &"DataLabel"
+	title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title_label.clip_text = true
+	title_label.tooltip_text = str(order.get("why", ""))
+	header.add_child(title_label)
+	var id_label := Label.new()
+	id_label.text = str(order.get("object_id", "")).to_upper()
+	id_label.theme_type_variation = &"DataSmallLabel"
+	id_label.clip_text = true
+	header.add_child(id_label)
+	var why_label := Label.new()
+	why_label.text = str(order.get("why", ""))
+	why_label.theme_type_variation = &"MutedLabel"
+	why_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	why_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	content.add_child(why_label)
+	var actions := HBoxContainer.new()
+	actions.add_theme_constant_override("separation", 4)
+	content.add_child(actions)
+	if acknowledged:
+		var restore_button := _make_small_button("RESTORE", _on_work_order_restore_pressed.bind(order))
+		restore_button.tooltip_text = "Restore this acknowledged work order to the open queue."
+		restore_button.disabled = _editor == null or _editor.read_only or _is_stock_design_active()
+		actions.add_child(restore_button)
+		_acknowledged_cards[str(order.get("key", ""))] = {"card": card, "order": order, "restore_button": restore_button}
+		return
+	var preview_result: Dictionary = _editor.get_work_order_preview(order) if _editor != null else {}
+	var preview_label := Label.new()
+	preview_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	preview_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	if not bool(preview_result.get("ok", false)):
+		preview_label.text = str(preview_result.get("reason", "No automatic fix is available."))
+		preview_label.theme_type_variation = &"StatusWarnLabel"
+	elif bool(preview_result.get("guided", false)):
+		preview_label.text = "Guided relocation — choose a destination port."
+		preview_label.theme_type_variation = &"MutedLabel"
+	elif bool(preview_result.get("no_change", false)):
+		preview_label.text = "Locate only — no blueprint change."
+		preview_label.theme_type_variation = &"MutedLabel"
+	else:
+		var preview_data: Dictionary = preview_result.get("preview", {}) if preview_result.get("preview", {}) is Dictionary else {}
+		preview_label.text = str(preview_data.get("compact_summary", ""))
+		preview_label.theme_type_variation = StringName(ChangePreviewScript.verdict_variation(str(preview_data.get("verdict", "neutral"))))
+	content.add_child(preview_label)
+	var editable := _editor != null and not _editor.read_only and not _is_stock_design_active() and not _load_error_active
+	var action_entries = order.get("actions", [])
+	if action_entries is Array:
+		for raw_action in action_entries:
+			if not (raw_action is Dictionary):
+				continue
+			var action_entry: Dictionary = raw_action
+			var action_id := str(action_entry.get("id", ""))
+			var action_button := Button.new()
+			action_button.text = str(action_entry.get("label", action_id.to_upper()))
+			action_button.custom_minimum_size.y = 26
+			UiKit.apply_variation(action_button, "SmallButton")
+			if action_id == InteriorWorkOrdersScript.ACTION_LOCATE:
+				action_button.pressed.connect(_on_work_order_locate_pressed.bind(order))
+				if bool(preview_result.get("no_change", false)):
+					action_button.theme_type_variation = &"PrimaryButton"
+			elif action_id == InteriorWorkOrdersScript.ACTION_RELOCATE_MODULE:
+				action_button.pressed.connect(_on_work_order_relocate_pressed.bind(order))
+				action_button.disabled = not editable
+				action_button.tooltip_text = "Select the penetrated module and open guided relocation with a live Change Preview."
+			else:
+				action_button.pressed.connect(_on_work_order_apply_pressed.bind(order))
+				action_button.disabled = not editable or not bool(preview_result.get("ok", false))
+				if not bool(preview_result.get("ok", false)):
+					action_button.tooltip_text = str(preview_result.get("reason", "No automatic fix is available."))
+			actions.add_child(action_button)
+	var ack_button := _make_small_button("ACKNOWLEDGE", _on_work_order_ack_pressed.bind(order))
+	ack_button.tooltip_text = "Park this work order in the acknowledged group. Restorable at any time; it never silences blocking validation errors."
+	ack_button.disabled = not editable
+	actions.add_child(ack_button)
+	_work_order_cards[str(order.get("key", ""))] = {"card": card, "order": order, "preview": preview_result}
+
+func _on_work_order_card_hover(order: Dictionary) -> void:
+	_hovered_work_order = order
+	if _editor != null:
+		_editor.set_work_order_hover(str(order.get("object_type", "")), str(order.get("object_id", "")), str(order.get("related_type", "")), str(order.get("related_id", "")))
+	_refresh_change_preview()
+
+func _on_work_order_card_unhover(order: Dictionary) -> void:
+	if str(_hovered_work_order.get("key", "")) != str(order.get("key", "")):
+		return
+	_hovered_work_order = {}
+	if _editor != null:
+		_editor.clear_work_order_hover()
+	_refresh_change_preview()
+
+func _on_work_order_locate_pressed(order: Dictionary) -> void:
+	if _editor == null:
+		return
+	var result: Dictionary = _editor.focus_work_order(order)
+	_status_label.text = str(result.get("message", "Located work order object."))
+	_status_label.add_theme_color_override("font_color", UiKit.COL_ACCENT)
+
+func _on_work_order_apply_pressed(order: Dictionary) -> void:
+	if _editor == null:
+		return
+	var result: Dictionary = _editor.apply_work_order_fix(order)
+	if bool(result.get("ok", false)):
+		_status_label.text = str(result.get("message", "Work order applied."))
+		_status_label.add_theme_color_override("font_color", UiKit.COL_GOOD)
+		if _placement_feedback_label != null:
+			_placement_feedback_label.text = str(result.get("message", "Work order applied."))
+			_placement_feedback_label.add_theme_color_override("font_color", UiKit.COL_GOOD)
+	else:
+		_status_label.text = str(result.get("message", "Work order could not be applied."))
+		_status_label.add_theme_color_override("font_color", UiKit.COL_WARN)
+		if _placement_feedback_label != null:
+			_placement_feedback_label.text = str(result.get("message", "Work order could not be applied."))
+			_placement_feedback_label.add_theme_color_override("font_color", UiKit.COL_WARN)
+	_refresh_interior_audit()
+
+func _on_work_order_relocate_pressed(order: Dictionary) -> void:
+	if _editor == null:
+		return
+	if not _editor.begin_work_order_relocate(order):
+		_status_label.text = "The module for this work order is no longer available."
+		_status_label.add_theme_color_override("font_color", UiKit.COL_WARN)
+		return
+	_sync_tool_buttons()
+	_update_contextual_controls()
+	_update_placement_summary()
+	_status_label.text = "Relocating %s: choose a highlighted mounting port. Change Preview shows clearance vs rigidity." % _editor.get_relocating_module_id()
+	_status_label.add_theme_color_override("font_color", UiKit.COL_ACCENT)
+	_refresh_change_preview()
+
+func _on_work_order_ack_pressed(order: Dictionary) -> void:
+	if _editor == null or _current_design_id.is_empty():
+		return
+	if _editor.read_only or _is_stock_design_active():
+		_status_label.text = "Stock designs are read-only. Duplicate to edit or acknowledge work orders."
+		_status_label.add_theme_color_override("font_color", UiKit.COL_WARN)
+		return
+	var key := str(order.get("key", ""))
+	if not RosterStore.acknowledge_finding(_current_design_id, key):
+		_status_label.text = RosterStore.last_error
+		_status_label.add_theme_color_override("font_color", UiKit.COL_DANGER)
+		return
+	_status_label.text = "Acknowledged %s. Restorable from the acknowledged group." % str(order.get("title", key))
+	_status_label.add_theme_color_override("font_color", UiKit.COL_ACCENT)
+	_refresh_interior_audit()
+
+func _on_work_order_restore_pressed(order: Dictionary) -> void:
+	if _editor == null or _current_design_id.is_empty():
+		return
+	var key := str(order.get("key", ""))
+	if not RosterStore.restore_acknowledged_finding(_current_design_id, key):
+		_status_label.text = RosterStore.last_error
+		_status_label.add_theme_color_override("font_color", UiKit.COL_DANGER)
+		return
+	_status_label.text = "Restored work order: %s." % str(order.get("title", key))
+	_status_label.add_theme_color_override("font_color", UiKit.COL_ACCENT)
+	_refresh_interior_audit()
+
+func _on_reroute_conduits_pressed() -> void:
+	if _editor == null:
+		return
+	var result: Dictionary = _editor.reroute_auto_links()
+	if bool(result.get("ok", false)):
+		var rerouted := int(result.get("rerouted", 0))
+		var fallback := int(result.get("fallback", 0))
+		var failed := int(result.get("failed", 0))
+		_status_label.text = "Rerouted %d auto conduit%s; %d kept a module fallback, %d failed." % [
+			rerouted, "" if rerouted == 1 else "s", fallback, failed]
+		_status_label.add_theme_color_override("font_color", UiKit.COL_WARN if fallback > 0 or failed > 0 else UiKit.COL_GOOD)
+	else:
+		_status_label.text = "No auto-routed conduits needed re-routing."
+		_status_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
+	_refresh_interior_audit()
+
+func _on_selection_relocate_pressed() -> void:
+	if _editor == null:
+		return
+	if not _editor.begin_module_relocation():
+		_status_label.text = "Select an editable module before relocating it."
+		_status_label.add_theme_color_override("font_color", UiKit.COL_WARN)
+		return
+	_sync_tool_buttons()
+	_update_contextual_controls()
+	_update_placement_summary()
+	_status_label.text = "Relocating %s: choose a highlighted mounting port. Change Preview shows clearance vs rigidity." % _editor.get_relocating_module_id()
+	_status_label.add_theme_color_override("font_color", UiKit.COL_ACCENT)
+	_refresh_change_preview()
 
 func _on_silhouette_pressed() -> void:
 	if _editor == null:
@@ -1759,9 +2197,12 @@ func _sync_view_controls() -> void:
 		return
 	var was_syncing := _syncing_ui
 	_syncing_ui = true
+	var components_mode := _editor.is_components_mode()
 	if _explode_checkbox != null:
+		_explode_checkbox.disabled = components_mode
 		_explode_checkbox.set_pressed_no_signal(_editor.explode_enabled)
 	if _explode_slider != null:
+		_explode_slider.editable = not components_mode
 		_explode_slider.set_value_no_signal(_editor.explode_amount)
 	_syncing_ui = was_syncing
 	if _explode_value_label != null:
@@ -1868,6 +2309,8 @@ func _save_current_design() -> bool:
 			_status_label.add_theme_color_override("font_color", UiKit.COL_DANGER)
 			return false
 		_current_design_id = str(created.get("id", ""))
+	if _editor != null:
+		RosterStore.prune_acknowledged_findings(_current_design_id, _editor.get_active_work_order_keys(), false)
 	if not RosterStore.update_design_model(_current_design_id, _design):
 		_status_label.text = RosterStore.last_error
 		_status_label.add_theme_color_override("font_color", UiKit.COL_DANGER)
@@ -2219,7 +2662,7 @@ func _update_dirty_state() -> void:
 	_update_design_action_buttons()
 
 func _update_selection_action_buttons() -> void:
-	if _selection_duplicate_button == null or _selection_delete_button == null or _selection_add_button == null or _selection_secondary_button == null or _editor == null:
+	if _selection_duplicate_button == null or _selection_delete_button == null or _selection_add_button == null or _selection_secondary_button == null or _selection_relocate_button == null or _editor == null:
 		return
 	var has_selection := not _editor.selection_type.is_empty() and not _editor.selection_id.is_empty()
 	var select_mode := _editor.active_tool == ShipyardEditor.TOOL_SELECT
@@ -2234,6 +2677,7 @@ func _update_selection_action_buttons() -> void:
 	_selection_controls.visible = select_mode and has_selection
 	_selection_add_button.visible = false
 	_selection_secondary_button.visible = false
+	_selection_relocate_button.visible = false
 	if _selection_controls.visible:
 		match _editor.selection_type:
 			"node":
@@ -2262,8 +2706,10 @@ func _update_selection_action_buttons() -> void:
 				_selection_add_button.visible = true
 				_selection_add_button.text = "LINK PORTS"
 				_selection_add_button.tooltip_text = "Open Link Ports and highlight this module's power and fuel ports."
+				_selection_relocate_button.visible = true
 	_selection_add_button.disabled = not enabled
 	_selection_secondary_button.disabled = not enabled
+	_selection_relocate_button.disabled = not enabled
 	_selection_duplicate_button.disabled = not enabled or _editor.selection_type == "link"
 	_selection_duplicate_button.tooltip_text = "Duplicate the selected part (Ctrl+D while selected). Ctrl+Z restores the prior layout."
 	_selection_delete_button.disabled = not enabled or protected
@@ -2342,7 +2788,10 @@ func _update_placement_summary() -> void:
 				_selected_metadata(_panel_face_option, _editor.selected_panel_face)
 			]
 		ShipyardEditor.TOOL_MODULE:
-			_placement_summary_label.text = "MOUNT MODULE | %s | port" % _selected_metadata(_module_option, _editor.selected_module_type)
+			if _editor.is_relocating_module():
+				_placement_summary_label.text = "RELOCATE MODULE | %s | choose a port" % _editor.get_relocating_module_id()
+			else:
+				_placement_summary_label.text = "MOUNT MODULE | %s | port" % _selected_metadata(_module_option, _editor.selected_module_type)
 		ShipyardEditor.TOOL_LINK:
 			_placement_summary_label.text = "LINK PORTS | select a power or fuel port, then a compatible target"
 		ShipyardEditor.TOOL_DELETE:
@@ -2447,8 +2896,19 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	elif key_event.keycode == KEY_H:
 		_on_silhouette_pressed()
 		get_viewport().set_input_as_handled()
+	elif key_event.keycode == KEY_I:
+		if _editor != null:
+			_editor.toggle_components_mode()
+		get_viewport().set_input_as_handled()
+	elif key_event.keycode == KEY_Q:
+		if _editor != null and _editor.is_components_mode():
+			_editor.adjust_camera_roll(-1)
+			get_viewport().set_input_as_handled()
 	elif key_event.keycode == KEY_E:
-		if _explode_checkbox != null:
+		if _editor != null and _editor.is_components_mode():
+			_editor.adjust_camera_roll(1)
+			get_viewport().set_input_as_handled()
+		elif _explode_checkbox != null:
 			_explode_checkbox.button_pressed = not _explode_checkbox.button_pressed
 		get_viewport().set_input_as_handled()
 	elif key_event.keycode == KEY_F:

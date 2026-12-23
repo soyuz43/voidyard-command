@@ -330,7 +330,14 @@ static func analyze(source, components: Dictionary = {}, config: Dictionary = {}
 ## Pure live-network evaluation shared by the shipyard, fleet summaries, and
 ## battle. Rebuilds adjacency from current module ports and validates every link
 ## against the current structure cells; never reuses design-time pairs.
-static func evaluate_live(source, links = null, components: Dictionary = {}, config: Dictionary = {}) -> Dictionary:
+static func evaluate_live(
+		source,
+		links = null,
+		components: Dictionary = {},
+		config: Dictionary = {},
+		runtime_fuel: Dictionary = {},
+		runtime_blocked_links: Dictionary = {}
+	) -> Dictionary:
 	var data := MaterialLibrary.load_config(config)
 	var component_map := components if not components.is_empty() else PartCatalogScript._load_components()
 	var modules := ModuleMountSystemScript.resolve_modules(source, component_map, data)
@@ -396,6 +403,9 @@ static func evaluate_live(source, links = null, components: Dictionary = {}, con
 		if not ports_by_key.has(from_key) or not ports_by_key.has(to_key):
 			link_states[link_id] = "orphaned"
 			continue
+		if runtime_blocked_links.has(link_id):
+			link_states[link_id] = "blocked"
+			continue
 		var validation := _validate_link(link, ports_by_key, cells, grid_unit, data)
 		if bool(validation.get("active", false)):
 			link_states[link_id] = "active"
@@ -455,8 +465,9 @@ static func evaluate_live(source, links = null, components: Dictionary = {}, con
 			var supply: Dictionary = raw_supply
 			var supply_key := str(supply.get("key", ""))
 			var module_id := str(supply.get("module_id", ""))
-			if not module_id.is_empty() and not supply_module_ids.has(module_id):
-				supply_module_ids.append(module_id)
+			if resource_type == "fuel" and not runtime_fuel.is_empty() and runtime_fuel.has(module_id):
+				if float(runtime_fuel.get(module_id, 0.0)) <= EPSILON:
+					continue
 			var visited: Dictionary = {supply_key: true}
 			var queue: Array[String] = [supply_key]
 			var head := 0
@@ -472,10 +483,14 @@ static func evaluate_live(source, links = null, components: Dictionary = {}, con
 						continue
 					visited[next_key] = true
 					queue.append(next_key)
+			var reached_consumer := false
 			for raw_consumer in consumers_by_resource.get(resource_type, []):
 				var consumer_key := str((raw_consumer as Dictionary).get("key", ""))
 				if bool(visited.get(consumer_key, false)):
 					consumer_reachable[consumer_key] = true
+					reached_consumer = true
+			if reached_consumer and not module_id.is_empty() and not supply_module_ids.has(module_id):
+				supply_module_ids.append(module_id)
 		supply_module_ids.sort()
 		supplies[resource_type] = supply_module_ids
 
@@ -516,6 +531,29 @@ static func evaluate_live(source, links = null, components: Dictionary = {}, con
 		"link_states": link_states,
 		"supplies": supplies
 	}
+
+## Deterministic grid cell samples along a link path, shared by link geometry
+## queries and the link validator's structural channel rules.
+static func link_path_cells(link: Dictionary, config: Dictionary = {}) -> Array[Vector3i]:
+	var data := MaterialLibrary.load_config(config)
+	var grid_unit := maxf(float(data.get("grid_unit", 0.0)), 0.0001)
+	var path: Array = link.get("path", []) if link.get("path", []) is Array else []
+	var cells: Array[Vector3i] = []
+	if path.size() < 2:
+		return cells
+	var seen: Dictionary = {}
+	for index in range(path.size() - 1):
+		var first := SkeletonGraphScript.array_to_vector(path[index])
+		var second := SkeletonGraphScript.array_to_vector(path[index + 1])
+		var distance := first.distance_to(second)
+		var steps := maxi(1, ceili(distance / maxf(grid_unit * 0.5, 0.001)))
+		for step in range(steps + 1):
+			var sample := first.lerp(second, float(step) / float(steps))
+			var cell := _cell_for_point(sample, grid_unit)
+			if not seen.has(cell):
+				seen[cell] = true
+				cells.append(cell)
+	return cells
 
 ## Returns true only when a destroyed panel's channel cells intersect at least
 ## one configured resource-link path, so panel destruction does not trigger a
@@ -626,7 +664,9 @@ static func route_between_ports(
 		return {"ok": false, "error": "Resource ports do not carry the same resource type.", "path": [], "length": 0.0, "mass": 0.0, "cost": 0.0}
 	if not _ports_compatible(from_record, to_record, data):
 		return {"ok": false, "error": "Port types are not compatible.", "path": [], "length": 0.0, "mass": 0.0, "cost": 0.0}
-	return _route_records(from_record, to_record, cells, grid_unit, data)
+	var obstacle_map := module_obstacle_cells(modules, data, grid_unit)
+	var extra_blocked := opposite_resource_cells(_extract(source, "links"), str(from_record.get("resource_type", "")), data)
+	return _route_records(from_record, to_record, cells, grid_unit, data, obstacle_map, [from_part, to_part], extra_blocked)
 
 static func auto_route_missing(source, components: Dictionary = {}, config: Dictionary = {}) -> Array[Dictionary]:
 	var data := MaterialLibrary.load_config(config)
@@ -680,6 +720,18 @@ static func auto_route_missing(source, components: Dictionary = {}, config: Dict
 	)
 	var created: Array[Dictionary] = []
 	var max_length := float(data.get("routing", {}).get("auto_route_max_length", 0.0))
+	var obstacle_map := module_obstacle_cells(network.get("modules", []), data, float(network.get("grid_unit", 0.0)))
+	var resource_cells := {"power": {}, "fuel": {}}
+	for raw_active in network.get("active_links", []):
+		if not (raw_active is Dictionary):
+			continue
+		var active_link: Dictionary = raw_active
+		var active_type := str(active_link.get("resource_type", ""))
+		if not resource_cells.has(active_type):
+			continue
+		var active_cells: Dictionary = resource_cells[active_type]
+		for cell in link_path_cells(active_link, data):
+			active_cells[cell] = true
 	for raw_consumer in consumers:
 		var consumer: Dictionary = raw_consumer
 		var consumer_part := str(consumer.get("module_id", ""))
@@ -707,8 +759,10 @@ static func auto_route_missing(source, components: Dictionary = {}, config: Dict
 		)
 		var best_route: Dictionary = {}
 		var best_supplier: Dictionary = {}
+		var opposite_type := "fuel" if resource_type == "power" else "power"
+		var opposite_cells: Dictionary = resource_cells.get(opposite_type, {})
 		for supplier in suppliers:
-			var route := _route_records(consumer, supplier, network.get("cells", {}), float(network.get("grid_unit", 0.0)), data)
+			var route := _route_records(consumer, supplier, network.get("cells", {}), float(network.get("grid_unit", 0.0)), data, obstacle_map, [consumer_part, str(supplier.get("module_id", ""))], opposite_cells)
 			if not bool(route.get("ok", false)) or float(route.get("length", INF)) > max_length + EPSILON:
 				continue
 			if best_route.is_empty() or float(route.get("length", INF)) < float(best_route.get("length", INF)) - EPSILON:
@@ -740,6 +794,10 @@ static func auto_route_missing(source, components: Dictionary = {}, config: Dict
 		)
 		if not link.is_empty():
 			created.append(link)
+			if resource_cells.has(resource_type):
+				var created_cells: Dictionary = resource_cells[resource_type]
+				for cell in link_path_cells(link, data):
+					created_cells[cell] = true
 	if not created.is_empty() or removed_stale:
 		_write_graph_to_source(source, graph, data)
 	return created
@@ -792,15 +850,113 @@ static func create_manual_link(
 	_write_graph_to_source(source, graph, data)
 	return manual_link
 
-static func _route_records(from_record: Dictionary, to_record: Dictionary, cells: Dictionary, grid_unit: float, data: Dictionary) -> Dictionary:
+## Grid cells whose centers lie strictly inside non-conduit module footprints.
+## Auto-routing treats these cells as obstacles so conduits route around
+## modules whenever an alternate structural channel exists; endpoints are
+## excluded per route because their own ports sit on the module shell.
+static func module_obstacle_cells(modules: Array, data: Dictionary, grid_unit: float) -> Dictionary:
+	var result: Dictionary = {}
+	var margin := maxf(float(data.get("routing", {}).get("module_obstacle_margin", 0.0)), 0.0)
+	var shrink := Vector3.ONE * 0.001
+	for raw_module in modules:
+		if not (raw_module is Dictionary):
+			continue
+		var module: Dictionary = raw_module
+		if not bool(module.get("component_valid", false)) or not bool(module.get("host_valid", false)):
+			continue
+		if bool(module.get("conduit_capable", false)) or str(module.get("category", "")) == "conduit":
+			continue
+		var module_id := str(module.get("id", ""))
+		if module_id.is_empty():
+			continue
+		var center: Vector3 = module.get("center", Vector3.ZERO)
+		var half_extents: Vector3 = module.get("half_extents", Vector3.ZERO) + Vector3.ONE * margin - shrink
+		if half_extents.x < 0.0 or half_extents.y < 0.0 or half_extents.z < 0.0:
+			continue
+		var cells: Dictionary = {}
+		_paint_cells(cells, center, half_extents, grid_unit)
+		if not cells.is_empty():
+			result[module_id] = cells
+	return result
+
+static func _route_blocked_cells(obstacle_cells_by_module: Dictionary, exclude_module_ids: Array) -> Dictionary:
+	var blocked: Dictionary = {}
+	for raw_module_id in obstacle_cells_by_module.keys():
+		var module_id := str(raw_module_id)
+		if exclude_module_ids.has(module_id):
+			continue
+		var cells = obstacle_cells_by_module[raw_module_id]
+		if not (cells is Dictionary):
+			continue
+		for cell in (cells as Dictionary).keys():
+			blocked[cell] = true
+	return blocked
+
+static func _route_records(
+		from_record: Dictionary,
+		to_record: Dictionary,
+		cells: Dictionary,
+		grid_unit: float,
+		data: Dictionary,
+		obstacle_cells_by_module: Dictionary = {},
+		exclude_module_ids: Array = [],
+		extra_blocked_cells: Dictionary = {}
+	) -> Dictionary:
+	var module_blocked := _route_blocked_cells(obstacle_cells_by_module, exclude_module_ids)
+	var combined: Dictionary = module_blocked.duplicate()
+	for cell in extra_blocked_cells.keys():
+		combined[cell] = true
+	if not combined.is_empty():
+		var clear_route := _route_records_with_blocked(from_record, to_record, cells, grid_unit, data, combined)
+		if bool(clear_route.get("ok", false)):
+			clear_route["fallback_through_module"] = false
+			clear_route["fallback_shared_channel"] = false
+			return clear_route
+	if not module_blocked.is_empty():
+		var module_clear_route := _route_records_with_blocked(from_record, to_record, cells, grid_unit, data, module_blocked)
+		if bool(module_clear_route.get("ok", false)):
+			module_clear_route["fallback_through_module"] = false
+			module_clear_route["fallback_shared_channel"] = not extra_blocked_cells.is_empty()
+			return module_clear_route
+	var fallback_route := _route_records_with_blocked(from_record, to_record, cells, grid_unit, data, {})
+	if bool(fallback_route.get("ok", false)):
+		fallback_route["fallback_through_module"] = not module_blocked.is_empty()
+		fallback_route["fallback_shared_channel"] = not extra_blocked_cells.is_empty()
+	return fallback_route
+
+## Cells already used by links of the opposite resource type, used as a soft
+## obstacle so power and fuel conduits prefer separate raceway channels.
+static func opposite_resource_cells(links: Array, resource_type: String, data: Dictionary) -> Dictionary:
+	var result: Dictionary = {}
+	for raw_link in links:
+		if not (raw_link is Dictionary):
+			continue
+		var link: Dictionary = raw_link
+		var link_type := str(link.get("resource_type", ""))
+		if link_type.is_empty() or link_type == resource_type:
+			continue
+		if link_type != "power" and link_type != "fuel":
+			continue
+		for cell in link_path_cells(link, data):
+			result[cell] = true
+	return result
+
+static func _route_records_with_blocked(
+		from_record: Dictionary,
+		to_record: Dictionary,
+		cells: Dictionary,
+		grid_unit: float,
+		data: Dictionary,
+		blocked_cells: Dictionary
+	) -> Dictionary:
 	var start_position: Vector3 = from_record.get("position", Vector3.ZERO)
 	var end_position: Vector3 = to_record.get("position", Vector3.ZERO)
 	var search_radius := int(data.get("routing", {}).get("channel_search_radius_cells", 0))
-	var start_cell_result := _nearest_channel_cell(start_position, cells, grid_unit, search_radius)
-	var end_cell_result := _nearest_channel_cell(end_position, cells, grid_unit, search_radius)
+	var start_cell_result := _nearest_channel_cell(start_position, cells, grid_unit, search_radius, blocked_cells)
+	var end_cell_result := _nearest_channel_cell(end_position, cells, grid_unit, search_radius, blocked_cells)
 	if not bool(start_cell_result.get("found", false)) or not bool(end_cell_result.get("found", false)):
 		return {"ok": false, "error": "No conduit channel reaches one of the ports.", "path": [], "length": 0.0, "mass": 0.0, "cost": 0.0, "resource_type": str(from_record.get("resource_type", ""))}
-	var cell_path := _find_cell_path(start_cell_result["cell"], end_cell_result["cell"], cells, grid_unit, data)
+	var cell_path := _find_cell_path(start_cell_result["cell"], end_cell_result["cell"], cells, grid_unit, data, blocked_cells)
 	if cell_path.is_empty():
 		return {"ok": false, "error": "No structural route connects the two ports.", "path": [], "length": 0.0, "mass": 0.0, "cost": 0.0, "resource_type": str(from_record.get("resource_type", ""))}
 	var path: Array = [start_position]
@@ -825,7 +981,9 @@ static func _route_records(from_record: Dictionary, to_record: Dictionary, cells
 		"cells": cell_path
 	}
 
-static func _find_cell_path(start_cell: Vector3i, target_cell: Vector3i, cells: Dictionary, grid_unit: float, data: Dictionary) -> Array[Vector3i]:
+static func _find_cell_path(start_cell: Vector3i, target_cell: Vector3i, cells: Dictionary, grid_unit: float, data: Dictionary, blocked_cells: Dictionary = {}) -> Array[Vector3i]:
+	if blocked_cells.has(start_cell) or blocked_cells.has(target_cell):
+		return []
 	if start_cell == target_cell:
 		return [start_cell]
 	var neighbor_order: Array = data.get("routing", {}).get("neighbor_order", [])
@@ -853,7 +1011,7 @@ static func _find_cell_path(start_cell: Vector3i, target_cell: Vector3i, cells: 
 				continue
 			var direction := Vector3i(int(raw_direction[0]), int(raw_direction[1]), int(raw_direction[2]))
 			var neighbor := current_cell + direction
-			if not cells.has(neighbor) or closed.has(neighbor):
+			if not cells.has(neighbor) or blocked_cells.has(neighbor) or closed.has(neighbor):
 				continue
 			var tentative := float(g_score.get(current_cell, INF)) + 1.0
 			if tentative >= float(g_score.get(neighbor, INF)) - EPSILON:
@@ -1031,7 +1189,7 @@ static func _paint_cells(cells: Dictionary, point: Vector3, half_extents: Vector
 					return
 				cells[Vector3i(x, y, z)] = true
 
-static func _nearest_channel_cell(point: Vector3, cells: Dictionary, grid_unit: float, max_radius_cells: int) -> Dictionary:
+static func _nearest_channel_cell(point: Vector3, cells: Dictionary, grid_unit: float, max_radius_cells: int, blocked_cells: Dictionary = {}) -> Dictionary:
 	var center := Vector3i(roundi(point.x / grid_unit), roundi(point.y / grid_unit), roundi(point.z / grid_unit))
 	var best_cell := Vector3i.ZERO
 	var best_distance := INF
@@ -1043,7 +1201,7 @@ static func _nearest_channel_cell(point: Vector3, cells: Dictionary, grid_unit: 
 					if maxi(absi(x), maxi(absi(y), absi(z))) != radius:
 						continue
 					var candidate := center + Vector3i(x, y, z)
-					if not cells.has(candidate):
+					if not cells.has(candidate) or blocked_cells.has(candidate):
 						continue
 					var candidate_point := Vector3(candidate) * grid_unit
 					var distance := candidate_point.distance_to(point)

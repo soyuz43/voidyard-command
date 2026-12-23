@@ -8,6 +8,7 @@ signal view_changed(preset: String)
 var target: Vector3 = Vector3.ZERO
 var yaw: float = 0.0
 var pitch: float = 0.0
+var roll: float = 0.0
 var distance: float = 12.0
 var ortho_size: float = 8.0
 var preset: String = "hero"
@@ -63,19 +64,23 @@ func set_preset(preset_name: String) -> void:
 			projection = Camera3D.PROJECTION_ORTHOGONAL
 			yaw = deg_to_rad(DryDockBuilderScript.config_float(_settings, "top_yaw_deg", "dry_dock.camera"))
 			pitch = deg_to_rad(DryDockBuilderScript.config_float(_settings, "top_pitch_deg", "dry_dock.camera"))
+			roll = 0.0
 		"side":
 			projection = Camera3D.PROJECTION_ORTHOGONAL
 			yaw = deg_to_rad(DryDockBuilderScript.config_float(_settings, "side_yaw_deg", "dry_dock.camera"))
 			pitch = deg_to_rad(DryDockBuilderScript.config_float(_settings, "side_pitch_deg", "dry_dock.camera"))
+			roll = 0.0
 		"front":
 			projection = Camera3D.PROJECTION_ORTHOGONAL
 			yaw = deg_to_rad(DryDockBuilderScript.config_float(_settings, "front_yaw_deg", "dry_dock.camera"))
 			pitch = deg_to_rad(DryDockBuilderScript.config_float(_settings, "front_pitch_deg", "dry_dock.camera"))
+			roll = 0.0
 		"hero", "iso":
 			preset = "hero"
 			projection = Camera3D.PROJECTION_PERSPECTIVE
 			yaw = deg_to_rad(DryDockBuilderScript.config_float(_settings, "hero_yaw_deg", "dry_dock.camera"))
 			pitch = deg_to_rad(DryDockBuilderScript.config_float(_settings, "hero_pitch_deg", "dry_dock.camera"))
+			roll = 0.0
 		_:
 			preset = "custom"
 	size = ortho_size
@@ -138,6 +143,37 @@ func pan(delta_x: float, delta_y: float) -> void:
 	update_camera_transform()
 	view_changed.emit(preset)
 
+func roll_by(angle: float) -> void:
+	if absf(angle) <= 0.000001:
+		return
+	roll = wrapf(roll + angle, -PI, PI)
+	preset = "custom"
+	_fit_active = false
+	update_camera_transform()
+	view_changed.emit(preset)
+
+func set_roll(angle: float) -> void:
+	roll = wrapf(angle, -PI, PI)
+	preset = "custom"
+	_fit_active = false
+	update_camera_transform()
+	view_changed.emit(preset)
+
+func apply_view_state(state: Dictionary) -> void:
+	projection = Camera3D.PROJECTION_ORTHOGONAL if str(state.get("projection", "perspective")) == "orthographic" else Camera3D.PROJECTION_PERSPECTIVE
+	var raw_target = state.get("target", Vector3.ZERO)
+	target = raw_target if raw_target is Vector3 else Vector3.ZERO
+	yaw = float(state.get("yaw", yaw))
+	pitch = float(state.get("pitch", pitch))
+	roll = float(state.get("roll", 0.0))
+	distance = clampf(float(state.get("distance", distance)), _min_distance(), _max_distance())
+	ortho_size = clampf(float(state.get("ortho_size", ortho_size)), _min_ortho_size(), _max_ortho_size())
+	size = ortho_size
+	preset = str(state.get("preset", "custom"))
+	_fit_active = false
+	update_camera_transform()
+	view_changed.emit(preset)
+
 func zoom(wheel_amount: float) -> void:
 	var zoom_step: float = maxf(DryDockBuilderScript.config_float(_settings, "zoom_step", "dry_dock.camera"), 0.1)
 	var factor: float = zoom_step if wheel_amount > 0.0 else 1.0 / zoom_step
@@ -162,7 +198,10 @@ func update_camera_transform() -> void:
 	var up := Vector3.UP
 	if absf(direction.dot(Vector3.UP)) > 0.985:
 		up = Vector3(0.0, 0.0, -1.0) if sin(pitch) >= 0.0 else Vector3(0.0, 0.0, 1.0)
-	transform = Transform3D(Basis.looking_at(direction, up), camera_position)
+	var look_basis := Basis.looking_at(direction, up)
+	if absf(roll) > 0.000001:
+		look_basis = Basis(direction, roll) * look_basis
+	transform = Transform3D(look_basis, camera_position)
 	size = ortho_size
 
 func get_view_state() -> Dictionary:
@@ -172,6 +211,7 @@ func get_view_state() -> Dictionary:
 		"target": target,
 		"yaw": yaw,
 		"pitch": pitch,
+		"roll": roll,
 		"distance": distance,
 		"ortho_size": ortho_size
 	}

@@ -19,6 +19,7 @@ const ShipDesignScript = preload("res://scripts/shipbuilding/ship_design.gd")
 const ShipCalculatorScript = preload("res://scripts/shipbuilding/ship_calculator.gd")
 const StructuralCombatScript = preload("res://scripts/combat/structural_combat.gd")
 const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_network.gd")
+const FuelSystemScript = preload("res://scripts/combat/fuel_system.gd")
 
 const HEAVY_WEAPON_ID := "rail_cannon"
 const CAPITAL_HULL_ID := "leviathan_destroyer"
@@ -105,6 +106,8 @@ func _run_scenario(hull_id: String, keel_material: String) -> void:
 				target.apply_damage(damage, aim_point, direction, str(component.get("damage_type", "kinetic")), profile, null, muzzle)
 		elapsed += dt
 
+	if target.alive:
+		_module_fuel_probe(target)
 	print("  shots_fired=%d hits=%d simulated=%.1fs target_alive=%s hull=%.0f/%.0f" % [
 		shots, hits, elapsed, str(target.alive), target.hull_hp, target.hull_max])
 	print("  first severed girder: %s" % _describe_first_sever(battle, target))
@@ -132,6 +135,109 @@ func _run_scenario(hull_id: String, keel_material: String) -> void:
 		float(target_record.get("peak_vent_rate", 0.0)),
 		float(target_record.get("gas_vented", 0.0)),
 		int(target_record.get("pressure_load_count", 0))])
+	var module_kills: Dictionary = target_record.get("module_kills_by_category", {}) if target_record.get("module_kills_by_category", {}) is Dictionary else {}
+	var module_states: Dictionary = target.structural_state.get("module_state", {}) if target.structural_state.get("module_state", {}) is Dictionary else {}
+	var damaged_modules := 0
+	for raw_module_id in module_states.keys():
+		if str(module_states[raw_module_id]) != "intact":
+			damaged_modules += 1
+	print("  modules: kills_by_category=%s first_module_kill=%s damaged_modules=%d tanks=%s" % [
+		str(module_kills),
+		("%.2fs" % float(target_record.get("time_to_first_module_kill", 0.0))) if float(target_record.get("time_to_first_module_kill", -1.0)) >= 0.0 else "never",
+		damaged_modules, str(target.structural_state.get("fuel_state", {}).get("tanks", {}))])
+	print("  fuel: vented=%.2f lost=%.2f link_ruptures=%d reroutes_after_rupture=%d" % [
+		float(target_record.get("fuel_vented", 0.0)), float(target_record.get("fuel_lost", 0.0)),
+		int(target_record.get("link_ruptures", 0)), int(target_record.get("reroutes_after_rupture", 0))])
+	_run_keel_module_fuel_probe(hull_id, keel_material)
+
+func _module_fuel_probe(target: ShipController) -> void:
+	var state: Dictionary = target.structural_state
+	var module_metrics: Dictionary = state.get("module_metrics", {}) if state.get("module_metrics", {}) is Dictionary else {}
+	var chosen_id := ""
+	var ids: Array[String] = []
+	for raw_id in module_metrics.keys():
+		ids.append(str(raw_id))
+	ids.sort()
+	for wanted_category in ["fuel_tank", "weapon", "shield", "utility"]:
+		for module_id in ids:
+			var record: Dictionary = state.get("module_records", {}).get(module_id, {})
+			var comp: Dictionary = Catalog.components.get(str(record.get("type", "")), {})
+			if str(comp.get("category", "")) == wanted_category:
+				chosen_id = module_id
+				break
+		if not chosen_id.is_empty():
+			break
+	if chosen_id.is_empty():
+		return
+	var metric: Dictionary = module_metrics.get(chosen_id, {})
+	var center: Vector3 = metric.get("center", Vector3.ZERO)
+	var normal: Vector3 = metric.get("normal", Vector3.UP)
+	if normal.length_squared() <= 0.000001:
+		normal = Vector3.UP
+	normal = normal.normalized()
+	var local_origin := center + normal * 5.0
+	var world_origin := target.to_global(local_origin)
+	var world_point := target.to_global(center)
+	var world_direction := (target.global_transform.basis * (-normal)).normalized()
+	var profile := {
+		"shield_penetration": 1.0,
+		"armor_penetration": 1000.0,
+		"shield_damage_multiplier": 1.0,
+		"armor_damage_multiplier": 1.0,
+		"weapon_name": "Module/Fuel Probe",
+		"weapon_id": "module_fuel_probe"
+	}
+	if target.defense != null:
+		target.defense.clear_shields()
+		target._refresh_defense_mirror()
+	var result: Dictionary = {}
+	target._resolve_structural_impact(999.0, world_point, world_direction, "kinetic", profile, null, world_origin, result, 999.0)
+
+func _run_keel_module_fuel_probe(hull_id: String, keel_material: String) -> void:
+	var hull: Dictionary = Catalog.get_hull(hull_id)
+	var graph := {
+		"version": 4,
+		"hull_class": hull_id,
+		"grid_unit": 0.5,
+		"nodes": [
+			{"id": "core", "pos": [0.0, 0.0, 0.0]},
+			{"id": "n1", "pos": [2.0, 0.0, 0.0]},
+			{"id": "n2", "pos": [2.0, 0.0, 2.0]},
+			{"id": "n3", "pos": [0.0, 0.0, 2.0]}
+		],
+		"edges": [
+			{"id": "e000", "a": "core", "b": "n1", "material": keel_material, "girder_type": "keel_beam", "section_rating": 0.0},
+			{"id": "e001", "a": "n1", "b": "n2", "material": keel_material, "girder_type": "keel_beam", "section_rating": 0.0},
+			{"id": "e002", "a": "n2", "b": "n3", "material": keel_material, "girder_type": "keel_beam", "section_rating": 0.0},
+			{"id": "e003", "a": "n3", "b": "core", "material": keel_material, "girder_type": "keel_beam", "section_rating": 0.0}
+		],
+		"panels": [],
+		"modules": [
+			{"id": "m_reactor", "node": "core", "type": "fusion_core", "normal": [0.0, 1.0, 0.0]},
+			{"id": "m_engine", "node": "n1", "type": "plasma_drive", "normal": [0.0, 1.0, 0.0]},
+			{"id": "m_tank", "node": "n3", "type": "fuel_tank_large", "normal": [0.0, 1.0, 0.0]},
+			{"id": "m_weapon", "node": "n2", "type": "rail_cannon", "normal": [1.0, 0.0, 0.0]}
+		],
+		"fatigue": {}
+	}
+	var design = ShipDesignScript.from_dict(graph, Catalog.shipbuilding)
+	ResourceNetworkScript.auto_route_missing(design, Catalog.components, Catalog.shipbuilding)
+	var stats: Dictionary = ShipCalculatorScript.calculate_design(hull, design, Catalog.components, Catalog.get_combat_config(), Catalog.shipbuilding)
+	var state: Dictionary = StructuralCombatScript.initialize_state(design, stats.get("load_result", {}), Catalog.shipbuilding, Catalog.get_combat_config(), hull, Catalog.components)
+	var weapon_base := float(state.get("module_base_integrity", {}).get("m_weapon", 0.0))
+	var weapon_result: Dictionary = StructuralCombatScript.apply_module_damage(state, "m_weapon", weapon_base * 2.0, {"tick": 1, "cause": "weapon_impact"})
+	var kill_events: Array = []
+	for raw_event in weapon_result.get("events", []):
+		if raw_event is Dictionary and str((raw_event as Dictionary).get("kind", "")) == "module_destroyed":
+			kill_events.append(str((raw_event as Dictionary).get("module_id", "")))
+	var tank_base := float(state.get("module_base_integrity", {}).get("m_tank", 0.0))
+	StructuralCombatScript.apply_module_damage(state, "m_tank", tank_base * 0.45, {"tick": 2, "cause": "weapon_impact"})
+	for step in range(1200):
+		FuelSystemScript.tick(state, 1.0 / 60.0, 3 + step)
+	var fuel_snapshot: Dictionary = FuelSystemScript.get_snapshot(state)
+	print("  module/fuel probe: keel=%s module_kills=%s fuel_vented=%.2f fuel_lost=%.2f" % [
+		keel_material, str(kill_events), float(fuel_snapshot.get("total_vented", 0.0)),
+		float(fuel_snapshot.get("total_lost", 0.0))])
 
 func _run_stock_2v2_timings() -> void:
 	print("\n=== STOCK 2v2 TRIALS (same-class, deterministic fixed ticks) ===")
@@ -170,13 +276,19 @@ func _run_stock_2v2_timings() -> void:
 			ticks += 1
 		var report: Dictionary = battle.telemetry.report()
 		var pressure_summary: Dictionary = report.get("pressure", {}) if report.get("pressure", {}) is Dictionary else {}
-		print("  %-18s resolved=%s time=%.2fs title=%s explosive=%d first_decompression=%s breached=%d peak_vent_rate=%.1f gas_vented=%.1f" % [
+		var module_summary: Dictionary = report.get("modules", {}) if report.get("modules", {}) is Dictionary else {}
+		var fuel_summary: Dictionary = report.get("fuel", {}) if report.get("fuel", {}) is Dictionary else {}
+		print("  %-18s resolved=%s time=%.2fs title=%s explosive=%d first_decompression=%s breached=%d peak_vent_rate=%.1f gas_vented=%.1f module_kills=%s fuel_vented=%.2f link_ruptures=%d reroutes_after_rupture=%d" % [
 			hull_id, str(battle._finished), float(ticks) / 60.0, str(battle._result_title.text),
 			int(pressure_summary.get("explosive_count", 0)),
 			("%.2fs" % float(pressure_summary.get("time_to_first_decompression", 0.0))) if float(pressure_summary.get("time_to_first_decompression", -1.0)) >= 0.0 else "never",
 			int(pressure_summary.get("compartments_breached", 0)),
 			float(pressure_summary.get("peak_vent_rate", 0.0)),
-			float(pressure_summary.get("gas_vented", 0.0))])
+			float(pressure_summary.get("gas_vented", 0.0)),
+			str(module_summary.get("kills_by_category", {})),
+			float(fuel_summary.get("vented", 0.0)),
+			int(fuel_summary.get("link_ruptures", 0)),
+			int(fuel_summary.get("reroutes_after_rupture", 0))])
 		battle._on_back_pressed()
 		await get_tree().process_frame
 

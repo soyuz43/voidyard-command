@@ -17,6 +17,7 @@ var source_team: int = 0
 var visual_root: Node3D = null
 var elapsed: float = 0.0
 var alive: bool = true
+var wreck_snapshot: Dictionary = {}
 
 func configure(
 		p_velocity: Vector3,
@@ -34,6 +35,9 @@ func configure(
 	source_ship_key = str(p_source.get("ship_key", ""))
 	source_display_name = str(p_source.get("display_name", ""))
 	source_team = int(p_source.get("team", 0))
+	var snapshot = p_source.get("wreck_snapshot", {})
+	if snapshot is Dictionary:
+		wreck_snapshot = (snapshot as Dictionary).duplicate(true)
 
 func set_visual_root(root: Node3D) -> void:
 	visual_root = root
@@ -75,5 +79,6 @@ func get_debug_state() -> Dictionary:
 		"angular_velocity": angular_velocity,
 		"elapsed": elapsed,
 		"has_visual_root": visual_root != null and is_instance_valid(visual_root),
-		"visual_visible": visual_root != null and is_instance_valid(visual_root) and visual_root.visible
+		"visual_visible": visual_root != null and is_instance_valid(visual_root) and visual_root.visible,
+		"wreck_snapshot": wreck_snapshot.duplicate(true)
 	}

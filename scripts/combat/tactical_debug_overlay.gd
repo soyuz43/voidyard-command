@@ -29,6 +29,13 @@ var _compartment_debug_state: Dictionary = {
 	"labels": [],
 	"pressure_range": [0.0, 0.0]
 }
+var _module_labels_root: Node3D
+var _module_label_signature: String = ""
+var _module_debug_state: Dictionary = {
+	"modules": 0,
+	"bars": 0,
+	"tank_readouts": []
+}
 
 func setup(p_battle) -> void:
 	_battle = p_battle
@@ -62,6 +69,8 @@ func setup(p_battle) -> void:
 	add_child(_compartment_instance)
 	_compartment_labels_root = Node3D.new()
 	add_child(_compartment_labels_root)
+	_module_labels_root = Node3D.new()
+	add_child(_module_labels_root)
 
 func _process(_delta: float) -> void:
 	refresh()
@@ -96,10 +105,12 @@ func refresh() -> void:
 			if not selected.has(ship):
 				_append_order_queue(order_lines, ship)
 		_append_structural_debug(debug_lines)
+		_append_module_debug(debug_lines)
 		_append_compartment_debug(debug_lines)
 		_append_detached_sections(debug_lines)
 	else:
 		_hide_compartment_visuals()
+		_hide_module_visuals()
 	_commit(_debug_instance, _debug_mesh, debug_lines)
 	_commit(_order_instance, _order_mesh, order_lines)
 
@@ -236,6 +247,106 @@ func _append_structural_debug(lines: Array) -> void:
 					var island_node: Dictionary = raw_island_node
 					var node_position: Vector3 = ship_transform * (island_node.get("position", Vector3.ZERO) as Vector3)
 					_diamond(lines, node_position, marker_radius, island_color)
+
+func _append_module_debug(lines: Array) -> void:
+	var state_out := _module_debug_state
+	state_out["modules"] = 0
+	state_out["bars"] = 0
+	state_out["tank_readouts"] = []
+	if _module_labels_root == null:
+		return
+	var label_signature_parts := PackedStringArray()
+	var label_nodes: Array[Label3D] = []
+	var total_modules := 0
+	var total_bars := 0
+	var module_bar_color := PaletteData.resolve(
+		str(_structural_debug_config.get("module_bar_color", "palette:debug.module.bar")),
+		PaletteData.color("debug.module.bar"))
+	for node in get_tree().get_nodes_in_group("combat_ships"):
+		var ship := node as ShipController
+		if ship == null or not ship.alive or ship.structural_state.is_empty():
+			continue
+		var state: Dictionary = ship.structural_state
+		var ship_transform := ship.global_transform
+		var entries: Array[Dictionary] = StructuralCombatScript.get_module_debug_data(state)
+		for raw_entry in entries:
+			var entry: Dictionary = raw_entry
+			total_modules += 1
+			var center_local: Vector3 = entry.get("center", Vector3.ZERO)
+			var basis_local: Basis = entry.get("basis", Basis.IDENTITY)
+			var half: Vector3 = entry.get("half_extents", Vector3(0.3, 0.3, 0.3))
+			var module_state_name := str(entry.get("state", "intact"))
+			var color := _module_state_color(module_state_name)
+			var center_world: Vector3 = ship_transform * center_local
+			var world_basis: Basis = ship_transform.basis * basis_local
+			var bar_axis := world_basis.x
+			if bar_axis.length_squared() <= 0.000001:
+				bar_axis = ship_transform.basis.x
+			bar_axis = bar_axis.normalized()
+			var bar_width := maxf(maxf(half.x, half.z) * 2.0, 0.35)
+			var bar_origin := center_world + Vector3.UP * (half.y + 0.35)
+			var ratio := 0.0 if module_state_name == "destroyed" else clampf(float(entry.get("ratio", 0.0)), 0.0, 1.0)
+			_line(lines, bar_origin - bar_axis * (bar_width * 0.5), bar_origin + bar_axis * (bar_width * 0.5), PaletteData.with_alpha(module_bar_color, 0.55))
+			_line(lines, bar_origin - bar_axis * (bar_width * 0.5), bar_origin - bar_axis * (bar_width * 0.5) + bar_axis * bar_width * ratio, color)
+			total_bars += 1
+			if entry.has("tank"):
+				var tank: Dictionary = entry.get("tank", {})
+				var module_id := str(entry.get("module_id", ""))
+				var text := "FUEL %s %.1f/%.1f t" % [module_id, float(tank.get("amount", 0.0)), float(tank.get("capacity", 0.0))]
+				(state_out["tank_readouts"] as Array).append(text)
+				label_signature_parts.append("%s|%s|%.2f|%.2f|%.2f|%.2f" % [
+					module_id, text, center_world.x, center_world.y, center_world.z,
+					float(tank.get("amount", 0.0))])
+				if label_nodes.size() < 64:
+					var label := Label3D.new()
+					label.text = text
+					label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+					label.no_depth_test = true
+					label.font_size = 30
+					label.pixel_size = 0.0024
+					label.modulate = PaletteData.resolve(
+						str(_structural_debug_config.get("tank_color", "palette:debug.module.tank")),
+						PaletteData.color("debug.module.tank"))
+					label.outline_size = 6
+					label.position = center_world + Vector3.UP * (half.y + 0.62)
+					label_nodes.append(label)
+	state_out["modules"] = total_modules
+	state_out["bars"] = total_bars
+	var signature := "|".join(label_signature_parts)
+	if signature != _module_label_signature:
+		_module_label_signature = signature
+		for child in _module_labels_root.get_children():
+			child.queue_free()
+		for label in label_nodes:
+			_module_labels_root.add_child(label)
+	else:
+		for label in label_nodes:
+			if label != null and is_instance_valid(label):
+				label.free()
+
+func _module_state_color(module_state_name: String) -> Color:
+	match module_state_name:
+		"breached":
+			return PaletteData.resolve(
+				str(_structural_debug_config.get("module_breached_color", "palette:debug.module.breached")),
+				PaletteData.color("debug.module.breached"))
+		"destroyed":
+			return PaletteData.resolve(
+				str(_structural_debug_config.get("module_destroyed_color", "palette:debug.module.destroyed")),
+				PaletteData.color("debug.module.destroyed"))
+		_:
+			return PaletteData.resolve(
+				str(_structural_debug_config.get("module_intact_color", "palette:debug.module.intact")),
+				PaletteData.color("debug.module.intact"))
+
+func _hide_module_visuals() -> void:
+	if _module_labels_root != null:
+		for child in _module_labels_root.get_children():
+			child.visible = false
+	_module_label_signature = ""
+
+func get_module_debug_state() -> Dictionary:
+	return _module_debug_state.duplicate(true)
 
 func _append_compartment_debug(lines: Array) -> void:
 	var third := _compartment_debug_state

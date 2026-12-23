@@ -12,6 +12,8 @@ const PanelSystemScript = preload("res://scripts/shipbuilding/panel_system.gd")
 const DetachedSectionScript = preload("res://scripts/combat/detached_section.gd")
 const WreckageScript = preload("res://scripts/combat/wreckage.gd")
 const ShipVisualBuilderScript = preload("res://scripts/shipbuilding/ship_visual_builder.gd")
+const FuelSystemScript = preload("res://scripts/combat/fuel_system.gd")
+const CompartmentSystemScript = preload("res://scripts/combat/compartment_system.gd")
 
 var _world: Node3D
 var _combat_config: Dictionary = {}
@@ -86,6 +88,11 @@ func _spawn_section(parent_ship, event: Dictionary, island_index: int):
 		event,
 		motion
 	)
+	# Wreck handoff boundary: snapshot tank amounts + compartment pressures once;
+	# detached sections/wrecks never simulate pressure or fuel after detach.
+	var runtime_snapshot := _runtime_snapshot(parent_ship)
+	body.set_wreck_snapshot(runtime_snapshot)
+	(event as Dictionary)["wreck_snapshot"] = runtime_snapshot
 	var compiled: Dictionary = event.get("compiled", {}) if event.get("compiled", {}) is Dictionary else {}
 	var geometry: Dictionary = event.get("geometry", {}) if event.get("geometry", {}) is Dictionary else {}
 	if geometry.is_empty() and not compiled.is_empty():
@@ -160,6 +167,17 @@ func _build_visuals(body: RigidBody3D, design, pivot_local: Vector3, team: int, 
 		"metrics": compiled_geometry
 	})
 
+func _runtime_snapshot(parent_ship) -> Dictionary:
+	if parent_ship == null or not is_instance_valid(parent_ship):
+		return {}
+	var state = parent_ship.get("structural_state")
+	if not (state is Dictionary) or (state as Dictionary).is_empty():
+		return {}
+	return {
+		"tank_amounts": FuelSystemScript.tank_amount_snapshot(state),
+		"compartment_pressures": CompartmentSystemScript.pressure_snapshot(state)
+	}
+
 func _on_section_destroyed(section) -> void:
 	_sections.erase(section)
 
@@ -188,7 +206,8 @@ func spawn_wreckage(parent_ship) -> Node3D:
 		{
 			"ship_key": source_key,
 			"display_name": str(parent_ship.display_name),
-			"team": int(parent_ship.team)
+			"team": int(parent_ship.team),
+			"wreck_snapshot": _runtime_snapshot(parent_ship)
 		}
 	)
 	if visual_root != null and is_instance_valid(visual_root):
