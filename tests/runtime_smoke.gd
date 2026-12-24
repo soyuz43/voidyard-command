@@ -18,6 +18,8 @@ const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_netwo
 const PressureSystemScript = preload("res://scripts/combat/pressure_system.gd")
 const FuelSystemScript = preload("res://scripts/combat/fuel_system.gd")
 const CompartmentSystemScript = preload("res://scripts/combat/compartment_system.gd")
+const ShipyardBindingsScript = preload("res://scripts/shipbuilding/binding_table.gd")
+const WorkspaceStateScript = preload("res://scripts/shipbuilding/workspace_state.gd")
 
 var _checks: int = 0
 var _failures: Array[String] = []
@@ -403,8 +405,8 @@ func _run() -> void:
 
 	var shipyard_visuals: Dictionary = editor.get_visual_result()
 	_check(
-		shipyard._silhouette_button != null and not editor.silhouette_enabled
-		and shipyard._silhouette_button.text == "SILHOUETTE [H]"
+		editor._layer_toggles.has("silhouette") and not editor.silhouette_enabled
+		and not (editor._layer_toggles["silhouette"] as CheckBox).button_pressed
 		and int(shipyard_visuals.get("counts", {}).get("girders", 0)) > 0
 		and int(shipyard_visuals.get("counts", {}).get("panels", 0)) > 0
 		and int(shipyard_visuals.get("counts", {}).get("modules", 0)) > 0
@@ -414,8 +416,7 @@ func _run() -> void:
 	)
 	shipyard._on_silhouette_pressed()
 	_check(
-		editor.silhouette_enabled and shipyard._silhouette_button.button_pressed
-		and shipyard._silhouette_button.text == "SILHOUETTE ON [H]"
+		editor.silhouette_enabled and (editor._layer_toggles["silhouette"] as CheckBox).button_pressed
 		and int(editor.get_visual_result().get("counts", {}).get("silhouette", 0)) == 1
 		and editor._visual_root.get_node_or_null("ShipGraphVisuals/ShipVisuals/HullSilhouette") != null,
 		"Silhouette button adds the filled hull outline through the shared visual builder."
@@ -425,8 +426,7 @@ func _run() -> void:
 	silhouette_key.pressed = true
 	shipyard._unhandled_key_input(silhouette_key)
 	_check(
-		not editor.silhouette_enabled and not shipyard._silhouette_button.button_pressed
-		and shipyard._silhouette_button.text == "SILHOUETTE [H]"
+		not editor.silhouette_enabled and not (editor._layer_toggles["silhouette"] as CheckBox).button_pressed
 		and int(editor.get_visual_result().get("counts", {}).get("silhouette", 0)) == 0,
 		"Pressing H toggles the hull-silhouette view back to the default skeleton mode."
 	)
@@ -562,8 +562,466 @@ func _run() -> void:
 	await _run_picking_and_subsystem_runtime_checks(main)
 	_run_hull_generator_runtime_checks()
 	await _run_test_loop_runtime_checks(main)
+	await _run_workspace_runtime_checks(main)
 
 	_finish()
+
+func _rt_mouse_button(editor: ShipyardEditor, button_index: int, pressed: bool, position: Vector2, shift: bool = false, alt: bool = false, ctrl: bool = false) -> void:
+	var event := InputEventMouseButton.new()
+	event.button_index = button_index
+	event.pressed = pressed
+	event.position = position
+	event.shift_pressed = shift
+	event.alt_pressed = alt
+	event.ctrl_pressed = ctrl
+	editor._on_viewport_input(event)
+
+func _rt_mouse_motion(editor: ShipyardEditor, position: Vector2, relative: Vector2, button_mask: int = 0) -> void:
+	var event := InputEventMouseMotion.new()
+	event.position = position
+	event.relative = relative
+	event.button_mask = button_mask
+	editor._on_viewport_input(event)
+
+func _rt_key(shipyard, keycode: int, ctrl: bool = false, shift: bool = false) -> void:
+	var event := InputEventKey.new()
+	event.keycode = keycode
+	event.pressed = true
+	event.ctrl_pressed = ctrl
+	event.shift_pressed = shift
+	shipyard._unhandled_key_input(event)
+
+func _run_workspace_runtime_checks(main) -> void:
+	get_tree().paused = false
+	main._show_shipyard()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var shipyard = main._current_screen
+	if shipyard == null or shipyard._editor == null:
+		_check(false, "Workspace runtime checks open the shipyard.")
+		return
+	var stock_kestrel: Dictionary = RosterStore.get_stock_design_for_hull("kestrel_corvette")
+	var fixture_record: Dictionary = RosterStore.create_design(
+		"kestrel_corvette", "Runtime Workspace Fixture",
+		(stock_kestrel.get("blueprint", {}) as Dictionary).duplicate(true)
+	)
+	var fixture_id := str(fixture_record.get("id", ""))
+	shipyard.open_design(fixture_id)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var editor: ShipyardEditor = shipyard._editor
+	shipyard._apply_workspace_state()
+	await get_tree().process_frame
+	editor.set_view_mode(ShipyardEditor.VIEW_EXTERIOR)
+	editor.set_shell_mode(ShipyardEditor.SHELL_SOLID)
+	editor.set_markers_visible(true)
+	editor.set_marker_rule_filters({})
+	editor.set_camera_preset("hero")
+	editor._camera.set_roll(0.0)
+	await get_tree().process_frame
+	RosterStore.set_shipyard_view_prefs({}, true)
+
+	# Binding table + triad faces/ring/reset.
+	var bindings: Dictionary = editor.get_bindings_table()
+	var binding_validation: Dictionary = ShipyardBindingsScript.validate(bindings)
+	_check(
+		not bindings.is_empty() and bool(binding_validation.get("ok", false))
+		and ShipyardBindingsScript.action_for_key(bindings, KEY_Q, false, false, false) == ""
+		and ShipyardBindingsScript.action_for_key(bindings, KEY_E, false, false, false) == "view.explode",
+		"Shipyard runtime uses the data-driven binding table with no collisions and Q/E roll removed."
+	)
+	var triad = editor._view_triad
+	var face_rects: Dictionary = triad.get_face_rects()
+	var axis_vectors: Dictionary = triad.get_axis_vectors()
+	_check(
+		triad != null and face_rects.has("top") and face_rects.has("side") and face_rects.has("front")
+		and axis_vectors.has("x") and axis_vectors.has("y") and axis_vectors.has("z"),
+		"View triad projects all three world axes and exposes clickable TOP/SIDE/FRONT face chips."
+	)
+	editor.set_camera_preset("hero")
+	triad.simulate_face_click("top")
+	await get_tree().process_frame
+	var triad_top_ok := editor.get_camera_preset() == "top" and editor._camera.projection == Camera3D.PROJECTION_ORTHOGONAL
+	triad.simulate_face_click("side")
+	await get_tree().process_frame
+	var triad_side_ok := editor.get_camera_preset() == "side" and editor._camera.projection == Camera3D.PROJECTION_ORTHOGONAL
+	triad.simulate_face_click("front")
+	await get_tree().process_frame
+	var triad_front_ok := editor.get_camera_preset() == "front" and editor._camera.projection == Camera3D.PROJECTION_ORTHOGONAL
+	_check(triad_top_ok and triad_side_ok and triad_front_ok, "Triad face clicks trigger the existing TOP, SIDE, and FRONT orthographic presets.")
+	var roll_before_triad: float = editor._camera.roll
+	var basis_before_triad: Basis = editor._camera.global_transform.basis
+	triad.simulate_roll_drag(0.45)
+	await get_tree().process_frame
+	var triad_roll_ok: bool = absf(angle_difference(roll_before_triad, editor._camera.roll)) > 0.4 		and not editor._camera.global_transform.basis.is_equal_approx(basis_before_triad)
+	triad.simulate_hero_double_click()
+	await get_tree().process_frame
+	var triad_reset_ok: bool = editor.get_camera_preset() == "hero" 		and editor._camera.projection == Camera3D.PROJECTION_PERSPECTIVE 		and absf(editor._camera.roll) < 0.001
+	_check(triad_roll_ok and triad_reset_ok, "Triad ring drag rolls the camera around its look axis and double-click resets HERO with zero roll.")
+
+	# CAD navigation scheme and aliases.
+	editor.set_camera_preset("hero")
+	editor.fit_camera_to_design()
+	var center: Vector2 = editor._viewport_container.size * 0.5
+	var yaw_before_mmb: float = editor._camera.yaw
+	_rt_mouse_button(editor, MOUSE_BUTTON_MIDDLE, true, center)
+	_rt_mouse_motion(editor, center + Vector2(24.0, 0.0), Vector2(24.0, 0.0), MOUSE_BUTTON_MASK_MIDDLE)
+	_rt_mouse_button(editor, MOUSE_BUTTON_MIDDLE, false, center + Vector2(24.0, 0.0))
+	var mmb_orbit_ok: bool = not is_equal_approx(editor._camera.yaw, yaw_before_mmb) and editor.get_camera_preset() == "custom"
+	var target_before_shift_mmb: Vector3 = editor._camera.target
+	_rt_mouse_button(editor, MOUSE_BUTTON_MIDDLE, true, center, true)
+	_rt_mouse_motion(editor, center + Vector2(18.0, 0.0), Vector2(18.0, 0.0), MOUSE_BUTTON_MASK_MIDDLE)
+	_rt_mouse_button(editor, MOUSE_BUTTON_MIDDLE, false, center + Vector2(18.0, 0.0), true)
+	var shift_mmb_pan_ok: bool = not editor._camera.target.is_equal_approx(target_before_shift_mmb)
+	var yaw_before_rmb: float = editor._camera.yaw
+	_rt_mouse_button(editor, MOUSE_BUTTON_RIGHT, true, center)
+	_rt_mouse_motion(editor, center + Vector2(16.0, 0.0), Vector2(16.0, 0.0), MOUSE_BUTTON_MASK_RIGHT)
+	_rt_mouse_button(editor, MOUSE_BUTTON_RIGHT, false, center + Vector2(16.0, 0.0))
+	var rmb_orbit_ok: bool = not is_equal_approx(editor._camera.yaw, yaw_before_rmb)
+	var target_before_alt_left: Vector3 = editor._camera.target
+	_rt_mouse_button(editor, MOUSE_BUTTON_LEFT, true, center, false, true)
+	_rt_mouse_motion(editor, center + Vector2(14.0, 0.0), Vector2(14.0, 0.0), MOUSE_BUTTON_MASK_LEFT)
+	_rt_mouse_button(editor, MOUSE_BUTTON_LEFT, false, center + Vector2(14.0, 0.0), false, true)
+	var alt_left_pan_ok: bool = not editor._camera.target.is_equal_approx(target_before_alt_left)
+	var target_before_shift_left: Vector3 = editor._camera.target
+	_rt_mouse_button(editor, MOUSE_BUTTON_LEFT, true, center, true)
+	_rt_mouse_motion(editor, center + Vector2(10.0, 0.0), Vector2(10.0, 0.0), MOUSE_BUTTON_MASK_LEFT)
+	_rt_mouse_button(editor, MOUSE_BUTTON_LEFT, false, center + Vector2(10.0, 0.0), true)
+	var shift_left_pan_ok: bool = not editor._camera.target.is_equal_approx(target_before_shift_left)
+	var distance_before_wheel: float = editor._camera.distance
+	var wheel_event := InputEventMouseButton.new()
+	wheel_event.button_index = MOUSE_BUTTON_WHEEL_UP
+	wheel_event.pressed = true
+	wheel_event.position = center
+	editor._on_viewport_input(wheel_event)
+	var wheel_zoom_ok: bool = editor._camera.distance < distance_before_wheel
+	_check(
+		mmb_orbit_ok and shift_mmb_pan_ok and rmb_orbit_ok and alt_left_pan_ok and shift_left_pan_ok and wheel_zoom_ok,
+		"CAD scheme works: MMB orbit, Shift+MMB pan, wheel zoom, RMB alternate orbit, and Shift/Alt-left pan aliases."
+	)
+	# RMB+wheel placement depth and [ ] stepping stay intact.
+	editor.set_camera_preset("hero")
+	editor.set_work_plane(ShipyardEditor.WORK_PLANE_FRONT)
+	editor.set_depth_offset(0.0)
+	editor.set_tool(ShipyardEditor.TOOL_PANEL)
+	_rt_mouse_button(editor, MOUSE_BUTTON_RIGHT, true, center)
+	var right_wheel := InputEventMouseButton.new()
+	right_wheel.button_index = MOUSE_BUTTON_WHEEL_UP
+	right_wheel.pressed = true
+	right_wheel.position = center
+	right_wheel.button_mask = MOUSE_BUTTON_MASK_RIGHT
+	editor._on_viewport_input(right_wheel)
+	_rt_mouse_button(editor, MOUSE_BUTTON_RIGHT, false, center)
+	var rmb_wheel_depth_ok: bool = absf(editor.depth_offset - editor.grid_unit) < 0.001
+	_rt_key(shipyard, KEY_BRACKETRIGHT)
+	var bracket_depth_ok: bool = absf(editor.depth_offset - 2.0 * editor.grid_unit) < 0.001
+	editor.cancel_placement()
+	editor.set_depth_offset(0.0)
+	editor.set_camera_preset("hero")
+	editor.fit_camera_to_design()
+	_check(rmb_wheel_depth_ok and bracket_depth_ok, "RMB+wheel placement depth and [ ] depth stepping remain intact under the CAD scheme.")
+
+	# Q/E no longer roll the camera; E still toggles explode.
+	editor.set_view_mode(ShipyardEditor.VIEW_COMPONENTS)
+	editor.set_tool(ShipyardEditor.TOOL_SELECT)
+	var roll_before_qe: float = editor._camera.roll
+	var explode_before_e: bool = editor.explode_enabled
+	_rt_key(shipyard, KEY_Q)
+	_rt_key(shipyard, KEY_E)
+	await get_tree().process_frame
+	var qe_roll_removed: bool = absf(editor._camera.roll - roll_before_qe) < 0.0001 and editor.explode_enabled != explode_before_e
+	_check(qe_roll_removed, "Q no longer rolls the camera in COMPONENTS and E toggles explode without rolling.")
+	editor.set_view_mode(ShipyardEditor.VIEW_EXTERIOR)
+	editor.set_shell_mode(ShipyardEditor.SHELL_SOLID)
+	editor.set_camera_preset("hero")
+	editor._camera.set_roll(0.0)
+
+	# Layer toggles and cutaway/layers/nav never mutate blueprint, revision, dirty, undo, stats, or audit.
+	await get_tree().process_frame
+	var purity_bp := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding)
+	var purity_revision := editor.get_document_revision()
+	var purity_undo := editor._command_stack.undo_depth()
+	var purity_dirty: bool = bool(shipyard._dirty)
+	var purity_stats := var_to_str(_runtime_scalar_stats(shipyard._stats))
+	var purity_audit := JSON.stringify(editor.get_audit_report())
+	var layer_strip_ok: bool = editor._layers_strip != null and editor._layer_toggles.size() == 8 		and editor._layer_shell_option != null and editor._layer_rule_buttons.size() >= 4
+	editor.set_silhouette_enabled(true)
+	editor.set_network_overlay_enabled(false)
+	editor.set_port_overlay_enabled(false)
+	editor.set_modules_visible(false)
+	editor.set_markers_visible(false)
+	editor.set_stress_overlay_enabled(true)
+	editor.set_grid_visible(false)
+	editor.set_dry_dock_enabled(false)
+	editor.set_shell_mode(ShipyardEditor.SHELL_CUTAWAY)
+	editor.set_cutaway_axis("y")
+	editor.set_cutaway_depth(0.5)
+	editor.set_cutaway_beyond_mode("hide")
+	await get_tree().process_frame
+	var layers_state: Dictionary = editor.get_layer_state()
+	var grid_hidden_ok: bool = editor._grid_root != null and not editor._grid_root.visible
+	var dock_hidden_ok: bool = editor._dry_dock_host != null and not editor._dry_dock_host.visible
+	var purity_ok: bool = (
+		BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) == purity_bp
+		and editor.get_document_revision() == purity_revision
+		and editor._command_stack.undo_depth() == purity_undo
+		and bool(shipyard._dirty) == purity_dirty
+		and var_to_str(_runtime_scalar_stats(shipyard._stats)) == purity_stats
+		and JSON.stringify(editor.get_audit_report()) == purity_audit
+	)
+	_check(
+		layer_strip_ok and grid_hidden_ok and dock_hidden_ok and purity_ok
+		and not bool(layers_state.get("modules", true))
+		and not bool(layers_state.get("conduits", true))
+		and not bool(layers_state.get("grid", true))
+		and str(layers_state.get("shell_mode", "")) == ShipyardEditor.SHELL_CUTAWAY,
+		"Layers strip toggles drive visibility/modes and nav/layers/cutaway never mutate blueprint, revision, dirty, undo, stats, or audit."
+	)
+
+	# Cutaway recompute caching and hide/ghost picking behavior.
+	editor.set_modules_visible(true)
+	editor.set_shell_mode(ShipyardEditor.SHELL_SOLID)
+	editor.set_camera_preset("hero")
+	editor.fit_camera_to_design()
+	await get_tree().process_frame
+	var solid_hit_panel := ""
+	var solid_screen := Vector2(-1.0, -1.0)
+	var solid_panels: Dictionary = editor.get_visual_result().get("panel_nodes", {})
+	for raw_panel_id in solid_panels.keys():
+		var holder = solid_panels[raw_panel_id]
+		if not (holder is Node3D) or not (holder as Node3D).visible:
+			continue
+		var panel_id := str(raw_panel_id)
+		var screen := editor._camera.unproject_position(_runtime_holder_world_center(holder as Node3D))
+		if not _runtime_screen_in_viewport(editor, screen):
+			continue
+		var hit: Dictionary = editor.hit_test(screen)
+		if str(hit.get("type", "")) == "panel" and str(hit.get("id", "")) == panel_id:
+			solid_hit_panel = panel_id
+			solid_screen = screen
+			break
+	editor.set_shell_mode(ShipyardEditor.SHELL_CUTAWAY)
+	editor.set_cutaway_axis("x")
+	editor.set_cutaway_depth(0.25)
+	editor.set_cutaway_beyond_mode("hide")
+	await get_tree().process_frame
+	var cut_state_a: Dictionary = editor.get_cutaway_state()
+	var recompute_a := int(cut_state_a.get("recompute_count", 0))
+	editor.set_cutaway_depth(0.25)
+	editor.orbit_camera(8.0, 0.0)
+	var recompute_same := int(editor.get_cutaway_state().get("recompute_count", -1))
+	editor.set_cutaway_depth(0.35)
+	var recompute_b := int(editor.get_cutaway_state().get("recompute_count", 0))
+	var cut_state_b: Dictionary = editor.get_cutaway_state()
+	var cutaway_cache_ok: bool = recompute_same == recompute_a and recompute_b == recompute_a + 1
+	var hidden_pick_ok := true
+	if not solid_hit_panel.is_empty():
+		var hidden_ids: Array = cut_state_a.get("hidden", []) if (cut_state_a.get("hidden", []) as Array).size() > 0 else cut_state_b.get("hidden", [])
+		if not hidden_ids.has("panel:%s" % solid_hit_panel):
+			# Choose a depth that hides the pickable panel.
+			for step in range(1, 20):
+				editor.set_cutaway_depth(float(step) * 0.05)
+				var probe_state: Dictionary = editor.get_cutaway_state()
+				if (probe_state.get("hidden", []) as Array).has("panel:%s" % solid_hit_panel):
+					cut_state_b = probe_state
+					break
+		hidden_pick_ok = editor._is_part_hidden_from_pick("panel", solid_hit_panel)
+		var hidden_hit: Dictionary = editor.hit_test(solid_screen)
+		hidden_pick_ok = hidden_pick_ok and not (str(hidden_hit.get("type", "")) == "panel" and str(hidden_hit.get("id", "")) == solid_hit_panel)
+	editor.set_cutaway_beyond_mode("ghost")
+	await get_tree().process_frame
+	var ghost_state: Dictionary = editor.get_cutaway_state()
+	var ghost_pick_ok := false
+	if not solid_hit_panel.is_empty():
+		var ghost_pickable := not editor._is_part_hidden_from_pick("panel", solid_hit_panel)
+		var ghost_hit: Dictionary = editor.hit_test(solid_screen)
+		ghost_pick_ok = ghost_pickable and str(ghost_hit.get("type", "")) == "panel" and str(ghost_hit.get("id", "")) == solid_hit_panel
+	_check(
+		absf(float(cut_state_a.get("threshold", 0.0)) - float(cut_state_b.get("threshold", 0.0))) != 0.0
+		and cutaway_cache_ok
+		and int(ghost_state.get("counts", {}).get("ghosted", 0)) > 0
+		and int(ghost_state.get("counts", {}).get("hidden", -1)) == 0
+		and hidden_pick_ok and ghost_pick_ok,
+		"Cutaway visibility recomputes only on plane/revision change; hidden parts are unpickable while ghosted parts stay pickable."
+	)
+	editor.set_shell_mode(ShipyardEditor.SHELL_SOLID)
+	editor.set_cutaway_depth(0.0)
+	editor.set_cutaway_beyond_mode("ghost")
+	editor.set_camera_preset("hero")
+	editor.fit_camera_to_design()
+
+	# Marker filters stay consistent between 3D markers and work-order list.
+	editor.set_view_mode(ShipyardEditor.VIEW_COMPONENTS)
+	editor.set_tool(ShipyardEditor.TOOL_SELECT)
+	editor.set_markers_visible(true)
+	editor.set_marker_rule_filters({})
+	await get_tree().process_frame
+	shipyard._refresh_interior_audit()
+	await get_tree().process_frame
+	var all_marker_entries: Array[Dictionary] = editor.get_audit_marker_entries()
+	var all_rules: Dictionary = {}
+	for entry in all_marker_entries:
+		all_rules[str(entry.get("rule", ""))] = true
+	var filtered_rule := ""
+	if all_rules.has("conduit_through_module"):
+		filtered_rule = "conduit_through_module"
+	elif all_marker_entries.size() > 0:
+		filtered_rule = str(all_marker_entries[0].get("rule", ""))
+	var filter_consistency_ok := false
+	if not filtered_rule.is_empty():
+		editor.set_marker_rule_filter(filtered_rule, false)
+		await get_tree().process_frame
+		var filtered_entries: Array[Dictionary] = editor.get_audit_marker_entries()
+		var marker_rules_ok := true
+		for entry in filtered_entries:
+			if str(entry.get("rule", "")) == filtered_rule:
+				marker_rules_ok = false
+		var list_rules_ok := true
+		for raw_order in shipyard._work_order_set.get("orders", []):
+			if raw_order is Dictionary and str((raw_order as Dictionary).get("rule", "")) == filtered_rule:
+				list_rules_ok = false
+		filter_consistency_ok = marker_rules_ok and list_rules_ok and filtered_entries.size() < all_marker_entries.size()
+		editor.set_marker_rule_filter(filtered_rule, true)
+		await get_tree().process_frame
+	_check(
+		filter_consistency_ok and not all_marker_entries.is_empty()
+		and editor.get_audit_marker_entries().size() == all_marker_entries.size(),
+		"Marker rule filters remove matching findings from both 3D markers and the work-order list consistently."
+	)
+	editor.set_markers_visible(false)
+	_check(editor.get_audit_marker_entries().is_empty(), "Markers layer visibility hides all 3D audit markers.")
+	editor.set_markers_visible(true)
+	editor.set_view_mode(ShipyardEditor.VIEW_EXTERIOR)
+
+	# Bulk reroute pre-apply summary: cancel zero mutation, apply one undo step, undo round trip.
+	var bulk_bp: Dictionary = (stock_kestrel.get("blueprint", {}) as Dictionary).duplicate(true)
+	var bulk_links: Array = bulk_bp.get("links", [])
+	if not bulk_links.is_empty() and bulk_links[0] is Dictionary:
+		(bulk_links[0] as Dictionary)["path"] = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+	var bulk_record: Dictionary = RosterStore.create_design("kestrel_corvette", "Runtime Bulk Fixture", bulk_bp)
+	var bulk_id := str(bulk_record.get("id", ""))
+	shipyard.open_design(bulk_id)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	editor = shipyard._editor
+	editor.set_camera_preset("hero")
+	editor.fit_camera_to_design()
+	var before_bulk_bp := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding)
+	var before_bulk_rev := editor.get_document_revision()
+	var before_bulk_undo := editor._command_stack.undo_depth()
+	var before_bulk_dirty: bool = bool(shipyard._dirty)
+	var preview_open: Dictionary = editor.preview_reroute_auto_links()
+	var preview_pure: bool = (
+		BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) == before_bulk_bp
+		and editor.get_document_revision() == before_bulk_rev
+		and editor._command_stack.undo_depth() == before_bulk_undo
+		and bool(shipyard._dirty) == before_bulk_dirty
+	)
+	shipyard._on_reroute_conduits_pressed()
+	await get_tree().process_frame
+	var modal_open: bool = shipyard._modal != null and shipyard._modal.is_open() 		and str(shipyard._modal._title_label.text) == "BULK REROUTE PREVIEW"
+	var modal_text := str(shipyard._modal._message_label.text) if shipyard._modal != null else ""
+	var summary_matches := modal_text.contains(str(preview_open.get("summary", "")))
+	shipyard._modal._on_option_pressed("cancel")
+	await get_tree().process_frame
+	var cancel_ok: bool = (
+		not shipyard._modal.is_open()
+		and BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) == before_bulk_bp
+		and editor.get_document_revision() == before_bulk_rev
+		and editor._command_stack.undo_depth() == before_bulk_undo
+		and bool(shipyard._dirty) == before_bulk_dirty
+	)
+	shipyard._on_reroute_conduits_pressed()
+	await get_tree().process_frame
+	var apply_modal_open: bool = shipyard._modal != null and shipyard._modal.is_open()
+	if apply_modal_open:
+		shipyard._modal._on_option_pressed("confirm")
+		await get_tree().process_frame
+	var applied_bp := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding)
+	var trial_links_json: String = JSON.stringify((preview_open.get("trial_source", {}) as Dictionary).get("links", []))
+	var applied_links_json: String = JSON.stringify(editor.design.links)
+	var apply_ok: bool = (
+		apply_modal_open and applied_bp != before_bulk_bp
+		and editor.get_document_revision() == before_bulk_rev + 1
+		and editor._command_stack.undo_depth() == before_bulk_undo + 1
+		and applied_links_json == trial_links_json
+		and str(editor.get_undo_label()).to_lower().contains("reroute")
+	)
+	editor.undo()
+	await get_tree().process_frame
+	var undo_ok: bool = (
+		BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) == before_bulk_bp
+		and editor._command_stack.undo_depth() == before_bulk_undo
+	)
+	_check(
+		preview_pure and modal_open and summary_matches and cancel_ok and apply_ok and undo_ok,
+		"Bulk reroute summary opens a read-only trial-copy modal; Cancel is byte-identical, Apply equals the trial copy in one undo step, and Undo restores all links."
+	)
+
+	# Persistence round trip + defaults on missing keys.
+	editor.set_view_mode(ShipyardEditor.VIEW_EXTERIOR)
+	editor.set_layer_state({
+		"shell_mode": "cutaway", "silhouette": true, "modules": true, "conduits": false,
+		"ports": false, "markers": false, "stress": false, "grid": false, "dock": false,
+		"cutaway_axis": "y", "cutaway_depth": 0.42, "cutaway_beyond_mode": "hide",
+		"marker_rule_filters": {"blocked_link": false, "power_fuel_crossing": true, "conduit_through_module": true, "module_no_service_access": true}
+	})
+	editor.set_camera_preset("side")
+	editor._camera.set_roll(0.31)
+	shipyard._set_left_collapsed(true)
+	shipyard._set_right_collapsed(false)
+	shipyard._persist_workspace_state()
+	await get_tree().process_frame
+	RosterStore.reload_all()
+	var reloaded_prefs: Dictionary = RosterStore.get_workspace_prefs()
+	var reloaded_layers: Dictionary = reloaded_prefs.get("layers", {})
+	var persisted_ok: bool = (
+		str(reloaded_layers.get("shell_mode", "")) == "cutaway"
+		and str(reloaded_layers.get("cutaway_axis", "")) == "y"
+		and absf(float(reloaded_layers.get("cutaway_depth", 0.0)) - 0.42) < 0.001
+		and str(reloaded_layers.get("cutaway_beyond_mode", "")) == "hide"
+		and not bool(reloaded_layers.get("conduits", true))
+		and not bool(reloaded_layers.get("markers", true))
+		and not bool(reloaded_layers.get("marker_rule_filters", {}).get("blocked_link", true))
+		and str(reloaded_prefs.get("camera_preset", "")) == "side"
+		and absf(float(reloaded_prefs.get("camera_roll", 0.0)) - 0.31) < 0.001
+		and bool((reloaded_prefs.get("panel_collapsed", {}) as Dictionary).get("left", false))
+	)
+	# Reopen the shipyard (fresh screen) so the persisted workspace is applied from session.json.
+	main._show_shipyard(false, fixture_id)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	await get_tree().process_frame
+	shipyard = main._current_screen
+	editor = shipyard._editor
+	await get_tree().process_frame
+	var reapplied_layers: Dictionary = editor.get_layer_state()
+	var reapply_ok: bool = (
+		str(reapplied_layers.get("shell_mode", "")) == "cutaway"
+		and str(reapplied_layers.get("cutaway_axis", "")) == "y"
+		and absf(float(reapplied_layers.get("cutaway_depth", 0.0)) - 0.42) < 0.001
+		and not bool(reapplied_layers.get("markers", true))
+		and not bool((reapplied_layers.get("marker_rule_filters", {}) as Dictionary).get("blocked_link", true))
+		and editor.get_camera_preset() == "side"
+		and absf(editor._camera.roll - 0.31) < 0.001
+		and shipyard._left_collapsed
+	)
+	RosterStore.set_shipyard_view_prefs({}, true)
+	RosterStore.reload_all()
+	var default_prefs: Dictionary = RosterStore.get_workspace_prefs()
+	var defaults_ok: bool = (
+		str(default_prefs.get("active_tab", "")) == "build"
+		and str((default_prefs.get("layers", {}) as Dictionary).get("shell_mode", "")) == "solid"
+		and bool((default_prefs.get("layers", {}) as Dictionary).get("conduits", false))
+		and (default_prefs.get("work_order_filter", []) as Array).size() == 4
+		and not bool((default_prefs.get("panel_collapsed", {}) as Dictionary).get("left", true))
+	)
+	_check(
+		persisted_ok and reapply_ok and defaults_ok,
+		"Workspace state (tab, layers, shell/cutaway, camera preset+roll, filters, collapsed panels) survives save/reload and missing keys reset to defaults."
+	)
+	shipyard._apply_workspace_state()
+	await get_tree().process_frame
 
 func _runtime_network_source(nodes: Array, edges: Array, modules: Array, links: Array = []) -> Dictionary:
 	return {
@@ -3529,13 +3987,14 @@ func _run_shipyard_presentation_checks(shipyard, editor: ShipyardEditor) -> void
 	dry_dock_key.keycode = KEY_D
 	dry_dock_key.pressed = true
 	shipyard._unhandled_key_input(dry_dock_key)
-	var dock_off_ok: bool = not editor.is_dry_dock_enabled() and not editor._dry_dock_host.visible and shipyard._dry_dock_button.text.contains("OFF")
+	var dock_check: CheckBox = editor._layer_toggles.get("dock", null) as CheckBox
+	var dock_off_ok: bool = not editor.is_dry_dock_enabled() and not editor._dry_dock_host.visible and dock_check != null and not dock_check.button_pressed
 	shipyard._unhandled_key_input(dry_dock_key)
 	editor.fit_camera_to_design()
 	_check(
 		dock_off_ok and editor.is_dry_dock_enabled() and editor._dry_dock_host.visible
-		and shipyard._dry_dock_button.text.contains("ON"),
-		"Dry Dock hotkey D toggles the cradle off and back on while keeping the dock world-attached."
+		and dock_check != null and dock_check.button_pressed,
+		"Dry Dock hotkey D toggles the dock layer off and back on while keeping the cradle world-attached."
 	)
 
 func _run_placement_depth_input_checks(shipyard, editor: ShipyardEditor) -> void:

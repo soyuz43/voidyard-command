@@ -2,6 +2,7 @@ extends Node
 
 const InteriorAuditScript = preload("res://scripts/shipbuilding/interior_audit.gd")
 const InteriorWorkOrdersScript = preload("res://scripts/shipbuilding/interior_work_orders.gd")
+const WorkspaceStateScript = preload("res://scripts/shipbuilding/workspace_state.gd")
 const STOCK_DESIGNS_PATH := "res://data/designs_stock.json"
 const STOCK_FLEETS_PATH := "res://data/fleets_stock.json"
 const ARENAS_PATH := "res://data/arenas.json"
@@ -1838,12 +1839,38 @@ func set_shipyard_explode(amount: float, persist: bool = true) -> void:
 		save_session()
 
 func _normalize_shipyard_view_prefs(raw: Dictionary) -> Dictionary:
-	return {
-		"explode_enabled": bool(raw.get("explode_enabled", raw.get("xray", false))),
-		"explode": clampf(float(raw.get("explode", 0.0)), 0.0, 2.0),
-		"explode_enabled_user_set": bool(raw.get("explode_enabled_user_set", raw.get("xray_user_set", false))),
-		"explode_user_set": bool(raw.get("explode_user_set", false))
-	}
+	return WorkspaceStateScript.normalize_workspace(raw, {})
+
+func get_workspace_prefs() -> Dictionary:
+	return _normalize_shipyard_view_prefs(_shipyard_view_prefs)
+
+func set_workspace_prefs(prefs: Dictionary, persist: bool = true) -> void:
+	_shipyard_view_prefs = _normalize_shipyard_view_prefs(prefs)
+	if persist:
+		save_session()
+
+func update_workspace_prefs(patch: Dictionary, persist: bool = true) -> Dictionary:
+	var merged := _normalize_shipyard_view_prefs(_shipyard_view_prefs)
+	for raw_key in patch.keys():
+		var key := str(raw_key)
+		if key == "layers" and patch[key] is Dictionary:
+			var layers: Dictionary = (merged.get("layers", {}) as Dictionary).duplicate(true)
+			var patch_layers: Dictionary = patch[key]
+			for layer_key in patch_layers.keys():
+				layers[str(layer_key)] = patch_layers[layer_key]
+			merged["layers"] = layers
+		elif key == "panel_collapsed" and patch[key] is Dictionary:
+			var panels: Dictionary = (merged.get("panel_collapsed", {}) as Dictionary).duplicate(true)
+			var patch_panels: Dictionary = patch[key]
+			for panel_key in patch_panels.keys():
+				panels[str(panel_key)] = patch_panels[panel_key]
+			merged["panel_collapsed"] = panels
+		else:
+			merged[key] = patch[key]
+	_shipyard_view_prefs = _normalize_shipyard_view_prefs(merged)
+	if persist:
+		save_session()
+	return _shipyard_view_prefs.duplicate(true)
 
 func get_command_card_state() -> Dictionary:
 	return _command_card_state.duplicate(true)

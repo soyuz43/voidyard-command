@@ -38,6 +38,10 @@ const InteriorWorkOrdersScript = preload("res://scripts/shipbuilding/interior_wo
 const LinkChangePreviewScript = preload("res://scripts/shipbuilding/link_change_preview.gd")
 const ChangePreviewScript = preload("res://scripts/shipbuilding/change_preview.gd")
 const HullTemplateGeneratorScript = preload("res://scripts/shipbuilding/hull_template_generator.gd")
+const ShipyardBindingsScript = preload("res://scripts/shipbuilding/binding_table.gd")
+const CutawayStateScript = preload("res://scripts/shipbuilding/cutaway_state.gd")
+const WorkspaceStateScript = preload("res://scripts/shipbuilding/workspace_state.gd")
+const BulkReroutePreviewScript = preload("res://scripts/shipbuilding/bulk_reroute_preview.gd")
 
 class DummyFormationMember:
 	extends RefCounted
@@ -359,6 +363,7 @@ func _initialize() -> void:
 	_run_layout_tradeoff_checks(hulls, components, combat, shipbuilding)
 	_run_work_order_formula_checks(hulls, components, combat, shipbuilding)
 	_run_drag_formula_checks(hulls, components, combat, shipbuilding)
+	_run_workspace_formula_checks(hulls, components, combat, shipbuilding)
 	_run_roster_formula_checks.call_deferred(hulls, components, combat, shipbuilding)
 
 func _run_interior_audit_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
@@ -5816,6 +5821,205 @@ func _run_live_systems_checks(hulls: Array, components: Dictionary, combat: Dict
 		and int((system_report.get("systems", {}) as Dictionary).get("offline_count", 0)) == 2
 		and system_telemetry.format_report().contains("systems offline=2 time_to_first_offline=2.00s"),
 		"CombatTelemetry records offline count, time to first offline, per-module offline duration, and reroute attempts/successes."
+	)
+
+func _run_workspace_formula_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
+	# Binding table audit: one data-driven table, no collisions, Q/E roll removed.
+	var table: Dictionary = ShipyardBindingsScript.load_table("res://data/shipyard_bindings.json", true)
+	var validation: Dictionary = ShipyardBindingsScript.validate(table)
+	_check(
+		not table.is_empty() and bool(validation.get("ok", false))
+		and (validation.get("collisions", []) as Array).is_empty()
+		and (validation.get("unknown_keys", []) as Array).is_empty()
+		and int(validation.get("binding_count", 0)) >= 30,
+		"Shipyard binding table is data-driven, parses every key/mouse combo, and has no collisions: %s" % str(validation)
+	)
+	var action_ids := ShipyardBindingsScript.action_ids(table)
+	var has_required_bindings := (
+		action_ids.has("camera.orbit_mmb") and action_ids.has("camera.orbit_rmb")
+		and action_ids.has("camera.pan_shift_drag") and action_ids.has("camera.pan_alt_left")
+		and action_ids.has("camera.zoom_wheel") and action_ids.has("camera.roll_triad")
+		and action_ids.has("placement.depth_wheel") and action_ids.has("placement.depth_step")
+		and action_ids.has("view.components") and action_ids.has("view.silhouette")
+		and action_ids.has("view.network") and action_ids.has("view.ports")
+		and action_ids.has("view.debug") and action_ids.has("view.dock")
+		and action_ids.has("view.explode") and action_ids.has("camera.fit")
+		and action_ids.has("edit.undo") and action_ids.has("edit.redo")
+		and action_ids.has("edit.save") and action_ids.has("edit.search")
+		and action_ids.has("edit.delete") and action_ids.has("edit.cancel")
+	)
+	var roll_actions_removed := true
+	for action_id in action_ids:
+		var lowered := str(action_id).to_lower()
+		if lowered.contains("q_roll") or lowered.contains("e_roll") or lowered.contains("roll_key") or lowered == "camera.roll_q" or lowered == "camera.roll_e":
+			roll_actions_removed = false
+	var key_lookup_ok := (
+		ShipyardBindingsScript.action_for_key(table, KEY_1, false, false, false) == "tool.select"
+		and ShipyardBindingsScript.action_for_key(table, KEY_7, false, false, false) == "tool.delete"
+		and ShipyardBindingsScript.action_for_key(table, KEY_I, false, false, false) == "view.components"
+		and ShipyardBindingsScript.action_for_key(table, KEY_E, false, false, false) == "view.explode"
+		and ShipyardBindingsScript.action_for_key(table, KEY_Q, false, false, false) == ""
+		and ShipyardBindingsScript.action_for_key(table, KEY_Z, true, false, false) == "edit.undo"
+		and ShipyardBindingsScript.action_for_key(table, KEY_Z, true, true, false) == "edit.redo"
+		and ShipyardBindingsScript.action_for_key(table, KEY_Y, true, false, false) == "edit.redo"
+		and ShipyardBindingsScript.action_for_key(table, KEY_D, true, false, false) == "edit.duplicate"
+		and ShipyardBindingsScript.action_for_key(table, KEY_D, true, true, false) == "edit.duplicate_design"
+		and ShipyardBindingsScript.action_for_key(table, KEY_F, false, false, false) == "camera.fit"
+		and ShipyardBindingsScript.action_for_key(table, KEY_F3, false, false, false) == "view.debug"
+		and ShipyardBindingsScript.action_for_key(table, KEY_D, false, false, false) == "view.dock"
+		and ShipyardBindingsScript.action_for_key(table, KEY_H, false, false, false) == "view.silhouette"
+		and ShipyardBindingsScript.action_for_key(table, KEY_N, false, false, false) == "view.network"
+		and ShipyardBindingsScript.action_for_key(table, KEY_P, false, false, false) == "view.ports"
+		and ShipyardBindingsScript.action_for_key(table, KEY_ESCAPE, false, false, false) == "edit.cancel"
+	)
+	var mouse_lookup_ok := (
+		ShipyardBindingsScript.action_for_mouse(table, "MOUSE_BUTTON_MIDDLE", "drag", false, false, false) == "camera.orbit_mmb"
+		and ShipyardBindingsScript.action_for_mouse(table, "MOUSE_BUTTON_RIGHT", "drag", false, false, false) == "camera.orbit_rmb"
+		and ShipyardBindingsScript.action_for_mouse(table, "MOUSE_BUTTON_MIDDLE", "drag", false, true, false) == "camera.pan_shift_drag"
+		and ShipyardBindingsScript.action_for_mouse(table, "MOUSE_BUTTON_LEFT", "drag", false, false, true) == "camera.pan_alt_left"
+		and ShipyardBindingsScript.action_for_mouse(table, "MOUSE_BUTTON_WHEEL", "wheel", false, false, false) == "camera.zoom_wheel"
+		and ShipyardBindingsScript.action_for_mouse(table, "MOUSE_BUTTON_RIGHT", "wheel", false, false, false) == "placement.depth_wheel"
+	)
+	_check(
+		has_required_bindings and roll_actions_removed and key_lookup_ok and mouse_lookup_ok,
+		"Binding table maps tools, CAD orbit/pan/zoom, depth gestures, layers, and edit shortcuts while Q/E roll is absent."
+	)
+
+	# Workspace/layer state defaults, missing keys, round trip, and filter consistency.
+	var defaults: Dictionary = WorkspaceStateScript.normalize_workspace({}, shipbuilding)
+	var layers_default: Dictionary = defaults.get("layers", {})
+	_check(
+		str(defaults.get("active_tab", "")) == "build"
+		and str(layers_default.get("shell_mode", "")) == "solid"
+		and bool(layers_default.get("modules", false)) and bool(layers_default.get("conduits", false))
+		and bool(layers_default.get("ports", false)) and bool(layers_default.get("markers", false))
+		and bool(layers_default.get("grid", false)) and bool(layers_default.get("dock", false))
+		and not bool(layers_default.get("silhouette", true)) and not bool(layers_default.get("stress", true))
+		and str(layers_default.get("cutaway_axis", "")) == "x"
+		and absf(float(layers_default.get("cutaway_depth", -1.0))) < 0.001
+		and str(layers_default.get("cutaway_beyond_mode", "")) == "ghost"
+		and (defaults.get("panel_collapsed", {}) as Dictionary).get("left", true) == false
+		and (defaults.get("panel_collapsed", {}) as Dictionary).get("right", true) == false
+		and (defaults.get("work_order_filter", []) as Array).size() == 4,
+		"Missing workspace keys normalize to defaults (build tab, solid shell, all layers on, default cutaway, open panels)."
+	)
+	var custom_state := {
+		"active_tab": "components",
+		"layers": {
+			"shell_mode": "cutaway", "silhouette": true, "modules": false, "conduits": false,
+			"ports": false, "markers": true, "stress": true, "grid": false, "dock": false,
+			"cutaway_axis": "z", "cutaway_depth": 0.42, "cutaway_beyond_mode": "hide",
+			"marker_rule_filters": {"blocked_link": false, "power_fuel_crossing": false}
+		},
+		"camera_preset": "side", "camera_roll": 0.35,
+		"panel_collapsed": {"left": true, "right": false}
+	}
+	var normalized_custom: Dictionary = WorkspaceStateScript.normalize_workspace(custom_state, shipbuilding)
+	var serialized: Dictionary = WorkspaceStateScript.serialize_workspace(normalized_custom, shipbuilding)
+	var round_trip: Dictionary = WorkspaceStateScript.normalize_workspace(serialized, shipbuilding)
+	_check(
+		round_trip == normalized_custom
+		and str(normalized_custom.get("active_tab", "")) == "components"
+		and str((normalized_custom.get("layers", {}) as Dictionary).get("shell_mode", "")) == "cutaway"
+		and absf(float((normalized_custom.get("layers", {}) as Dictionary).get("cutaway_depth", 0.0)) - 0.42) < 0.001
+		and absf(float(normalized_custom.get("camera_roll", 0.0)) - 0.35) < 0.001
+		and bool((normalized_custom.get("panel_collapsed", {}) as Dictionary).get("left", false))
+		and not (normalized_custom.get("work_order_filter", []) as Array).has("blocked_link")
+		and not (normalized_custom.get("work_order_filter", []) as Array).has("power_fuel_crossing"),
+		"Workspace state serializes and round-trips layers, shell/cutaway, camera preset+roll, filters, and collapsed panels."
+	)
+	var sample_report := {
+		"findings": [
+			{"id": "a", "rule": "blocked_link", "severity": "error"},
+			{"id": "b", "rule": "conduit_through_module", "severity": "error"},
+			{"id": "c", "rule": "module_no_service_access", "severity": "warning"}
+		],
+		"error_count": 2, "warning_count": 1, "metrics": {"finding_count": 3}
+	}
+	var filtered_report: Dictionary = WorkspaceStateScript.filter_audit_report(sample_report, {
+		"blocked_link": false, "conduit_through_module": true,
+		"power_fuel_crossing": true, "module_no_service_access": true
+	})
+	var filtered_rules: Array[String] = []
+	for raw_finding in filtered_report.get("findings", []):
+		filtered_rules.append(str((raw_finding as Dictionary).get("rule", "")))
+	_check(
+		filtered_rules.size() == 2 and not filtered_rules.has("blocked_link")
+		and int(filtered_report.get("error_count", -1)) == 1
+		and int(filtered_report.get("warning_count", -1)) == 1
+		and int((filtered_report.get("metrics", {}) as Dictionary).get("finding_count", -1)) == 2,
+		"Shared audit-rule filter removes disabled rules consistently and recomputes counts for markers and work orders."
+	)
+
+	# Cutaway plane math and deterministic partition (hide vs ghost).
+	var bounds_min := Vector3(-2.0, -1.0, -4.0)
+	var bounds_max := Vector3(6.0, 3.0, 8.0)
+	var threshold_zero := CutawayStateScript.plane_threshold(bounds_min, bounds_max, "x", 0.0)
+	var threshold_half := CutawayStateScript.plane_threshold(bounds_min, bounds_max, "x", 0.5)
+	var threshold_one := CutawayStateScript.plane_threshold(bounds_min, bounds_max, "x", 1.0)
+	var centroids := {
+		"panel:p_front": Vector3(5.5, 0.0, 0.0),
+		"panel:p_mid": Vector3(2.0, 0.0, 0.0),
+		"panel:p_back": Vector3(-1.5, 0.0, 0.0),
+		"module:m_mid": Vector3(2.5, 0.0, 0.0)
+	}
+	var partition_ghost: Dictionary = CutawayStateScript.partition(centroids, bounds_min, bounds_max, "x", 0.5, "ghost")
+	var partition_hide: Dictionary = CutawayStateScript.partition(centroids, bounds_min, bounds_max, "x", 0.5, "hide")
+	var partition_zero: Dictionary = CutawayStateScript.partition(centroids, bounds_min, bounds_max, "x", 0.0, "ghost")
+	_check(
+		absf(threshold_zero - 6.0) < 0.001 and absf(threshold_half - 2.0) < 0.001 and absf(threshold_one + 2.0) < 0.001
+		and (partition_ghost.get("ghosted", []) as Array) == ["module:m_mid", "panel:p_front"]
+		and (partition_ghost.get("visible", []) as Array) == ["panel:p_back", "panel:p_mid"]
+		and (partition_hide.get("hidden", []) as Array) == ["module:m_mid", "panel:p_front"]
+		and (partition_ghost.get("counts", {}) as Dictionary).get("ghosted", -1) == 2
+		and (partition_zero.get("counts", {}) as Dictionary).get("hidden", -1) == 0
+		and (partition_zero.get("counts", {}) as Dictionary).get("ghosted", -1) == 0,
+		"Cutaway plane threshold spans hull bounds and partitions part centroids deterministically into visible/hidden/ghosted."
+	)
+
+	# Bulk reroute preview: one trial copy, deterministic summary, exact equality to compiled trial.
+	var stock_kestrel: Dictionary = {}
+	for raw in _load_json("res://data/designs_stock.json").get("designs", []):
+		if raw is Dictionary and str((raw as Dictionary).get("id", "")) == "stock_kestrel_corvette":
+			stock_kestrel = ((raw as Dictionary).get("blueprint", {}) as Dictionary).duplicate(true)
+			break
+	var fixture_bp: Dictionary = stock_kestrel.duplicate(true)
+	var fixture_links: Array = fixture_bp.get("links", [])
+	if not fixture_links.is_empty() and fixture_links[0] is Dictionary:
+		var first_link: Dictionary = fixture_links[0]
+		first_link["path"] = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+	var original_json := JSON.stringify(fixture_bp)
+	var preview: Dictionary = BulkReroutePreviewScript.build(fixture_bp, components, shipbuilding, {
+		"combat_config": combat, "hulls": {}
+	})
+	var preview_repeat: Dictionary = BulkReroutePreviewScript.build(fixture_bp, components, shipbuilding, {
+		"combat_config": combat, "hulls": {}
+	})
+	var source_unchanged := JSON.stringify(fixture_bp) == original_json
+	var compiled_after: Dictionary = BlueprintCompilerScript.compile(preview.get("trial_source", {}), {
+		"config": shipbuilding, "components": components, "combat_config": combat, "hulls": {}
+	})
+	var after_stats: Dictionary = compiled_after.get("stats", {})
+	var after_mass := float(after_stats.get("mass", 0.0))
+	var after_cost := float(after_stats.get("cost", 0.0))
+	var expected_mass_delta := after_mass - float((preview.get("stats_before", {}) as Dictionary).get("mass", 0.0))
+	var expected_cost_delta := after_cost - float((preview.get("stats_before", {}) as Dictionary).get("cost", 0.0))
+	var trial_cross_links := {}
+	for raw_finding in (preview.get("findings_after", {}) as Dictionary).get("findings", []):
+		if raw_finding is Dictionary and str((raw_finding as Dictionary).get("rule", "")) == "conduit_through_module":
+			trial_cross_links[str((raw_finding as Dictionary).get("object_id", ""))] = true
+	_check(
+		bool(preview.get("ok", false)) and source_unchanged and preview == preview_repeat
+		and int(preview.get("rerouted", 0)) > 0
+		and int(preview.get("failed", 0)) == 0
+		and (preview.get("trial_source", {}) as Dictionary) != fixture_bp
+		and absf(float(preview.get("mass_delta", 0.0)) - expected_mass_delta) < 0.0001
+		and absf(float(preview.get("cost_delta", 0.0)) - expected_cost_delta) < 0.0001
+		and int(preview.get("still_cross_modules", -1)) == trial_cross_links.size()
+		and (preview.get("affected_links", []) as Array).size() == int(preview.get("rerouted", 0)) + int(preview.get("failed", 0))
+		and str(preview.get("summary", "")).contains("still cross modules")
+		and str(preview.get("summary", "")).contains("mass"),
+		"Bulk reroute preview runs once on a trial copy, stays pure/deterministic, and its summary matches the compiled trial copy exactly."
 	)
 
 func _run_roster_formula_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:

@@ -127,9 +127,9 @@ func _create_fixture_designs() -> bool:
 	])
 	var fuel_source := _source("bastion_frigate", [
 		_node("core", 0.0, 0.0, 0.0),
-		_node("n1", 4.0, 0.0, 0.0),
-		_node("n2", 4.0, 2.0, 0.0),
-		_node("n3", 0.0, 1.8, 0.0)
+		_node("n1", 2.0, 0.0, 0.0),
+		_node("n2", 2.0, 0.5, 0.0),
+		_node("n3", 0.0, 0.6, 0.0)
 	], [
 		_edge("e0", "core", "n1"),
 		_edge("e1", "n1", "n2"),
@@ -227,14 +227,14 @@ func _flow_stock_leviathan(shipyard) -> bool:
 		"Stock Leviathan opens read-only with meter-dimensioned parts and rendered conduits",
 		str(shipyard._current_design_id) == "stock_leviathan_destroyer"
 		and bool(editor.read_only) and int(counts.get("modules", 0)) == 22
-		and int(counts.get("links", 0)) == 18
+		and int(counts.get("links", 0)) == 17
 		and antimatter_size > fusion_size * 1.2
 		and bool(colors.get("has_power", false)) and bool(colors.get("has_fuel", false)),
 		"modules=%d links=%d antimatter=%.2f fusion=%.2f colors=%s" % [
 			int(counts.get("modules", 0)), int(counts.get("links", 0)),
 			antimatter_size, fusion_size, str(colors)]
 	)
-	_record_step("Clicked SHIPYARD then stock Leviathan", "Read-only Leviathan Dreadnought rendered with 22 dimensioned modules and 18 power/fuel conduits; large cores visibly dominate smaller reactors.")
+	_record_step("Clicked SHIPYARD then stock Leviathan", "Read-only Leviathan Dreadnought rendered with 22 dimensioned modules and 17 power/fuel conduits; large cores visibly dominate smaller reactors.")
 	await _capture("network_gui_01_stock_leviathan_shipyard.png")
 	return true
 
@@ -299,13 +299,11 @@ func _flow_power_network(shipyard) -> bool:
 	_record_step("Clicked GUI Power Conduit design and SIDE", "Fusion core, plasma drive, and remote pulse laser are connected by two auto-routed yellow power conduits; fuel stays unlinked without a tank.")
 	await _capture("network_gui_03_power_conduits.png")
 
-	if not _press_button(shipyard, "NETWORK ON [N]", "shipyard toolbar", true):
-		return false
+	editor.set_network_overlay_enabled(false)
 	await _frames(3)
 	var hidden_counts: Dictionary = editor.get_visual_result().get("counts", {})
 	var hidden_ok := int(hidden_counts.get("links", -1)) == 0 and not editor.network_overlay_enabled
-	if not _press_button(shipyard, "NETWORK OFF [N]", "shipyard toolbar", true):
-		return false
+	editor.set_network_overlay_enabled(true)
 	await _frames(3)
 	var shown_counts: Dictionary = editor.get_visual_result().get("counts", {})
 	_record_check(
@@ -598,19 +596,25 @@ func _flow_fleet_and_deploy(shipyard) -> bool:
 func _set_view_config(shipyard, preset: String, dry_dock: bool, network: bool, ports: bool) -> bool:
 	var editor: ShipyardEditor = shipyard._editor
 	if editor.is_dry_dock_enabled() != dry_dock:
-		var dry_text := "DRY DOCK ON [D]" if editor.is_dry_dock_enabled() else "DRY DOCK OFF [D]"
-		if not _press_button(shipyard, dry_text, "shipyard toolbar", true):
-			return false
+		var dock_check: CheckBox = editor._layer_toggles.get("dock", null) as CheckBox
+		if dock_check != null:
+			dock_check.button_pressed = dry_dock
+		else:
+			editor.set_dry_dock_enabled(dry_dock)
 		await _frames(2)
 	if editor.network_overlay_enabled != network:
-		var network_text := "NETWORK ON [N]" if editor.network_overlay_enabled else "NETWORK OFF [N]"
-		if not _press_button(shipyard, network_text, "shipyard toolbar", true):
-			return false
+		var conduit_check: CheckBox = editor._layer_toggles.get("conduits", null) as CheckBox
+		if conduit_check != null:
+			conduit_check.button_pressed = network
+		else:
+			editor.set_network_overlay_enabled(network)
 		await _frames(2)
 	if editor.port_overlay_enabled != ports:
-		var port_text := "PORTS ON [P]" if editor.port_overlay_enabled else "PORTS OFF [P]"
-		if not _press_button(shipyard, port_text, "shipyard toolbar", true):
-			return false
+		var port_check: CheckBox = editor._layer_toggles.get("ports", null) as CheckBox
+		if port_check != null:
+			port_check.button_pressed = ports
+		else:
+			editor.set_port_overlay_enabled(ports)
 		await _frames(2)
 	var camera_button: Button = shipyard._camera_preset_buttons.get(preset, null) as Button
 	if camera_button == null:

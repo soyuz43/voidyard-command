@@ -193,6 +193,15 @@
       "clearance": "palette:ship.debug.grid"
     }
   },
+  "cutaway": {
+    "axes": ["x", "y", "z"],
+    "default_axis": "x",
+    "default_depth": 0.0,
+    "beyond_mode": "ghost",
+    "ghost_alpha": 0.18,
+    "ghost_color": "palette:ship.marker.muted",
+    "note": "View-only part-granularity cutaway: parts whose centroid is beyond the axis plane are hidden or ghosted per beyond_mode. Never mutates blueprints, stats, audit, or combat."
+  },
   "node_definition": {
     "dimensions": { "width": 0.3, "height": 0.3, "depth": 0.3 },
     "ports": [

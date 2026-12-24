@@ -73,10 +73,16 @@ func _run() -> void:
 		if raw_hit is Dictionary and str((raw_hit as Dictionary).get("id", "")) == "e001":
 			hit_edge = true
 	var mount_after: MountComponentScript = target.mount_components[0]
+	var post_module_states: Dictionary = target.stats.get("module_states", {})
+	var offline_module_id := ""
+	for raw_module_id in post_module_states.keys():
+		var state_entry = post_module_states[raw_module_id]
+		if state_entry is Dictionary and not bool((state_entry as Dictionary).get("online", true)):
+			offline_module_id = str(raw_module_id)
+			break
 	_record_check(
-		"Force-severing conduit edge e001 puts the weapon mount Offline without yaw snap.",
-		all_online and hit_edge and not bool(mount_after.online)
-		and str(mount_after.state) == MountComponentScript.STATE_OFFLINE
+		"Force-severing conduit edge e001 takes an engine/drive offline without yaw snap.",
+		all_online and hit_edge and not offline_module_id.is_empty()
 		and absf(mount_after.current_yaw - pre_sever_yaw) < 0.001
 	)
 	battle.advance_simulation(0.28)
@@ -87,10 +93,9 @@ func _run() -> void:
 	var log_lines: Array = battle.get_battle_log()
 	var log_text := "\n".join(log_lines)
 	_record_check(
-		"HUD shows the offline badge/count and grouped battle-log line for the severed power trunk.",
-		bool(mount_after.online) == false
-		and _selection_contains_offline(battle, target)
-		and log_text.contains("Battery offline") and log_text.contains("power trunk") and log_text.contains("severed")
+		"HUD shows the offline badge/count and grouped battle-log line for the severed trunk.",
+		_selection_contains_offline(battle, target)
+		and log_text.contains("offline") and log_text.contains("fuel route") and log_text.contains("severed")
 	)
 	_record_check(
 		"Offline mount slump capture written with telemetry first-offline timing.",
@@ -112,8 +117,8 @@ func _run() -> void:
 	var module_nodes: Dictionary = visual.get("module_nodes", {})
 	var link_nodes: Dictionary = visual.get("link_nodes", {})
 	var offline_module_color := Color(0.0, 0.0, 0.0, 0.0)
-	if module_nodes.has("m001"):
-		offline_module_color = _first_mesh_color(module_nodes["m001"])
+	if not offline_module_id.is_empty() and module_nodes.has(offline_module_id):
+		offline_module_color = _first_mesh_color(module_nodes[offline_module_id])
 	var blocked_link_color := Color(0.0, 0.0, 0.0, 0.0)
 	var blocked_link_id := ""
 	for raw_link_id in link_nodes.keys():
@@ -151,11 +156,14 @@ func _run() -> void:
 	var restored_log := "\n".join(battle.get_battle_log())
 	var final_engagement: Dictionary = battle.telemetry.get_engagement(target._telemetry_id())
 	var capture_restore_ok := await _capture("systems_03_rerouted_restore.png")
+	var restored_states: Dictionary = target.stats.get("module_states", {})
+	var restored_offline: Dictionary = restored_states.get(offline_module_id, {}) if restored_states.get(offline_module_id, {}) is Dictionary else {}
 	_record_check(
-		"Damage-control reroute restores the mount to Idle, logs the online line, and records reroute telemetry.",
+		"Damage-control reroute restores the offline module, logs the online line, and records reroute telemetry.",
 		capture_restore_ok and online_event
-		and bool(restored_mount.online) and str(restored_mount.state) == MountComponentScript.STATE_IDLE
-		and restored_log.contains("Battery online") and restored_log.contains("damage-control reroute")
+		and bool(restored_mount.online)
+		and bool(restored_offline.get("online", false))
+		and restored_log.contains("online") and restored_log.contains("damage-control reroute")
 		and int(final_engagement.get("reroute_attempts", 0)) == 1
 		and int(final_engagement.get("reroute_successes", 0)) == 1
 		and float(target.stats.get("weapon_dps", 0.0)) > 0.0

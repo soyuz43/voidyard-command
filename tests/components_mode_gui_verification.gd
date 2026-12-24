@@ -69,6 +69,11 @@ func _run() -> void:
 	var camera: ShipyardCamera = editor._camera
 	var visual := editor.get_visual_result()
 	var panel_nodes: Dictionary = visual.get("panel_nodes", {})
+	var visible_panels := 0
+	for raw_panel_id in panel_nodes.keys():
+		var panel_holder = panel_nodes[raw_panel_id]
+		if panel_holder is Node3D and (panel_holder as Node3D).visible and not bool((panel_holder as Node3D).get_meta("part_hidden", false)):
+			visible_panels += 1
 	var module_nodes: Dictionary = visual.get("module_nodes", {})
 	var link_nodes: Dictionary = visual.get("link_nodes", {})
 	var ghost_count := 0
@@ -101,8 +106,8 @@ func _run() -> void:
 	)
 	_record_check(
 		"Components view hides shell panels and silhouette",
-		panel_nodes.is_empty() and visual.get("silhouette_node", null) == null,
-		"panels=%d silhouette=%s" % [panel_nodes.size(), str(visual.get("silhouette_node", null))]
+		visible_panels == 0 and editor.get_shell_mode() == ShipyardEditor.SHELL_HIDDEN and visual.get("silhouette_node", null) == null,
+		"visible_panels=%d/%d shell=%s silhouette=%s" % [visible_panels, panel_nodes.size(), editor.get_shell_mode(), str(visual.get("silhouette_node", null))]
 	)
 	_record_check(
 		"Components view ghosts external modules and keeps internal modules solid",
@@ -324,12 +329,23 @@ func _run() -> void:
 		shipyard._refresh_interior_audit()
 		await _frames(3)
 		var reroute_available: bool = shipyard._interior_reroute_button.visible and not shipyard._interior_reroute_button.disabled
+		var pre_apply_bp := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding)
+		var pre_apply_rev := editor.get_document_revision()
 		shipyard._interior_reroute_button.pressed.emit()
-		await _frames(5)
+		await _frames(3)
+		var modal_opened: bool = shipyard._modal != null and shipyard._modal.is_open() and str(shipyard._modal._title_label.text) == "BULK REROUTE PREVIEW"
+		var summary_line := str(shipyard._modal._message_label.text) if shipyard._modal != null else ""
+		var pre_apply_unchanged := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) == pre_apply_bp and editor.get_document_revision() == pre_apply_rev
+		if modal_opened:
+			_apply_bulk_modal(shipyard, "APPLY REROUTE")
+			await _frames(5)
 		_record_check(
-			"REROUTE AUTO CONDUITS action runs on the editable design",
-			reroute_available and (shipyard._status_label.text.contains("Rerouted") or shipyard._status_label.text.contains("No auto-routed")),
-			"available=%s status=%s" % [str(reroute_available), shipyard._status_label.text]
+			"REROUTE AUTO CONDUITS opens a pre-apply summary modal and applies as one step",
+			reroute_available and modal_opened and pre_apply_unchanged
+				and summary_line.contains("re-routed") and summary_line.contains("still cross modules")
+				and not shipyard._modal.is_open()
+				and (shipyard._status_label.text.contains("Rerouted") or shipyard._status_label.text.contains("No auto-routed")),
+			"available=%s modal=%s unchanged=%s status=%s" % [str(reroute_available), str(modal_opened), str(pre_apply_unchanged), shipyard._status_label.text]
 		)
 
 	shipyard._components_button.button_pressed = false
@@ -357,6 +373,15 @@ func _run() -> void:
 	_record_step("Toggled components off", "Exterior shell, camera framing, and materials returned; audit panel returned to its prompt.")
 	await _capture("components_06_exterior_restored.png")
 	await _finish(0)
+
+func _apply_bulk_modal(shipyard, label: String) -> bool:
+	if shipyard._modal == null or shipyard._modal._button_row == null:
+		return false
+	for child in shipyard._modal._button_row.get_children():
+		if child is Button and str((child as Button).text) == label:
+			(child as Button).pressed.emit()
+			return true
+	return false
 
 func _contains(raw_values, needle: String) -> bool:
 	if needle.is_empty() or not (raw_values is Array):

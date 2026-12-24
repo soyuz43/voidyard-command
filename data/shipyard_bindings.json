@@ -1,0 +1,229 @@
+{
+  "schema_version": 1,
+  "context": "shipyard",
+  "notes": "Single source of truth for shipyard input bindings. Key/mouse combinations must be unique (shipyard_bindings smoke test asserts no collisions). Q/E roll was removed in 0.18.0; roll lives on the view triad ring.",
+  "actions": [
+    {
+      "id": "camera.orbit_rmb",
+      "label": "Orbit camera (alternate)",
+      "bindings": [
+        {"kind": "mouse", "button": "MOUSE_BUTTON_RIGHT", "gesture": "drag", "modifiers": []}
+      ]
+    },
+    {
+      "id": "camera.orbit_mmb",
+      "label": "Orbit camera",
+      "bindings": [
+        {"kind": "mouse", "button": "MOUSE_BUTTON_MIDDLE", "gesture": "drag", "modifiers": []}
+      ]
+    },
+    {
+      "id": "camera.pan_shift_drag",
+      "label": "Pan camera (shift drag alias)",
+      "bindings": [
+        {"kind": "mouse", "button": "MOUSE_BUTTON_LEFT", "gesture": "drag", "modifiers": ["shift"]},
+        {"kind": "mouse", "button": "MOUSE_BUTTON_MIDDLE", "gesture": "drag", "modifiers": ["shift"]},
+        {"kind": "mouse", "button": "MOUSE_BUTTON_RIGHT", "gesture": "drag", "modifiers": ["shift"]}
+      ]
+    },
+    {
+      "id": "camera.pan_alt_left",
+      "label": "Pan camera (alt-left alias)",
+      "bindings": [
+        {"kind": "mouse", "button": "MOUSE_BUTTON_LEFT", "gesture": "drag", "modifiers": ["alt"]},
+        {"kind": "mouse", "button": "MOUSE_BUTTON_MIDDLE", "gesture": "drag", "modifiers": ["alt"]},
+        {"kind": "mouse", "button": "MOUSE_BUTTON_RIGHT", "gesture": "drag", "modifiers": ["alt"]}
+      ]
+    },
+    {
+      "id": "camera.zoom_wheel",
+      "label": "Zoom camera",
+      "bindings": [
+        {"kind": "mouse", "button": "MOUSE_BUTTON_WHEEL", "gesture": "wheel", "modifiers": []}
+      ]
+    },
+    {
+      "id": "placement.depth_wheel",
+      "label": "Placement depth (RMB + wheel)",
+      "bindings": [
+        {"kind": "mouse", "button": "MOUSE_BUTTON_RIGHT", "gesture": "wheel", "modifiers": []}
+      ]
+    },
+    {
+      "id": "placement.depth_step",
+      "label": "Placement depth step",
+      "bindings": [
+        {"kind": "key", "key": "KEY_BRACKETLEFT", "modifiers": []},
+        {"kind": "key", "key": "KEY_BRACKETRIGHT", "modifiers": []}
+      ]
+    },
+    {
+      "id": "camera.roll_triad",
+      "label": "Roll camera (view triad ring)",
+      "bindings": [
+        {"kind": "widget", "control": "triad_ring", "gesture": "drag"}
+      ]
+    },
+    {
+      "id": "camera.face_top",
+      "label": "TOP preset (view triad face)",
+      "bindings": [
+        {"kind": "widget", "control": "triad_top", "gesture": "click"}
+      ]
+    },
+    {
+      "id": "camera.face_side",
+      "label": "SIDE preset (view triad face)",
+      "bindings": [
+        {"kind": "widget", "control": "triad_side", "gesture": "click"}
+      ]
+    },
+    {
+      "id": "camera.face_front",
+      "label": "FRONT preset (view triad face)",
+      "bindings": [
+        {"kind": "widget", "control": "triad_front", "gesture": "click"}
+      ]
+    },
+    {
+      "id": "camera.hero_reset",
+      "label": "HERO reset (view triad double-click)",
+      "bindings": [
+        {"kind": "widget", "control": "triad", "gesture": "double_click"}
+      ]
+    },
+    {
+      "id": "tool.select",
+      "label": "Select tool",
+      "tool": "select",
+      "bindings": [{"kind": "key", "key": "KEY_1", "modifiers": []}]
+    },
+    {
+      "id": "tool.node",
+      "label": "Place node tool",
+      "tool": "node",
+      "bindings": [{"kind": "key", "key": "KEY_2", "modifiers": []}]
+    },
+    {
+      "id": "tool.edge",
+      "label": "Draw edge tool",
+      "tool": "edge",
+      "bindings": [{"kind": "key", "key": "KEY_3", "modifiers": []}]
+    },
+    {
+      "id": "tool.panel",
+      "label": "Plate edge tool",
+      "tool": "panel",
+      "bindings": [{"kind": "key", "key": "KEY_4", "modifiers": []}]
+    },
+    {
+      "id": "tool.module",
+      "label": "Mount module tool",
+      "tool": "module",
+      "bindings": [{"kind": "key", "key": "KEY_5", "modifiers": []}]
+    },
+    {
+      "id": "tool.link",
+      "label": "Link ports tool",
+      "tool": "link",
+      "bindings": [{"kind": "key", "key": "KEY_6", "modifiers": []}]
+    },
+    {
+      "id": "tool.delete",
+      "label": "Delete tool",
+      "tool": "delete",
+      "bindings": [{"kind": "key", "key": "KEY_7", "modifiers": []}]
+    },
+    {
+      "id": "view.components",
+      "label": "Toggle COMPONENTS workspace",
+      "bindings": [{"kind": "key", "key": "KEY_I", "modifiers": []}]
+    },
+    {
+      "id": "view.silhouette",
+      "label": "Toggle silhouette layer",
+      "bindings": [{"kind": "key", "key": "KEY_H", "modifiers": []}]
+    },
+    {
+      "id": "view.network",
+      "label": "Toggle conduits layer",
+      "bindings": [{"kind": "key", "key": "KEY_N", "modifiers": []}]
+    },
+    {
+      "id": "view.ports",
+      "label": "Toggle ports layer",
+      "bindings": [{"kind": "key", "key": "KEY_P", "modifiers": []}]
+    },
+    {
+      "id": "view.debug",
+      "label": "Toggle debug overlay",
+      "bindings": [{"kind": "key", "key": "KEY_F3", "modifiers": []}]
+    },
+    {
+      "id": "view.dock",
+      "label": "Toggle dock layer",
+      "bindings": [{"kind": "key", "key": "KEY_D", "modifiers": []}]
+    },
+    {
+      "id": "view.explode",
+      "label": "Toggle pointer explosion",
+      "bindings": [{"kind": "key", "key": "KEY_E", "modifiers": []}]
+    },
+    {
+      "id": "camera.fit",
+      "label": "Fit camera",
+      "bindings": [{"kind": "key", "key": "KEY_F", "modifiers": []}]
+    },
+    {
+      "id": "edit.undo",
+      "label": "Undo",
+      "bindings": [{"kind": "key", "key": "KEY_Z", "modifiers": ["ctrl"]}]
+    },
+    {
+      "id": "edit.redo",
+      "label": "Redo",
+      "bindings": [
+        {"kind": "key", "key": "KEY_Z", "modifiers": ["ctrl", "shift"]},
+        {"kind": "key", "key": "KEY_Y", "modifiers": ["ctrl"]}
+      ]
+    },
+    {
+      "id": "edit.duplicate",
+      "label": "Duplicate selected part or design",
+      "bindings": [{"kind": "key", "key": "KEY_D", "modifiers": ["ctrl"]}]
+    },
+    {
+      "id": "edit.duplicate_design",
+      "label": "Duplicate design",
+      "bindings": [{"kind": "key", "key": "KEY_D", "modifiers": ["ctrl", "shift"]}]
+    },
+    {
+      "id": "edit.save",
+      "label": "Save design",
+      "bindings": [{"kind": "key", "key": "KEY_S", "modifiers": ["ctrl"]}]
+    },
+    {
+      "id": "edit.search",
+      "label": "Focus parts search",
+      "bindings": [{"kind": "key", "key": "KEY_F", "modifiers": ["ctrl"]}]
+    },
+    {
+      "id": "edit.rename",
+      "label": "Rename design",
+      "bindings": [{"kind": "key", "key": "KEY_F2", "modifiers": []}]
+    },
+    {
+      "id": "edit.delete",
+      "label": "Delete selection",
+      "bindings": [
+        {"kind": "key", "key": "KEY_DELETE", "modifiers": []},
+        {"kind": "key", "key": "KEY_BACKSPACE", "modifiers": []}
+      ]
+    },
+    {
+      "id": "edit.cancel",
+      "label": "Cancel tool or prompt",
+      "bindings": [{"kind": "key", "key": "KEY_ESCAPE", "modifiers": []}]
+    }
+  ]
+}

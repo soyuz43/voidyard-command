@@ -147,14 +147,18 @@ func roll_by(angle: float) -> void:
 	if absf(angle) <= 0.000001:
 		return
 	roll = wrapf(roll + angle, -PI, PI)
-	preset = "custom"
 	_fit_active = false
 	update_camera_transform()
 	view_changed.emit(preset)
 
+func get_roll_sensitivity() -> float:
+	return maxf(DryDockBuilderScript.config_float(_settings, "roll_sensitivity", "dry_dock.camera"), 0.0001)
+
+func roll_from_drag(delta_pixels: float) -> void:
+	roll_by(delta_pixels * get_roll_sensitivity())
+
 func set_roll(angle: float) -> void:
 	roll = wrapf(angle, -PI, PI)
-	preset = "custom"
 	_fit_active = false
 	update_camera_transform()
 	view_changed.emit(preset)

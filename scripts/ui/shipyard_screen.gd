@@ -8,6 +8,9 @@ signal menu_requested
 const HullTemplateGeneratorScript = preload("res://scripts/shipbuilding/hull_template_generator.gd")
 const ChangePreviewScript = preload("res://scripts/shipbuilding/change_preview.gd")
 const InteriorWorkOrdersScript = preload("res://scripts/shipbuilding/interior_work_orders.gd")
+const ShipyardBindingsScript = preload("res://scripts/shipbuilding/binding_table.gd")
+const BulkReroutePreviewScript = preload("res://scripts/shipbuilding/bulk_reroute_preview.gd")
+const WorkspaceStateScript = preload("res://scripts/shipbuilding/workspace_state.gd")
 
 const STAT_DEFINITIONS := [
 	["mass", "Total Mass"], ["edge_mass", "Girder Mass"], ["panel_mass", "Panel Mass"],
@@ -127,6 +130,19 @@ var _network_button: Button
 var _port_button: Button
 var _silhouette_button: Button
 var _components_button: Button
+var _build_tab_button: Button
+var _left_panel: PanelContainer
+var _right_panel: PanelContainer
+var _left_content: VBoxContainer
+var _right_content: VBoxContainer
+var _left_collapse_button: Button
+var _right_collapse_button: Button
+var _left_collapsed: bool = false
+var _right_collapsed: bool = false
+var _bindings_table: Dictionary = {}
+var _persisting_workspace: bool = false
+var _workspace_save_queued: bool = false
+var _last_layer_filter_signature: String = ""
 var _interior_audit_panel: PanelContainer
 var _interior_audit_summary_label: Label
 var _interior_audit_list: VBoxContainer
@@ -193,6 +209,7 @@ var _cancel_placement_button: Button
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_bindings_table = ShipyardBindingsScript.load_table()
 	_build_ui()
 	if not Catalog.hull_order.is_empty():
 		var initial_id := RosterStore.get_last_design_id()
@@ -292,10 +309,24 @@ func _build_left_panel(body: HBoxContainer) -> void:
 	var panel := PanelContainer.new()
 	panel.custom_minimum_size.x = 310
 	body.add_child(panel)
+	_left_panel = panel
+	var outer := VBoxContainer.new()
+	outer.add_theme_constant_override("separation", 4)
+	panel.add_child(outer)
+	var header_row := HBoxContainer.new()
+	header_row.add_theme_constant_override("separation", 4)
+	outer.add_child(header_row)
+	var header_label := _make_section_label("DESIGNS")
+	header_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header_row.add_child(header_label)
+	_left_collapse_button = _make_small_button("<", _on_left_collapse_pressed)
+	_left_collapse_button.custom_minimum_size.x = 28
+	_left_collapse_button.tooltip_text = "Collapse or expand the designs/controls panel."
+	header_row.add_child(_left_collapse_button)
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 7)
-	panel.add_child(vbox)
-	vbox.add_child(_make_section_label("DESIGNS"))
+	outer.add_child(vbox)
+	_left_content = vbox
 	var design_actions := HBoxContainer.new()
 	design_actions.add_theme_constant_override("separation", 6)
 	vbox.add_child(design_actions)
@@ -413,7 +444,7 @@ func _build_left_panel(body: HBoxContainer) -> void:
 	_module_controls.add_child(_make_field_label("Mount Normal"))
 	_module_controls.add_child(_normal_option)
 	var hint := _make_wrapped_label(
-		"Tools: 1 Select, 2 Joint, 3 Girder, 4 Plate, 5 Mount, 6 Link, 7 Delete\nOrbit: RMB / MMB drag  |  Pan: Shift+drag or Alt+LMB  |  Roll: Ctrl+RMB/MMB or Q/E (components)\nDepth: RMB + Wheel or [ / ]  |  Fit: F  |  Dry Dock: D\nComponents: I  |  Find part: Ctrl+F  |  Undo: Ctrl+Z  |  Redo: Ctrl+Y",
+		"Tools: 1 Select, 2 Joint, 3 Girder, 4 Plate, 5 Mount, 6 Link, 7 Delete\nOrbit: MMB drag (RMB drag alternate)  |  Pan: Shift+drag or Alt+LMB  |  Roll: view triad ring\nDepth: RMB + Wheel or [ / ]  |  Fit: F  |  Dock: D  |  Explode: E\nComponents: I  |  Find part: Ctrl+F  |  Undo: Ctrl+Z  |  Redo: Ctrl+Y",
 		11, UiKit.COL_MUTED
 	)
 	controls.add_child(hint)
@@ -761,6 +792,12 @@ func _build_center_panel(body: HBoxContainer) -> void:
 	toolbar.add_theme_constant_override("h_separation", 5)
 	toolbar.add_theme_constant_override("v_separation", 5)
 	center.add_child(toolbar)
+	_build_tab_button = Button.new()
+	_build_tab_button.text = "BUILD"
+	_build_tab_button.toggle_mode = true
+	_build_tab_button.tooltip_text = "BUILD workspace: exterior shell, structure, and construction tools."
+	_build_tab_button.pressed.connect(_on_build_tab_pressed)
+	toolbar.add_child(_build_tab_button)
 	var group := ButtonGroup.new()
 	for tool in ShipyardEditor.TOOL_LABELS.keys():
 		var button := Button.new()
@@ -785,30 +822,13 @@ func _build_center_panel(body: HBoxContainer) -> void:
 	toolbar.add_child(_redo_button)
 	_debug_button = Button.new()
 	_debug_button.text = "DEBUG OFF"
+	_debug_button.tooltip_text = "Toggle the full F3 diagnostic overlay (grid, normals, labels, thrust arrows, stress)."
 	_debug_button.pressed.connect(_on_debug_pressed)
 	toolbar.add_child(_debug_button)
-	_network_button = Button.new()
-	_network_button.text = "NETWORK OFF [N]"
-	_network_button.toggle_mode = true
-	_network_button.tooltip_text = "Toggle power and fuel conduit rendering (N)."
-	_network_button.pressed.connect(_on_network_pressed)
-	toolbar.add_child(_network_button)
-	_port_button = Button.new()
-	_port_button.text = "PORTS OFF [P]"
-	_port_button.toggle_mode = true
-	_port_button.tooltip_text = "Toggle mounting-port markers on all parts (P). Hover and selection reveal ports regardless."
-	_port_button.pressed.connect(_on_port_pressed)
-	toolbar.add_child(_port_button)
-	_silhouette_button = Button.new()
-	_silhouette_button.text = "SILHOUETTE [H]"
-	_silhouette_button.toggle_mode = true
-	_silhouette_button.tooltip_text = "Toggle the filled hull-silhouette view (H). Skeleton view is the default for editing."
-	_silhouette_button.pressed.connect(_on_silhouette_pressed)
-	toolbar.add_child(_silhouette_button)
 	_components_button = Button.new()
 	_components_button.text = "COMPONENTS [I]"
 	_components_button.toggle_mode = true
-	_components_button.tooltip_text = "Switch between EXTERIOR and COMPONENTS views (I). Components view hides the hull shell, ghosts external modules, shows full-strength conduits, and runs the interior clearance audit."
+	_components_button.tooltip_text = "Switch to the COMPONENTS workspace (I): interior audit, work orders, relocation, and layers."
 	_components_button.toggled.connect(_on_components_toggled)
 	toolbar.add_child(_components_button)
 	_explode_checkbox = CheckBox.new()
@@ -841,11 +861,6 @@ func _build_center_panel(body: HBoxContainer) -> void:
 	var fit_button := _make_small_button("FIT [F]", _on_fit_camera_pressed)
 	fit_button.tooltip_text = "Fit the ship and dry dock together in the viewport (F)."
 	toolbar.add_child(fit_button)
-	_dry_dock_button = Button.new()
-	_dry_dock_button.text = "DRY DOCK ON [D]"
-	_dry_dock_button.tooltip_text = "Toggle the procedural dry-dock cradle (D)."
-	_dry_dock_button.pressed.connect(_on_dry_dock_pressed)
-	toolbar.add_child(_dry_dock_button)
 	_sound_button = _make_small_button(_sound_button_text(), _on_sound_toggled)
 	_sound_button.tooltip_text = "Mute or enable procedural build UI sounds on the UI bus."
 	toolbar.add_child(_sound_button)
@@ -886,6 +901,8 @@ func _build_center_panel(body: HBoxContainer) -> void:
 	_editor.view_layout_changed.connect(_on_view_layout_changed)
 	_editor.audit_changed.connect(_on_audit_changed)
 	_editor.audit_marker_clicked.connect(_on_audit_marker_clicked)
+	_editor.layer_state_changed.connect(_on_layer_state_changed)
+	_editor.camera_state_changed.connect(_on_camera_state_changed)
 	var footer := HBoxContainer.new()
 	footer.add_theme_constant_override("separation", 10)
 	center.add_child(footer)
@@ -927,10 +944,24 @@ func _build_right_panel(body: HBoxContainer) -> void:
 	var panel := PanelContainer.new()
 	panel.custom_minimum_size.x = 310
 	body.add_child(panel)
+	_right_panel = panel
+	var outer := VBoxContainer.new()
+	outer.add_theme_constant_override("separation", 4)
+	panel.add_child(outer)
+	var header_row := HBoxContainer.new()
+	header_row.add_theme_constant_override("separation", 4)
+	outer.add_child(header_row)
+	var header_label := _make_section_label("BLUEPRINT IDENTITY")
+	header_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header_row.add_child(header_label)
+	_right_collapse_button = _make_small_button(">", _on_right_collapse_pressed)
+	_right_collapse_button.custom_minimum_size.x = 28
+	_right_collapse_button.tooltip_text = "Collapse or expand the blueprint/audit panel."
+	header_row.add_child(_right_collapse_button)
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 7)
-	panel.add_child(vbox)
-	vbox.add_child(_make_section_label("BLUEPRINT IDENTITY"))
+	outer.add_child(vbox)
+	_right_content = vbox
 	_name_edit = LineEdit.new()
 	_name_edit.placeholder_text = "Design name"
 	_name_edit.max_length = 42
@@ -2056,7 +2087,7 @@ func _on_network_pressed() -> void:
 		return
 	_editor.toggle_network_overlay()
 	_sync_overlay_buttons()
-	_status_label.text = "Power/fuel network overlay: %s." % ("ON" if _editor.network_overlay_enabled else "OFF")
+	_status_label.text = "Conduits layer: %s." % ("ON" if _editor.network_overlay_enabled else "OFF")
 	_status_label.add_theme_color_override("font_color", UiKit.COL_ACCENT)
 
 func _on_port_pressed() -> void:
@@ -2064,26 +2095,29 @@ func _on_port_pressed() -> void:
 		return
 	_editor.toggle_port_overlay()
 	_sync_overlay_buttons()
-	_status_label.text = "Port marker overlay: %s." % ("ON" if _editor.port_overlay_enabled else "OFF")
+	_status_label.text = "Ports layer: %s." % ("ON" if _editor.port_overlay_enabled else "OFF")
 	_status_label.add_theme_color_override("font_color", UiKit.COL_ACCENT)
 
 func _sync_overlay_buttons() -> void:
 	if _editor == null:
 		return
-	if _network_button != null:
-		_network_button.set_pressed_no_signal(_editor.network_overlay_enabled)
-		_network_button.text = "NETWORK ON [N]" if _editor.network_overlay_enabled else "NETWORK OFF [N]"
-	if _port_button != null:
-		_port_button.set_pressed_no_signal(_editor.port_overlay_enabled)
-		_port_button.text = "PORTS ON [P]" if _editor.port_overlay_enabled else "PORTS OFF [P]"
+	_editor._sync_layer_controls()
 	_sync_components_button()
 
 func _sync_components_button() -> void:
-	if _components_button == null or _editor == null:
+	if _editor == null:
 		return
 	var components_mode := _editor.is_components_mode()
-	_components_button.set_pressed_no_signal(components_mode)
-	_components_button.text = "COMPONENTS ON [I]" if components_mode else "COMPONENTS [I]"
+	if _components_button != null:
+		_components_button.set_pressed_no_signal(components_mode)
+		_components_button.text = "COMPONENTS ON [I]" if components_mode else "COMPONENTS [I]"
+	if _build_tab_button != null:
+		_build_tab_button.set_pressed_no_signal(not components_mode)
+
+func _on_build_tab_pressed() -> void:
+	if _syncing_ui or _editor == null:
+		return
+	_editor.set_view_mode(ShipyardEditor.VIEW_EXTERIOR)
 
 func _on_components_toggled(pressed: bool) -> void:
 	if _syncing_ui or _editor == null:
@@ -2096,14 +2130,107 @@ func _on_view_layout_changed(mode: String) -> void:
 	_refresh_interior_audit()
 	_update_contextual_controls()
 	if mode == ShipyardEditor.VIEW_COMPONENTS:
-		_status_label.text = "COMPONENTS view: shell hidden, external modules ghosted, conduits highlighted. RMB orbit | Ctrl+RMB or Q/E roll."
+		_status_label.text = "COMPONENTS workspace: audit, work orders, relocation and layers. MMB drag orbit | view triad ring rolls | Wheel zoom."
 		_status_label.add_theme_color_override("font_color", UiKit.COL_ACCENT)
 		if _placement_feedback_label != null:
-			_placement_feedback_label.text = "Direct inspection: auto-routing avoids module footprints and opposite-resource channels when clear paths exist. RELOCATE a module to trade interior clearance against structural rigidity; findings mark remaining conflicts and missing service access."
+			_placement_feedback_label.text = "Direct inspection: switch Shell modes in the layers strip (Cutaway peels the hull), lay conduit/work-order filters, and RELOCATE a module to trade interior clearance against structural rigidity."
 			_placement_feedback_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
 	else:
-		_status_label.text = "EXTERIOR view restored."
+		_status_label.text = "BUILD workspace restored."
 		_status_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
+	_persist_workspace_state()
+
+func _on_layer_state_changed(state: Dictionary) -> void:
+	var filter_signature := "%s|%s" % [str(bool(state.get("markers", true))), JSON.stringify(state.get("marker_rule_filters", {}))]
+	if filter_signature != _last_layer_filter_signature:
+		_last_layer_filter_signature = filter_signature
+		_refresh_interior_audit()
+	_persist_workspace_state()
+
+func _on_camera_state_changed(_state: Dictionary) -> void:
+	_persist_workspace_state()
+
+func _workspace_snapshot() -> Dictionary:
+	if _editor == null:
+		return {}
+	var prefs := RosterStore.get_workspace_prefs()
+	prefs["active_tab"] = "components" if _editor.is_components_mode() else "build"
+	prefs["layers"] = _editor.get_layer_state()
+	prefs["camera_preset"] = _editor.get_camera_preset()
+	prefs["camera_roll"] = _editor._camera.roll if _editor._camera != null else 0.0
+	prefs["panel_collapsed"] = {"left": _left_collapsed, "right": _right_collapsed}
+	return prefs
+
+func _persist_workspace_state() -> void:
+	if _persisting_workspace or _editor == null:
+		return
+	var snapshot := _workspace_snapshot()
+	if snapshot.is_empty():
+		return
+	_persisting_workspace = true
+	RosterStore.set_shipyard_view_prefs(snapshot, false)
+	if not _workspace_save_queued:
+		_workspace_save_queued = true
+		call_deferred("_flush_workspace_save")
+	_persisting_workspace = false
+
+func _flush_workspace_save() -> void:
+	_workspace_save_queued = false
+	RosterStore.save_session()
+
+func _apply_workspace_state() -> void:
+	if _editor == null:
+		return
+	var prefs := RosterStore.get_workspace_prefs()
+	_persisting_workspace = true
+	var active_tab := str(prefs.get("active_tab", "build"))
+	var want_components := active_tab == "components"
+	if _editor.is_components_mode() != want_components:
+		_editor.set_view_mode(ShipyardEditor.VIEW_COMPONENTS if want_components else ShipyardEditor.VIEW_EXTERIOR)
+	if prefs.get("layers", {}) is Dictionary:
+		_editor.set_layer_state(prefs.get("layers", {}))
+	var panel_prefs: Dictionary = prefs.get("panel_collapsed", {}) if prefs.get("panel_collapsed", {}) is Dictionary else {}
+	_set_left_collapsed(bool(panel_prefs.get("left", false)))
+	_set_right_collapsed(bool(panel_prefs.get("right", false)))
+	var preset := str(prefs.get("camera_preset", "hero"))
+	var roll := float(prefs.get("camera_roll", 0.0))
+	if _editor._camera != null:
+		if ["hero", "top", "side", "front"].has(preset):
+			_editor.set_camera_preset(preset)
+		else:
+			_editor.set_camera_preset("hero")
+		if absf(roll) > 0.00001:
+			_editor._camera.set_roll(roll)
+	_sync_components_button()
+	_sync_view_controls()
+	_refresh_interior_audit()
+	_persisting_workspace = false
+
+func _on_left_collapse_pressed() -> void:
+	_set_left_collapsed(not _left_collapsed)
+	_persist_workspace_state()
+
+func _on_right_collapse_pressed() -> void:
+	_set_right_collapsed(not _right_collapsed)
+	_persist_workspace_state()
+
+func _set_left_collapsed(collapsed: bool) -> void:
+	_left_collapsed = collapsed
+	if _left_content != null:
+		_left_content.visible = not collapsed
+	if _left_panel != null:
+		_left_panel.custom_minimum_size.x = 42 if collapsed else 310
+	if _left_collapse_button != null:
+		_left_collapse_button.text = ">" if collapsed else "<"
+
+func _set_right_collapsed(collapsed: bool) -> void:
+	_right_collapsed = collapsed
+	if _right_content != null:
+		_right_content.visible = not collapsed
+	if _right_panel != null:
+		_right_panel.custom_minimum_size.x = 42 if collapsed else 310
+	if _right_collapse_button != null:
+		_right_collapse_button.text = "<" if collapsed else ">"
 
 func _on_audit_changed(_report: Dictionary) -> void:
 	_refresh_interior_audit()
@@ -2128,7 +2255,8 @@ func _refresh_interior_audit() -> void:
 			_reset_change_preview()
 		_refresh_change_preview()
 		return
-	var report: Dictionary = _editor.get_audit_report()
+	var raw_report: Dictionary = _editor.get_audit_report()
+	var report: Dictionary = WorkspaceStateScript.filter_audit_report(raw_report, _editor.get_marker_rule_filters())
 	var ack_keys: Array = RosterStore.get_acknowledged_findings(_current_design_id) if not _current_design_id.is_empty() else []
 	var order_set: Dictionary = InteriorWorkOrdersScript.build(report, ack_keys, Catalog.shipbuilding, Catalog.components)
 	_work_order_set = order_set
@@ -2359,16 +2487,41 @@ func _on_work_order_restore_pressed(order: Dictionary) -> void:
 func _on_reroute_conduits_pressed() -> void:
 	if _editor == null:
 		return
-	var result: Dictionary = _editor.reroute_auto_links()
+	var preview: Dictionary = _editor.preview_reroute_auto_links()
+	if not bool(preview.get("ok", false)) or int(preview.get("rerouted", 0)) <= 0:
+		_status_label.text = "No auto-routed conduits needed re-routing."
+		_status_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
+		return
+	if _modal == null:
+		return
+	var options: Array[Dictionary] = [
+		{"id": "cancel", "label": "CANCEL"},
+		{"id": "confirm", "label": "APPLY REROUTE", "primary": true}
+	]
+	_modal.open_options(
+		"BULK REROUTE PREVIEW",
+		BulkReroutePreviewScript.format_modal_message(preview),
+		options,
+		_on_bulk_reroute_choice.bind(preview)
+	)
+
+func _on_bulk_reroute_choice(option_id: String, preview: Dictionary) -> void:
+	if _editor == null:
+		return
+	if option_id != "confirm":
+		_status_label.text = "Bulk reroute cancelled; blueprint unchanged."
+		_status_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
+		return
+	var result: Dictionary = _editor.apply_reroute_preview(preview)
 	if bool(result.get("ok", false)):
 		var rerouted := int(result.get("rerouted", 0))
 		var fallback := int(result.get("fallback", 0))
 		var failed := int(result.get("failed", 0))
-		_status_label.text = "Rerouted %d auto conduit%s; %d kept a module fallback, %d failed." % [
-			rerouted, "" if rerouted == 1 else "s", fallback, failed]
+		_status_label.text = str(result.get("message", "Rerouted %d auto conduit%s; %d kept a module fallback, %d failed." % [
+			rerouted, "" if rerouted == 1 else "s", fallback, failed]))
 		_status_label.add_theme_color_override("font_color", UiKit.COL_WARN if fallback > 0 or failed > 0 else UiKit.COL_GOOD)
 	else:
-		_status_label.text = "No auto-routed conduits needed re-routing."
+		_status_label.text = str(result.get("message", "No auto-routed conduits needed re-routing."))
 		_status_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
 	_refresh_interior_audit()
 
@@ -2393,10 +2546,10 @@ func _on_silhouette_pressed() -> void:
 	_sync_silhouette_button()
 
 func _sync_silhouette_button() -> void:
-	if _silhouette_button == null or _editor == null:
+	if _editor == null:
 		return
-	_silhouette_button.set_pressed_no_signal(_editor.silhouette_enabled)
-	_silhouette_button.text = "SILHOUETTE ON [H]" if _editor.silhouette_enabled else "SILHOUETTE [H]"
+	if _editor != null:
+		_editor._sync_layer_controls()
 
 func _apply_view_preferences(volumetric_design: bool) -> void:
 	if _editor == null:
@@ -2407,6 +2560,7 @@ func _apply_view_preferences(volumetric_design: bool) -> void:
 	_editor.set_explode_enabled(explode_enabled)
 	_editor.set_explode_amount(explode)
 	_sync_view_controls()
+	_apply_workspace_state()
 
 func _sync_view_controls() -> void:
 	if _editor == null:
@@ -2464,9 +2618,9 @@ func _on_dry_dock_pressed() -> void:
 	_sync_dry_dock_button()
 
 func _sync_dry_dock_button() -> void:
-	if _dry_dock_button == null or _editor == null:
+	if _editor == null:
 		return
-	_dry_dock_button.text = "DRY DOCK ON [D]" if _editor.is_dry_dock_enabled() else "DRY DOCK OFF [D]"
+	_editor._sync_layer_controls()
 
 func _on_name_changed(new_text: String) -> void:
 	if _syncing_ui or _design == null or _is_stock_design_active():
@@ -3038,6 +3192,17 @@ func _sync_sound_button() -> void:
 	if _sound_button != null:
 		_sound_button.text = _sound_button_text()
 
+func _key_action(key_event: InputEventKey) -> String:
+	if _bindings_table.is_empty():
+		_bindings_table = ShipyardBindingsScript.load_table()
+	return ShipyardBindingsScript.action_for_key(
+		_bindings_table,
+		key_event.keycode,
+		key_event.ctrl_pressed,
+		key_event.shift_pressed,
+		key_event.alt_pressed
+	)
+
 func _unhandled_key_input(event: InputEvent) -> void:
 	if _modal != null and _modal.is_open():
 		return
@@ -3059,87 +3224,69 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			_sync_parts_tray_selection()
 			get_viewport().set_input_as_handled()
 		return
-	if key_event.keycode == KEY_ESCAPE:
-		if _editor != null and _editor.active_tool != ShipyardEditor.TOOL_SELECT:
-			_editor.cancel_placement()
-			_sync_tool_buttons()
-			_update_contextual_controls()
-			_status_label.text = "Placement cancelled. Select mode restored."
-			_status_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
-		else:
-			_on_menu_pressed()
-		get_viewport().set_input_as_handled()
-	elif key_event.ctrl_pressed and key_event.keycode == KEY_S:
-		_on_save_pressed()
-		get_viewport().set_input_as_handled()
-	elif key_event.ctrl_pressed and key_event.keycode == KEY_F:
-		if _part_search_edit != null:
-			_part_search_edit.grab_focus()
-			_part_search_edit.select_all()
-		get_viewport().set_input_as_handled()
-	elif key_event.ctrl_pressed and key_event.keycode == KEY_D:
-		if key_event.shift_pressed:
+	var action := _key_action(key_event)
+	if action.is_empty():
+		return
+	match action:
+		"edit.cancel":
+			if _editor != null and (_editor.active_tool != ShipyardEditor.TOOL_SELECT or _editor.is_dragging_module() or _editor.is_drag_pending()):
+				_editor.cancel_placement()
+				_sync_tool_buttons()
+				_update_contextual_controls()
+				_status_label.text = "Placement cancelled. Select mode restored."
+				_status_label.add_theme_color_override("font_color", UiKit.COL_MUTED)
+			else:
+				_on_menu_pressed()
+		"edit.save":
+			_on_save_pressed()
+		"edit.search":
+			if _part_search_edit != null:
+				_part_search_edit.grab_focus()
+				_part_search_edit.select_all()
+		"edit.duplicate":
+			if _editor != null and _editor.active_tool == ShipyardEditor.TOOL_SELECT and not _editor.selection_type.is_empty():
+				_on_selection_duplicate_pressed()
+			else:
+				_on_duplicate_pressed()
+		"edit.duplicate_design":
 			_on_duplicate_pressed()
-		elif _editor != null and _editor.active_tool == ShipyardEditor.TOOL_SELECT and not _editor.selection_type.is_empty():
-			_on_selection_duplicate_pressed()
-		else:
-			_on_duplicate_pressed()
-		get_viewport().set_input_as_handled()
-	elif key_event.keycode == KEY_F2:
-		_on_rename_pressed()
-		get_viewport().set_input_as_handled()
-	elif key_event.ctrl_pressed and key_event.keycode == KEY_Z:
-		if key_event.shift_pressed:
-			_on_redo_pressed()
-		else:
+		"edit.rename":
+			_on_rename_pressed()
+		"edit.undo":
 			_on_undo_pressed()
-		get_viewport().set_input_as_handled()
-	elif key_event.ctrl_pressed and key_event.keycode == KEY_Y:
-		_on_redo_pressed()
-		get_viewport().set_input_as_handled()
-	elif key_event.keycode == KEY_DELETE or key_event.keycode == KEY_BACKSPACE:
-		_on_selection_delete_pressed()
-		get_viewport().set_input_as_handled()
-	elif key_event.keycode == KEY_F3:
-		_on_debug_pressed()
-		get_viewport().set_input_as_handled()
-	elif key_event.keycode == KEY_N:
-		_on_network_pressed()
-		get_viewport().set_input_as_handled()
-	elif key_event.keycode == KEY_P:
-		_on_port_pressed()
-		get_viewport().set_input_as_handled()
-	elif key_event.keycode == KEY_H:
-		_on_silhouette_pressed()
-		get_viewport().set_input_as_handled()
-	elif key_event.keycode == KEY_I:
-		if _editor != null:
-			_editor.toggle_components_mode()
-		get_viewport().set_input_as_handled()
-	elif key_event.keycode == KEY_Q:
-		if _editor != null and _editor.is_components_mode():
-			_editor.adjust_camera_roll(-1)
-			get_viewport().set_input_as_handled()
-	elif key_event.keycode == KEY_E:
-		if _editor != null and _editor.is_components_mode():
-			_editor.adjust_camera_roll(1)
-			get_viewport().set_input_as_handled()
-		elif _explode_checkbox != null:
-			_explode_checkbox.button_pressed = not _explode_checkbox.button_pressed
-		get_viewport().set_input_as_handled()
-	elif key_event.keycode == KEY_F:
-		_on_fit_camera_pressed()
-		get_viewport().set_input_as_handled()
-	elif key_event.keycode == KEY_D:
-		_on_dry_dock_pressed()
-		get_viewport().set_input_as_handled()
-	elif not key_event.ctrl_pressed and not key_event.alt_pressed and TOOL_KEYCODES.has(key_event.keycode):
-		_on_tool_pressed(str(TOOL_KEYCODES[key_event.keycode]))
-		get_viewport().set_input_as_handled()
-	elif key_event.keycode == KEY_BRACKETLEFT or key_event.keycode == KEY_BRACKETRIGHT:
-		if _editor != null and _editor.adjust_placement_depth(-1 if key_event.keycode == KEY_BRACKETLEFT else 1):
-			_update_placement_summary()
-			get_viewport().set_input_as_handled()
+		"edit.redo":
+			_on_redo_pressed()
+		"edit.delete":
+			_on_selection_delete_pressed()
+		"view.debug":
+			_on_debug_pressed()
+		"view.network":
+			_on_network_pressed()
+		"view.ports":
+			_on_port_pressed()
+		"view.silhouette":
+			_on_silhouette_pressed()
+		"view.components":
+			if _editor != null:
+				_editor.toggle_components_mode()
+		"view.explode":
+			if _editor != null:
+				_on_explode_toggled(not _editor.explode_enabled)
+				if _explode_checkbox != null:
+					_explode_checkbox.set_pressed_no_signal(_editor.explode_enabled)
+		"camera.fit":
+			_on_fit_camera_pressed()
+		"view.dock":
+			_on_dry_dock_pressed()
+		"placement.depth_step":
+			if _editor != null and _editor.adjust_placement_depth(-1 if key_event.keycode == KEY_BRACKETLEFT else 1):
+				_update_placement_summary()
+		_:
+			if action.begins_with("tool."):
+				var tool := ShipyardBindingsScript.action_param(_bindings_table, action, "tool")
+				if not tool.is_empty():
+					_on_tool_pressed(tool)
+	get_viewport().set_input_as_handled()
 
 func _update_module_summary() -> void:
 	if _module_summary_label == null:
