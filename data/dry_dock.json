@@ -31,6 +31,7 @@
     "min_distance": 3.0,
     "max_distance": 260.0,
     "orbit_sensitivity": 0.008,
+    "roll_sensitivity": 0.008,
     "zoom_step": 0.9,
     "pan_sensitivity": 0.0014,
     "max_pitch_deg": 89.0,
@@ -213,6 +214,34 @@
       "carriage_size": [0.65, 0.24, 0.9],
       "hazard_size": [0.4, 0.08, 0.5],
       "retract_outward": 0.85
+    }
+  },
+  "triad": {
+    "size": 138.0,
+    "margin": 12.0,
+    "ring_outer_ratio": 0.43,
+    "ring_inner_ratio": 0.33,
+    "face_distance_ratio": 0.27,
+    "face_width": 38.0,
+    "face_height": 20.0,
+    "axis_length_ratio": 0.24,
+    "axis_width": 2.0,
+    "roll_sensitivity": 1.0,
+    "double_click_seconds": 0.34,
+    "face_centers": {"top": [0.0, -1.0], "side": [0.0, 1.0], "front": [1.0, 0.0]},
+    "colors": {
+      "panel": "palette:ui.panel",
+      "border": "palette:ui.border",
+      "ring": "palette:ui.border.bright",
+      "ring_active": "palette:ui.accent",
+      "face_bg": "palette:ui.panel.alt",
+      "face_bg_hover": "palette:ui.panel.hover",
+      "face_border": "palette:ui.border",
+      "face_active": "palette:ui.accent",
+      "label": "palette:ui.text",
+      "axis_x": "palette:ui.accent",
+      "axis_y": "palette:ui.good",
+      "axis_z": "palette:ui.text"
     }
   },
   "placement": {

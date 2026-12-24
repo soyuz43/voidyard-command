@@ -121,7 +121,7 @@ func _flow_shipyard() -> bool:
 	_record_check(
 		"Dry Dock hotkey hides the cradle",
 		not editor.is_dry_dock_enabled() and not editor._dry_dock_host.visible,
-		"button=%s" % shipyard._dry_dock_button.text
+		"layer=%s" % str(editor.get_layer_state())
 	)
 	_record_step("Toggled dry dock off", "Pressed D; clean hull presentation without dock geometry.")
 	await _capture("polish_03_shipyard_hero_no_dock.png")

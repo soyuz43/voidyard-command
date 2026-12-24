@@ -14,6 +14,11 @@ const ChangePreviewScript = preload("res://scripts/shipbuilding/change_preview.g
 const InteriorWorkOrdersScript = preload("res://scripts/shipbuilding/interior_work_orders.gd")
 const LinkChangePreviewScript = preload("res://scripts/shipbuilding/link_change_preview.gd")
 const BlueprintCommandStackScript = preload("res://scripts/shipbuilding/blueprint_command_stack.gd")
+const CutawayStateScript = preload("res://scripts/shipbuilding/cutaway_state.gd")
+const WorkspaceStateScript = preload("res://scripts/shipbuilding/workspace_state.gd")
+const BulkReroutePreviewScript = preload("res://scripts/shipbuilding/bulk_reroute_preview.gd")
+const ShipyardBindingsScript = preload("res://scripts/shipbuilding/binding_table.gd")
+const ViewTriadScript = preload("res://scripts/ui/view_triad.gd")
 const DryDockScene = preload("res://scenes/drydock/dry_dock.tscn")
 const OrbitalEnvironmentScene = preload("res://scenes/drydock/orbital_environment.tscn")
 
@@ -28,6 +33,8 @@ signal view_layout_changed(mode: String)
 signal audit_changed(report: Dictionary)
 signal placement_candidate_changed(candidate)
 signal audit_marker_clicked(finding_id: String)
+signal layer_state_changed(state: Dictionary)
+signal camera_state_changed(state: Dictionary)
 
 const TOOL_SELECT := "select"
 const TOOL_NODE := "node"
@@ -46,6 +53,17 @@ const WORK_PLANE_LABELS := {
 }
 const VIEW_EXTERIOR := "exterior"
 const VIEW_COMPONENTS := "components"
+const SHELL_SOLID := "solid"
+const SHELL_GHOST := "ghost"
+const SHELL_CUTAWAY := "cutaway"
+const SHELL_HIDDEN := "hidden"
+const SHELL_MODES := ["solid", "ghost", "cutaway", "hidden"]
+const SHELL_LABELS := {
+	"solid": "Solid",
+	"ghost": "Ghost",
+	"cutaway": "Cutaway",
+	"hidden": "Hidden"
+}
 const ROLL_STEP_DEGREES := 15.0
 const TOOL_LABELS := {
 	TOOL_SELECT: "Select",
@@ -83,6 +101,15 @@ var silhouette_enabled: bool = false
 var explode_enabled: bool = false
 var explode_amount: float = 0.0
 var view_mode: String = VIEW_EXTERIOR
+var shell_mode: String = SHELL_SOLID
+var modules_visible: bool = true
+var markers_visible: bool = true
+var marker_rule_filters: Dictionary = {}
+var stress_overlay_enabled: bool = false
+var grid_visible: bool = true
+var cutaway_axis: String = "x"
+var cutaway_depth: float = 0.0
+var cutaway_beyond_mode: String = "ghost"
 var network_overlay_enabled: bool = true
 var port_overlay_enabled: bool = true
 var dry_dock_enabled: bool = true
@@ -221,6 +248,32 @@ var _drag_hud_stress: Label
 var _drag_hud_mass: Label
 var _drag_hud_links: Label
 var _drag_hud_signature: String = ""
+var _view_triad
+var _layers_strip: PanelContainer
+var _layers_content: VBoxContainer
+var _layer_shell_option: OptionButton
+var _cutaway_controls: VBoxContainer
+var _layer_cutaway_axis_option: OptionButton
+var _layer_cutaway_slider: HSlider
+var _layer_cutaway_value_label: Label
+var _layer_toggles: Dictionary = {}
+var _layer_rule_buttons: Dictionary = {}
+var _triad_config: Dictionary = {}
+var _cutaway_config: Dictionary = {}
+var _cutaway_cache_signature: String = ""
+var _cutaway_visibility: Dictionary = {}
+var _cutaway_recompute_count: int = 0
+var _cutaway_apply_count: int = 0
+var _layer_presentation_signature: String = ""
+var _layer_ghost_restore: Array[Dictionary] = []
+var _layer_original_materials: Dictionary = {}
+var _layer_mesh_cache: Dictionary = {}
+var _cutaway_state_map: Dictionary = {}
+var _ghost_materials: Dictionary = {}
+var _layer_state_syncing: bool = false
+var _exterior_shell_mode: String = SHELL_SOLID
+var _bindings_table: Dictionary = {}
+var _last_bulk_reroute_preview: Dictionary = {}
 var _last_preview_holder: Node3D
 var _preview_visual_key: String = ""
 var _preview_visual_holder: Node3D = null
@@ -243,6 +296,7 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_PASS
 	clip_contents = true
 	set_process(false)
+	_bindings_table = ShipyardBindingsScript.load_table()
 	_build_viewport()
 
 func _process(delta: float) -> void:
@@ -280,6 +334,7 @@ func _build_viewport() -> void:
 	_world_root.add_child(_camera)
 	_camera.configure(DryDockBuilderScript.config_dictionary(dry_dock_config, "camera", "dry_dock"))
 	_camera.current = true
+	_camera.view_changed.connect(_on_camera_view_changed)
 	_grid_root = Node3D.new()
 	_grid_root.name = "WorkPlaneGrid"
 	_world_root.add_child(_grid_root)
@@ -298,12 +353,282 @@ func _build_viewport() -> void:
 	_dry_dock_host.add_child(_dry_dock_instance)
 	_build_placement_preview()
 	_status_banner = Label.new()
-	_status_banner.position = Vector2(12.0, 10.0)
+	_status_banner.position = Vector2(12.0, 360.0)
 	_status_banner.add_theme_font_size_override("font_size", 12)
 	_status_banner.add_theme_color_override("font_color", UiKit.COL_MUTED)
 	_status_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_status_banner)
 	_build_drag_hud()
+	_build_view_triad()
+	_build_layers_strip()
+
+func _build_view_triad() -> void:
+	_triad_config = DryDockBuilderScript.config_dictionary(
+		DryDockBuilderScript.load_config(), "triad", "dry_dock"
+	)
+	_view_triad = ViewTriadScript.new()
+	_view_triad.name = "ViewTriad"
+	_view_triad.z_index = 15
+	add_child(_view_triad)
+	_view_triad.configure(_triad_config)
+	_view_triad.set_camera(_camera)
+	_view_triad.face_requested.connect(_on_triad_face_requested)
+	_view_triad.roll_drag_requested.connect(_on_triad_roll_drag_requested)
+	_view_triad.hero_requested.connect(_on_triad_hero_requested)
+
+func _on_triad_face_requested(face: String) -> void:
+	var normalized := face.to_lower()
+	if ["top", "side", "front"].has(normalized):
+		set_camera_preset(normalized)
+	if _view_triad != null:
+		_view_triad.set_active_face(normalized)
+
+func _on_triad_roll_drag_requested(delta_radians: float) -> void:
+	roll_camera(delta_radians)
+	_sync_triad_active_preset()
+
+func _on_triad_hero_requested() -> void:
+	reset_camera_hero()
+
+func _on_camera_view_changed(preset_name: String) -> void:
+	if _view_triad != null:
+		_view_triad.set_active_face(preset_name)
+	camera_state_changed.emit(_camera.get_view_state() if _camera != null else {})
+
+func reset_camera_hero() -> void:
+	if _camera == null:
+		return
+	_camera.set_preset("hero")
+	_camera.set_roll(0.0)
+	set_camera_preset("hero")
+	if _view_triad != null:
+		_view_triad.set_active_face("hero")
+
+func _sync_triad_active_preset() -> void:
+	if _view_triad == null or _camera == null:
+		return
+	_view_triad.set_active_face(str(_camera.preset))
+
+func _build_layers_strip() -> void:
+	var cutaway_cfg = config.get("cutaway", {}) if not config.is_empty() else Catalog.shipbuilding.get("cutaway", {})
+	_cutaway_config = cutaway_cfg if cutaway_cfg is Dictionary else {}
+	if _cutaway_config.is_empty():
+		_cutaway_config = {
+			"default_axis": "x", "default_depth": 0.0, "beyond_mode": "ghost",
+			"ghost_alpha": 0.18, "ghost_color": "palette:ship.marker.muted"
+		}
+	cutaway_axis = CutawayStateScript.normalize_axis(_cutaway_config.get("default_axis", "x"))
+	cutaway_depth = CutawayStateScript.normalize_depth(_cutaway_config.get("default_depth", 0.0))
+	cutaway_beyond_mode = CutawayStateScript.normalize_mode(_cutaway_config.get("beyond_mode", "ghost"))
+	marker_rule_filters = WorkspaceStateScript.default_marker_rule_filters(config)
+	_layers_strip = PanelContainer.new()
+	_layers_strip.name = "LayersStrip"
+	_layers_strip.z_index = 14
+	_layers_strip.anchor_left = 0.0
+	_layers_strip.anchor_right = 0.0
+	_layers_strip.anchor_top = 0.0
+	_layers_strip.anchor_bottom = 0.0
+	_layers_strip.offset_left = 10.0
+	_layers_strip.offset_top = 10.0
+	_layers_strip.offset_right = 252.0
+	_layers_strip.offset_bottom = 340.0
+	_layers_strip.mouse_filter = Control.MOUSE_FILTER_STOP
+	UiKit.apply_variation(_layers_strip, "HudStripPanel")
+	add_child(_layers_strip)
+	_layers_content = VBoxContainer.new()
+	_layers_content.add_theme_constant_override("separation", 2)
+	_layers_strip.add_child(_layers_content)
+	var title := Label.new()
+	title.text = "LAYERS"
+	title.theme_type_variation = &"SectionLabel"
+	_layers_content.add_child(title)
+	# Shell mode row.
+	var shell_row := HBoxContainer.new()
+	shell_row.add_theme_constant_override("separation", 4)
+	_layers_content.add_child(shell_row)
+	var shell_label := Label.new()
+	shell_label.text = "Shell"
+	shell_label.theme_type_variation = &"HudLabel"
+	shell_label.custom_minimum_size.x = 58
+	shell_row.add_child(shell_label)
+	_layer_shell_option = OptionButton.new()
+	_layer_shell_option.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_layer_shell_option.add_theme_font_size_override("font_size", 11)
+	for mode_id in SHELL_MODES:
+		_layer_shell_option.add_item(str(SHELL_LABELS.get(mode_id, mode_id.capitalize())))
+		_layer_shell_option.set_item_metadata(_layer_shell_option.item_count - 1, mode_id)
+	_layer_shell_option.item_selected.connect(_on_layer_shell_selected)
+	shell_row.add_child(_layer_shell_option)
+	# Cutaway axis/depth controls, visible only for Shell=Cutaway.
+	_cutaway_controls = VBoxContainer.new()
+	_cutaway_controls.add_theme_constant_override("separation", 2)
+	_cutaway_controls.visible = false
+	_layers_content.add_child(_cutaway_controls)
+	var axis_row := HBoxContainer.new()
+	axis_row.add_theme_constant_override("separation", 4)
+	_cutaway_controls.add_child(axis_row)
+	var axis_label := Label.new()
+	axis_label.text = "Axis"
+	axis_label.theme_type_variation = &"HudLabel"
+	axis_label.custom_minimum_size.x = 58
+	axis_row.add_child(axis_label)
+	_layer_cutaway_axis_option = OptionButton.new()
+	_layer_cutaway_axis_option.add_theme_font_size_override("font_size", 11)
+	for axis_id in ["x", "y", "z"]:
+		_layer_cutaway_axis_option.add_item(axis_id.to_upper())
+		_layer_cutaway_axis_option.set_item_metadata(_layer_cutaway_axis_option.item_count - 1, axis_id)
+	_layer_cutaway_axis_option.item_selected.connect(_on_cutaway_axis_selected)
+	axis_row.add_child(_layer_cutaway_axis_option)
+	var depth_row := HBoxContainer.new()
+	depth_row.add_theme_constant_override("separation", 4)
+	_cutaway_controls.add_child(depth_row)
+	var depth_label := Label.new()
+	depth_label.text = "Depth"
+	depth_label.theme_type_variation = &"HudLabel"
+	depth_label.custom_minimum_size.x = 58
+	depth_row.add_child(depth_label)
+	_layer_cutaway_slider = HSlider.new()
+	_layer_cutaway_slider.min_value = 0.0
+	_layer_cutaway_slider.max_value = 1.0
+	_layer_cutaway_slider.step = 0.01
+	_layer_cutaway_slider.value = 0.0
+	_layer_cutaway_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_layer_cutaway_slider.editable = true
+	_layer_cutaway_slider.value_changed.connect(_on_cutaway_depth_changed)
+	depth_row.add_child(_layer_cutaway_slider)
+	_layer_cutaway_value_label = Label.new()
+	_layer_cutaway_value_label.text = "0.00"
+	_layer_cutaway_value_label.theme_type_variation = &"DataSmallLabel"
+	_layer_cutaway_value_label.custom_minimum_size.x = 34
+	depth_row.add_child(_layer_cutaway_value_label)
+	# Layer toggle rows.
+	for entry in [
+		["silhouette", "Silhouette [H]"],
+		["modules", "Modules"],
+		["conduits", "Conduits [N]"],
+		["ports", "Ports [P]"],
+		["markers", "Markers"],
+		["stress", "Stress"],
+		["grid", "Grid"],
+		["dock", "Dock [D]"]
+	]:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 4)
+		_layers_content.add_child(row)
+		var check := CheckBox.new()
+		check.text = str(entry[1])
+		check.add_theme_font_size_override("font_size", 11)
+		check.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		check.toggled.connect(_on_layer_toggle.bind(str(entry[0])))
+		row.add_child(check)
+		_layer_toggles[str(entry[0])] = check
+	_layers_content.add_child(HSeparator.new())
+	var filter_label := Label.new()
+	filter_label.text = "MARKER / WORK-ORDER FILTERS"
+	filter_label.theme_type_variation = &"FieldLabel"
+	_layers_content.add_child(filter_label)
+	var filter_flow := HFlowContainer.new()
+	filter_flow.add_theme_constant_override("h_separation", 3)
+	filter_flow.add_theme_constant_override("v_separation", 2)
+	_layers_content.add_child(filter_flow)
+	var filter_labels := {
+		"conduit_through_module": "CONDUIT",
+		"power_fuel_crossing": "RACEWAY",
+		"blocked_link": "BLOCKED",
+		"module_no_service_access": "ACCESS"
+	}
+	for rule_id in WorkspaceStateScript._known_rules(config):
+		var chip := Button.new()
+		chip.text = str(filter_labels.get(rule_id, rule_id.to_upper()))
+		chip.toggle_mode = true
+		chip.button_pressed = true
+		chip.theme_type_variation = &"SmallButton"
+		chip.add_theme_font_size_override("font_size", 10)
+		chip.tooltip_text = "Filter %s findings in both 3D markers and the work-order list." % rule_id.replace("_", " ")
+		chip.toggled.connect(_on_marker_rule_filter_toggled.bind(rule_id))
+		filter_flow.add_child(chip)
+		_layer_rule_buttons[rule_id] = chip
+	_sync_layer_controls()
+
+func _sync_layer_controls() -> void:
+	_layer_state_syncing = true
+	if _layer_shell_option != null:
+		var shell_index := maxi(_layer_shell_option.get_item_index(SHELL_MODES.find(shell_mode)), 0)
+		for index in range(_layer_shell_option.item_count):
+			if str(_layer_shell_option.get_item_metadata(index)) == shell_mode:
+				shell_index = index
+				break
+		_layer_shell_option.select(shell_index)
+	if _cutaway_controls != null:
+		_cutaway_controls.visible = shell_mode == SHELL_CUTAWAY
+	if _layer_cutaway_axis_option != null:
+		for index in range(_layer_cutaway_axis_option.item_count):
+			if str(_layer_cutaway_axis_option.get_item_metadata(index)) == cutaway_axis:
+				_layer_cutaway_axis_option.select(index)
+				break
+	if _layer_cutaway_slider != null:
+		_layer_cutaway_slider.set_value_no_signal(cutaway_depth)
+	if _layer_cutaway_value_label != null:
+		_layer_cutaway_value_label.text = "%.2f" % cutaway_depth
+	var toggle_values := {
+		"silhouette": silhouette_enabled,
+		"modules": modules_visible,
+		"conduits": network_overlay_enabled,
+		"ports": port_overlay_enabled,
+		"markers": markers_visible,
+		"stress": stress_overlay_enabled,
+		"grid": grid_visible,
+		"dock": dry_dock_enabled
+	}
+	for key in toggle_values.keys():
+		if _layer_toggles.has(key):
+			var check: CheckBox = _layer_toggles[key]
+			check.set_pressed_no_signal(bool(toggle_values[key]))
+	for rule_id in _layer_rule_buttons.keys():
+		var chip: Button = _layer_rule_buttons[rule_id]
+		chip.set_pressed_no_signal(bool(marker_rule_filters.get(rule_id, true)))
+	_layer_state_syncing = false
+
+func _on_layer_shell_selected(index: int) -> void:
+	if _layer_state_syncing or _layer_shell_option == null:
+		return
+	set_shell_mode(str(_layer_shell_option.get_item_metadata(index)))
+
+func _on_cutaway_axis_selected(index: int) -> void:
+	if _layer_state_syncing or _layer_cutaway_axis_option == null:
+		return
+	set_cutaway_axis(str(_layer_cutaway_axis_option.get_item_metadata(index)))
+
+func _on_cutaway_depth_changed(value: float) -> void:
+	if _layer_state_syncing:
+		return
+	set_cutaway_depth(value)
+
+func _on_layer_toggle(pressed: bool, key: String) -> void:
+	if _layer_state_syncing:
+		return
+	match key:
+		"silhouette":
+			set_silhouette_enabled(pressed)
+		"modules":
+			set_modules_visible(pressed)
+		"conduits":
+			set_network_overlay_enabled(pressed)
+		"ports":
+			set_port_overlay_enabled(pressed)
+		"markers":
+			set_markers_visible(pressed)
+		"stress":
+			set_stress_overlay_enabled(pressed)
+		"grid":
+			set_grid_visible(pressed)
+		"dock":
+			set_dry_dock_enabled(pressed)
+
+func _on_marker_rule_filter_toggled(pressed: bool, rule_id: String) -> void:
+	if _layer_state_syncing:
+		return
+	set_marker_rule_filter(rule_id, pressed)
 
 func _build_placement_preview() -> void:
 	_placement_config = DryDockBuilderScript.config_dictionary(
@@ -408,6 +733,15 @@ func set_design(p_design: ShipDesign) -> void:
 	_dry_dock_plan_signature = ""
 	design = p_design
 	config = Catalog.shipbuilding if not Catalog.shipbuilding.is_empty() else MaterialLibrary.load_config()
+	var raw_cutaway_cfg = config.get("cutaway", {})
+	_cutaway_config = raw_cutaway_cfg if raw_cutaway_cfg is Dictionary else {}
+	_ghost_materials.clear()
+	if marker_rule_filters.is_empty():
+		marker_rule_filters = WorkspaceStateScript.default_marker_rule_filters(config)
+	else:
+		for rule_id in WorkspaceStateScript._known_rules(config):
+			if not marker_rule_filters.has(rule_id):
+				marker_rule_filters[rule_id] = true
 	grid_unit = maxf(float(design.grid_unit), MaterialLibrary.get_grid_unit(config)) if design != null else MaterialLibrary.get_grid_unit(config)
 	selected_panel_thickness = float(config.get("panel", {}).get("default_thickness", selected_panel_thickness))
 	selected_panel_face = str(config.get("panel", {}).get("default_face", selected_panel_face))
@@ -431,6 +765,9 @@ func set_design(p_design: ShipDesign) -> void:
 		hover_text = ""
 		hover_changed.emit(hover_text)
 	_reset_panel_exposure_state()
+	_cutaway_cache_signature = ""
+	_cutaway_visibility = {}
+	_cutaway_state_map = {}
 	explode_enabled = design != null and bool(design.volumetric) and view_mode != VIEW_COMPONENTS
 	explode_amount = VOLUMETRIC_EXPLODE_DEFAULT if explode_enabled else 0.0
 	_audit_report = _compute_audit_report()
@@ -440,6 +777,8 @@ func set_design(p_design: ShipDesign) -> void:
 	document_revision_changed.emit(_command_stack.revision)
 	view_mode_changed.emit(explode_enabled, explode_amount)
 	audit_changed.emit(get_audit_report())
+	_sync_layer_controls()
+	_sync_triad_active_preset()
 
 func set_read_only(value: bool) -> void:
 	read_only = value
@@ -560,20 +899,28 @@ func toggle_network_overlay() -> void:
 
 func set_network_overlay_enabled(value: bool) -> void:
 	if network_overlay_enabled == value:
+		_sync_layer_controls()
 		return
 	network_overlay_enabled = value
 	if not _refresh_ship_visuals():
 		_rebuild_visuals()
+	_sync_layer_controls()
+	_emit_layer_state_changed()
 
 func toggle_port_overlay() -> void:
 	port_overlay_enabled = not port_overlay_enabled
 	_rebuild_port_indicators()
+	_sync_layer_controls()
+	_emit_layer_state_changed()
 
 func set_port_overlay_enabled(value: bool) -> void:
 	if port_overlay_enabled == value:
+		_sync_layer_controls()
 		return
 	port_overlay_enabled = value
 	_rebuild_port_indicators()
+	_sync_layer_controls()
+	_emit_layer_state_changed()
 
 func get_view_mode() -> String:
 	return view_mode
@@ -590,12 +937,21 @@ func set_view_mode(mode: String) -> void:
 	_dragging_roll = false
 	if normalized == VIEW_COMPONENTS:
 		_exterior_view_state = _camera.get_view_state() if _camera != null else {}
+		_exterior_shell_mode = shell_mode if shell_mode != SHELL_HIDDEN else SHELL_SOLID
+		if shell_mode != SHELL_HIDDEN:
+			shell_mode = SHELL_HIDDEN
 		_reset_panel_exposure_state()
+	else:
+		if shell_mode == SHELL_HIDDEN and _exterior_shell_mode != SHELL_HIDDEN:
+			shell_mode = _exterior_shell_mode
 	view_mode = normalized
 	if view_mode != VIEW_COMPONENTS:
 		explode_enabled = design != null and bool(design.volumetric)
 		explode_amount = VOLUMETRIC_EXPLODE_DEFAULT if explode_enabled else 0.0
 	_rebuild_visuals()
+	_sync_layer_controls()
+	_emit_layer_state_changed()
+	_sync_triad_active_preset()
 	if _camera != null:
 		if view_mode == VIEW_COMPONENTS:
 			_camera.set_preset("top")
@@ -613,6 +969,428 @@ func set_view_mode(mode: String) -> void:
 
 func toggle_components_mode() -> void:
 	set_view_mode(VIEW_EXTERIOR if view_mode == VIEW_COMPONENTS else VIEW_COMPONENTS)
+
+func _cutaway_settings() -> Dictionary:
+	if _cutaway_config.is_empty():
+		var raw = config.get("cutaway", {})
+		_cutaway_config = raw if raw is Dictionary else {}
+	return _cutaway_config
+
+func get_shell_mode() -> String:
+	return shell_mode
+
+func set_shell_mode(mode: String) -> void:
+	var normalized := WorkspaceStateScript.normalize_shell_mode(mode)
+	if shell_mode == normalized:
+		_sync_layer_controls()
+		return
+	shell_mode = normalized
+	if shell_mode != SHELL_HIDDEN and view_mode == VIEW_EXTERIOR:
+		_exterior_shell_mode = shell_mode
+	_rebuild_visuals()
+	_sync_layer_controls()
+	_emit_layer_state_changed()
+
+func set_cutaway_axis(axis: String) -> void:
+	var normalized := CutawayStateScript.normalize_axis(axis)
+	if cutaway_axis == normalized:
+		_sync_layer_controls()
+		return
+	cutaway_axis = normalized
+	_apply_layer_presentation()
+	_sync_layer_controls()
+	_emit_layer_state_changed()
+
+func set_cutaway_depth(depth: float) -> void:
+	var normalized := CutawayStateScript.normalize_depth(depth)
+	if is_equal_approx(cutaway_depth, normalized):
+		_sync_layer_controls()
+		return
+	cutaway_depth = normalized
+	_apply_layer_presentation()
+	_sync_layer_controls()
+	_emit_layer_state_changed()
+
+func set_cutaway_beyond_mode(mode: String) -> void:
+	var normalized := CutawayStateScript.normalize_mode(mode)
+	if cutaway_beyond_mode == normalized:
+		return
+	cutaway_beyond_mode = normalized
+	_apply_layer_presentation()
+	_sync_layer_controls()
+	_emit_layer_state_changed()
+
+func get_cutaway_state() -> Dictionary:
+	return {
+		"axis": cutaway_axis,
+		"depth": cutaway_depth,
+		"beyond_mode": cutaway_beyond_mode,
+		"shell_mode": shell_mode,
+		"active": shell_mode == SHELL_CUTAWAY,
+		"signature": _cutaway_cache_signature,
+		"recompute_count": _cutaway_recompute_count,
+		"apply_count": _cutaway_apply_count,
+		"threshold": float(_cutaway_visibility.get("threshold", 0.0)),
+		"counts": (_cutaway_visibility.get("counts", {}) as Dictionary).duplicate(true),
+		"hidden": (_cutaway_visibility.get("hidden", []) as Array).duplicate(),
+		"ghosted": (_cutaway_visibility.get("ghosted", []) as Array).duplicate()
+	}
+
+func get_modules_visible() -> bool:
+	return modules_visible
+
+func set_modules_visible(value: bool) -> void:
+	if modules_visible == value:
+		_sync_layer_controls()
+		return
+	modules_visible = value
+	_apply_layer_presentation()
+	_sync_layer_controls()
+	_emit_layer_state_changed()
+
+func get_markers_visible() -> bool:
+	return markers_visible
+
+func set_markers_visible(value: bool) -> void:
+	if markers_visible == value:
+		_sync_layer_controls()
+		return
+	markers_visible = value
+	_rebuild_audit_markers()
+	_sync_layer_controls()
+	_emit_layer_state_changed()
+
+func get_marker_rule_filters() -> Dictionary:
+	return marker_rule_filters.duplicate(true)
+
+func set_marker_rule_filter(rule_id: String, enabled: bool) -> void:
+	if rule_id.is_empty():
+		return
+	if bool(marker_rule_filters.get(rule_id, true)) == enabled:
+		_sync_layer_controls()
+		return
+	marker_rule_filters[rule_id] = enabled
+	_rebuild_audit_markers()
+	_sync_layer_controls()
+	_emit_layer_state_changed()
+
+func set_marker_rule_filters(filters: Dictionary) -> void:
+	var normalized := WorkspaceStateScript.normalize_marker_rule_filters(filters, config)
+	if normalized == marker_rule_filters:
+		_sync_layer_controls()
+		return
+	marker_rule_filters = normalized
+	_rebuild_audit_markers()
+	_sync_layer_controls()
+	_emit_layer_state_changed()
+
+func get_stress_overlay_enabled() -> bool:
+	return stress_overlay_enabled
+
+func set_stress_overlay_enabled(value: bool) -> void:
+	if stress_overlay_enabled == value:
+		_sync_layer_controls()
+		return
+	stress_overlay_enabled = value
+	if not _refresh_ship_visuals():
+		_rebuild_visuals()
+	_sync_layer_controls()
+	_emit_layer_state_changed()
+
+func get_grid_visible() -> bool:
+	return grid_visible
+
+func set_grid_visible(value: bool) -> void:
+	if grid_visible == value:
+		_sync_layer_controls()
+		return
+	grid_visible = value
+	if _grid_root != null:
+		_grid_root.visible = grid_visible
+	_sync_layer_controls()
+	_emit_layer_state_changed()
+
+func get_layer_state() -> Dictionary:
+	return {
+		"shell_mode": shell_mode,
+		"silhouette": silhouette_enabled,
+		"modules": modules_visible,
+		"conduits": network_overlay_enabled,
+		"ports": port_overlay_enabled,
+		"markers": markers_visible,
+		"marker_rule_filters": marker_rule_filters.duplicate(true),
+		"stress": stress_overlay_enabled,
+		"grid": grid_visible,
+		"dock": dry_dock_enabled,
+		"cutaway_axis": cutaway_axis,
+		"cutaway_depth": cutaway_depth,
+		"cutaway_beyond_mode": cutaway_beyond_mode
+	}
+
+func set_layer_state(state: Dictionary) -> void:
+	var normalized := WorkspaceStateScript.normalize_layers(state, config)
+	shell_mode = str(normalized.get("shell_mode", SHELL_SOLID))
+	silhouette_enabled = bool(normalized.get("silhouette", false))
+	modules_visible = bool(normalized.get("modules", true))
+	network_overlay_enabled = bool(normalized.get("conduits", true))
+	port_overlay_enabled = bool(normalized.get("ports", true))
+	markers_visible = bool(normalized.get("markers", true))
+	marker_rule_filters = (normalized.get("marker_rule_filters", {}) as Dictionary).duplicate(true)
+	stress_overlay_enabled = bool(normalized.get("stress", false))
+	grid_visible = bool(normalized.get("grid", true))
+	dry_dock_enabled = bool(normalized.get("dock", true))
+	cutaway_axis = str(normalized.get("cutaway_axis", "x"))
+	cutaway_depth = float(normalized.get("cutaway_depth", 0.0))
+	cutaway_beyond_mode = str(normalized.get("cutaway_beyond_mode", "ghost"))
+	if _dry_dock_host != null:
+		_dry_dock_host.visible = dry_dock_enabled
+	if _grid_root != null:
+		_grid_root.visible = grid_visible
+	_rebuild_visuals()
+	_rebuild_port_indicators()
+	_rebuild_audit_markers()
+	_sync_layer_controls()
+	_emit_layer_state_changed()
+
+func _emit_layer_state_changed() -> void:
+	layer_state_changed.emit(get_layer_state())
+
+func get_bindings_table() -> Dictionary:
+	return _bindings_table
+
+func _ghost_material_for(key: String) -> StandardMaterial3D:
+	if _ghost_materials.has(key):
+		return _ghost_materials[key]
+	var material := StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	material.no_depth_test = false
+	var color: Color
+	var alpha: float
+	if key == "cutaway":
+		var cut_cfg := _cutaway_settings()
+		var token := str(cut_cfg.get("ghost_color", "palette:ship.marker.muted"))
+		color = PaletteData.resolve(token, _interior_color("ghost", "ship.marker.muted"))
+		alpha = clampf(float(cut_cfg.get("ghost_alpha", 0.18)), 0.0, 1.0)
+	else:
+		color = _interior_color("ghost", "ship.marker.muted")
+		alpha = clampf(float(_interior_config().get("ghost_alpha", 0.16)), 0.0, 1.0)
+	material.albedo_color = PaletteData.with_alpha(color, alpha)
+	_ghost_materials[key] = material
+	return material
+
+func _holder_meshes(holder: Node3D) -> Array:
+	var key := holder.get_instance_id()
+	if _layer_mesh_cache.has(key):
+		return _layer_mesh_cache[key]
+	var meshes: Array = []
+	if holder is MeshInstance3D:
+		meshes.append(holder)
+	for child in holder.find_children("*", "MeshInstance3D", true, false):
+		if child is MeshInstance3D:
+			meshes.append(child)
+	_layer_mesh_cache[key] = meshes
+	return meshes
+
+func _apply_holder_ghost_key(holder: Node3D, ghost_key: String) -> void:
+	var previous := str(holder.get_meta("applied_ghost_key", ""))
+	if previous == ghost_key:
+		return
+	var meshes := _holder_meshes(holder)
+	if ghost_key.is_empty():
+		for raw_mesh in meshes:
+			var mesh := raw_mesh as MeshInstance3D
+			if mesh == null or not is_instance_valid(mesh):
+				continue
+			var mesh_id := mesh.get_instance_id()
+			if _layer_original_materials.has(mesh_id):
+				var entry: Dictionary = _layer_original_materials[mesh_id]
+				if entry.get("mesh", null) == mesh:
+					var original = entry.get("material", null)
+					mesh.material_override = original if original is Material else null
+				_layer_original_materials.erase(mesh_id)
+		holder.set_meta("applied_ghost_key", "")
+		return
+	var material := _ghost_material_for(ghost_key)
+	for raw_mesh in meshes:
+		var mesh := raw_mesh as MeshInstance3D
+		if mesh == null or not is_instance_valid(mesh):
+			continue
+		var mesh_id := mesh.get_instance_id()
+		if not _layer_original_materials.has(mesh_id):
+			_layer_original_materials[mesh_id] = {"mesh": mesh, "material": mesh.material_override}
+		mesh.material_override = material
+		mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	holder.set_meta("applied_ghost_key", ghost_key)
+
+func _collect_part_centroids() -> Dictionary:
+	var result: Dictionary = {}
+	for mapping in [
+		["panel_nodes", "panel"],
+		["module_nodes", "module"],
+		["edge_nodes", "edge"],
+		["node_nodes", "node"],
+		["link_nodes", "link"]
+	]:
+		var holders: Dictionary = _last_visual_result.get(str(mapping[0]), {})
+		var prefix := str(mapping[1])
+		for raw_id in holders.keys():
+			var holder = holders[raw_id]
+			if not (holder is Node3D) or not is_instance_valid(holder):
+				continue
+			var box := _holder_world_aabb(holder)
+			var centroid := box.get_center() if box.size.length_squared() > 0.000001 else (holder as Node3D).global_position
+			result["%s:%s" % [prefix, str(raw_id)]] = centroid
+	return result
+
+func _layer_part_state(part_key: String, cutaway_active: bool) -> String:
+	if cutaway_active:
+		return str(_cutaway_state_map.get(part_key, CutawayStateScript.STATE_VISIBLE))
+	return CutawayStateScript.STATE_VISIBLE
+
+func _apply_holder_desired(holder: Node3D, visible_now: bool, ghost_key: String, interior_ghost_flag: bool, state: String) -> void:
+	if not is_instance_valid(holder):
+		return
+	if bool(holder.get_meta("part_hidden", false)) != (not visible_now):
+		holder.set_meta("part_hidden", not visible_now)
+	if holder.visible != visible_now:
+		holder.visible = visible_now
+	if str(holder.get_meta("cutaway_state", "")) != state:
+		holder.set_meta("cutaway_state", state)
+	if bool(holder.get_meta("cutaway_ghost", false)) != (state == CutawayStateScript.STATE_GHOST):
+		holder.set_meta("cutaway_ghost", state == CutawayStateScript.STATE_GHOST)
+	if bool(holder.get_meta("interior_ghost", false)) != interior_ghost_flag:
+		holder.set_meta("interior_ghost", interior_ghost_flag)
+	_apply_holder_ghost_key(holder, ghost_key if visible_now else "")
+
+func _apply_layer_presentation() -> void:
+	if _last_visual_result.is_empty():
+		return
+	_layer_presentation_signature = "%s|%s|%s|%s|%s|%s" % [
+		view_mode, shell_mode, str(modules_visible), str(_command_stack.revision if _command_stack != null else 0),
+		str(_last_visual_result.get("holder", null) != null), str(_last_visual_result.get("counts", {}).get("panels", 0))
+	]
+	var cutaway_active := shell_mode == SHELL_CUTAWAY
+	var cutaway_sig := CutawayStateScript.signature(
+		_command_stack.revision if _command_stack != null else 0,
+		cutaway_axis, cutaway_depth, cutaway_beyond_mode, cutaway_active
+	)
+	if cutaway_active:
+		if cutaway_sig != _cutaway_cache_signature or _cutaway_visibility.is_empty():
+			var centroids := _collect_part_centroids()
+			var min_bounds := _ship_bounds_min
+			var max_bounds := _ship_bounds_max
+			if not _has_ship_bounds:
+				min_bounds = Vector3(-1.0, -1.0, -0.5)
+				max_bounds = Vector3(1.0, 1.0, 0.5)
+			_cutaway_visibility = CutawayStateScript.partition(
+				centroids, min_bounds, max_bounds, cutaway_axis, cutaway_depth, cutaway_beyond_mode
+			)
+			_cutaway_state_map = {}
+			for key in _cutaway_visibility.get("visible", []):
+				_cutaway_state_map[str(key)] = CutawayStateScript.STATE_VISIBLE
+			for key in _cutaway_visibility.get("hidden", []):
+				_cutaway_state_map[str(key)] = CutawayStateScript.STATE_HIDDEN
+			for key in _cutaway_visibility.get("ghosted", []):
+				_cutaway_state_map[str(key)] = CutawayStateScript.STATE_GHOST
+			_cutaway_cache_signature = cutaway_sig
+			_cutaway_recompute_count += 1
+	else:
+		if _cutaway_cache_signature != cutaway_sig or _cutaway_visibility.is_empty():
+			_cutaway_visibility = CutawayStateScript.partition({}, _ship_bounds_min, _ship_bounds_max, cutaway_axis, cutaway_depth, cutaway_beyond_mode)
+			_cutaway_state_map = {}
+			_cutaway_cache_signature = cutaway_sig
+	_cutaway_apply_count += 1
+	var components_mode := view_mode == VIEW_COMPONENTS
+	var rules: Dictionary = config.get("exposure_rules", {})
+	var resolved := _resolved_module_map() if components_mode else {}
+	# Shell panels.
+	var panel_nodes: Dictionary = _last_visual_result.get("panel_nodes", {})
+	if not panel_nodes.is_empty():
+		for raw_id in panel_nodes.keys():
+			var holder = panel_nodes[raw_id]
+			if not (holder is Node3D) or not is_instance_valid(holder):
+				continue
+			var state := CutawayStateScript.STATE_VISIBLE
+			var ghost_key := ""
+			match shell_mode:
+				SHELL_HIDDEN:
+					state = CutawayStateScript.STATE_HIDDEN
+				SHELL_GHOST:
+					state = CutawayStateScript.STATE_GHOST
+					ghost_key = "shell"
+				SHELL_CUTAWAY:
+					state = _layer_part_state("panel:%s" % str(raw_id), true)
+					if state == CutawayStateScript.STATE_GHOST:
+						ghost_key = "cutaway"
+			_apply_holder_desired(holder as Node3D, state != CutawayStateScript.STATE_HIDDEN, ghost_key, false, state)
+	# Modules.
+	var module_nodes: Dictionary = _last_visual_result.get("module_nodes", {})
+	if not module_nodes.is_empty():
+		for raw_id in module_nodes.keys():
+			var holder = module_nodes[raw_id]
+			if not (holder is Node3D) or not is_instance_valid(holder):
+				continue
+			var state := CutawayStateScript.STATE_VISIBLE
+			var ghost_key := ""
+			if not modules_visible:
+				state = CutawayStateScript.STATE_HIDDEN
+			elif cutaway_active:
+				state = _layer_part_state("module:%s" % str(raw_id), true)
+				if state == CutawayStateScript.STATE_GHOST:
+					ghost_key = "cutaway"
+			var interior_ghost_flag := false
+			if components_mode and state != CutawayStateScript.STATE_HIDDEN:
+				var entry: Dictionary = resolved.get(str(raw_id), {})
+				var exposure := _exposure_for_module_entry(entry, rules)
+				if exposure != "internal":
+					interior_ghost_flag = true
+					if ghost_key.is_empty():
+						ghost_key = "interior"
+			_apply_holder_desired(holder as Node3D, state != CutawayStateScript.STATE_HIDDEN, ghost_key, interior_ghost_flag, state)
+	# Other part layers (girders, nodes, links) participate in cutaway peeling.
+	if cutaway_active:
+		for mapping in [["edge_nodes", "edge"], ["node_nodes", "node"], ["link_nodes", "link"]]:
+			var holders: Dictionary = _last_visual_result.get(str(mapping[0]), {})
+			var prefix := str(mapping[1])
+			for raw_id in holders.keys():
+				var holder = holders[raw_id]
+				if not (holder is Node3D) or not is_instance_valid(holder):
+					continue
+				var part_state := _layer_part_state("%s:%s" % [prefix, str(raw_id)], true)
+				var ghost_key := "cutaway" if part_state == CutawayStateScript.STATE_GHOST else ""
+				_apply_holder_desired(holder as Node3D, part_state != CutawayStateScript.STATE_HIDDEN, ghost_key, false, part_state)
+	else:
+		for mapping in ["edge_nodes", "node_nodes", "link_nodes"]:
+			var holders: Dictionary = _last_visual_result.get(mapping, {})
+			for raw_id in holders.keys():
+				var holder = holders[raw_id]
+				if holder is Node3D and is_instance_valid(holder):
+					_apply_holder_desired(holder as Node3D, true, "", false, CutawayStateScript.STATE_VISIBLE)
+	var silhouette = _last_visual_result.get("silhouette_node", null)
+	if silhouette is Node3D and is_instance_valid(silhouette):
+		(silhouette as Node3D).visible = true
+
+func _is_part_hidden_from_pick(type_name: String, part_id: String) -> bool:
+	var mapping := {
+		"panel": "panel_nodes",
+		"module": "module_nodes",
+		"edge": "edge_nodes",
+		"node": "node_nodes",
+		"link": "link_nodes"
+	}
+	var holder_key := str(mapping.get(type_name, ""))
+	if holder_key.is_empty():
+		return false
+	var holders: Dictionary = _last_visual_result.get(holder_key, {})
+	var holder = holders.get(part_id, null)
+	if holder is Node3D and is_instance_valid(holder):
+		if bool((holder as Node3D).get_meta("part_hidden", false)):
+			return true
+		if not (holder as Node3D).visible:
+			return true
+	return false
 
 func roll_camera(angle: float) -> void:
 	if _camera != null:
@@ -1477,7 +2255,7 @@ func _apply_hud_direction(label: Label, verdict: String) -> void:
 		color = UiKit.COL_GOOD
 	elif verdict == "worse":
 		color = UiKit.COL_DANGER
-	var last_direction_color = label.get_meta("hud_direction_color", null)
+	var last_direction_color = label.get_meta("hud_direction_color") if label.has_meta("hud_direction_color") else null
 	if not (last_direction_color is Color) or last_direction_color != color:
 		label.set_meta("hud_direction_color", color)
 		label.add_theme_color_override("font_color", color)
@@ -1778,48 +2556,86 @@ func _enter_relocation_mode(module_id: String) -> bool:
 	selection_changed.emit(selection_type, selection_id)
 	return true
 
-func reroute_auto_links() -> Dictionary:
+func preview_reroute_auto_links() -> Dictionary:
 	if design == null or read_only or _graph == null:
-		return {"ok": false, "rerouted": 0, "fallback": 0, "failed": 0}
+		return {
+			"ok": false, "rerouted": 0, "changed": 0, "fallback": 0, "failed": 0,
+			"still_cross_modules": 0, "mass_delta": 0.0, "cost_delta": 0.0,
+			"summary": "0 links re-routed · 0 still cross modules · mass +0.000 t · cost +0 cr",
+			"affected_links": [], "trial_source": {}, "revision": _command_stack.revision if _command_stack != null else 0
+		}
+	var preview := BulkReroutePreviewScript.build(design, Catalog.components, config, {
+		"combat_config": Catalog.get_combat_config(),
+		"hulls": Catalog.hulls
+	})
+	preview["revision"] = _command_stack.revision if _command_stack != null else 0
+	_last_bulk_reroute_preview = preview.duplicate(true)
+	return preview
+
+func apply_reroute_preview(preview: Dictionary) -> Dictionary:
+	if design == null or read_only or _graph == null:
+		return {"ok": false, "message": "Reroute is unavailable in read-only mode.", "rerouted": 0, "fallback": 0, "failed": 0}
+	if preview.is_empty() or not (preview.get("trial_source", {}) is Dictionary) or (preview.get("trial_source", {}) as Dictionary).is_empty():
+		return {"ok": false, "message": "No reroute preview is available.", "rerouted": 0, "fallback": 0, "failed": 0}
+	var base_fingerprint := str(preview.get("base_fingerprint", ""))
+	if not base_fingerprint.is_empty() and base_fingerprint != _document_fingerprint():
+		return {"ok": false, "message": "Reroute preview is stale; reopen the summary before applying.", "rerouted": 0, "fallback": 0, "failed": 0}
+	var rerouted := int(preview.get("rerouted", 0))
+	var fallback := int(preview.get("fallback", 0))
+	var failed := int(preview.get("failed", 0))
+	if rerouted <= 0:
+		return {
+			"ok": false, "rerouted": 0, "changed": int(preview.get("changed", 0)),
+			"fallback": fallback, "failed": failed,
+			"message": "No auto-routed conduits needed re-routing.",
+			"summary": str(preview.get("summary", ""))
+		}
 	var before := _snapshot()
-	var rerouted := 0
-	var fallback := 0
-	var failed := 0
-	for raw_link in _graph.links:
-		if not (raw_link is Dictionary):
-			continue
-		var link: Dictionary = raw_link
-		if bool(link.get("manual", false)):
-			continue
-		var route := ResourceNetworkScript.route_between_ports(
-			_graph,
-			str(link.get("from_part", "")),
-			str(link.get("from_port", "")),
-			str(link.get("to_part", "")),
-			str(link.get("to_port", "")),
-			Catalog.components,
-			config
-		)
-		if not bool(route.get("ok", false)):
-			failed += 1
-			continue
-		var route_path = route.get("path", [])
-		if not (route_path is Array):
-			failed += 1
-			continue
-		link["path"] = InteriorWorkOrdersScript.normalize_path(route_path)
-		rerouted += 1
-		if bool(route.get("fallback_through_module", false)):
-			fallback += 1
-	if rerouted > 0:
-		_graph.sort_graph()
-		_graph.apply_to_design(design)
-		_command_stack.record(before, _snapshot(), "Reroute conduits")
-		document_revision_changed.emit(_command_stack.revision)
-		_after_mutation(true)
-		_emit_placement_feedback("Rerouted %d auto conduit%s (%d kept a module fallback)." % [
-			rerouted, "" if rerouted == 1 else "s", fallback], true)
-	return {"ok": rerouted > 0, "rerouted": rerouted, "fallback": fallback, "failed": failed}
+	var trial_design = ShipDesign.from_dict((preview.get("trial_source", {}) as Dictionary).duplicate(true), config)
+	if trial_design == null:
+		return {"ok": false, "message": "Reroute trial copy could not be loaded.", "rerouted": 0, "fallback": 0, "failed": failed}
+	_graph.load_design(trial_design)
+	_graph.sort_graph()
+	_graph.apply_to_design(design)
+	_command_stack.record(before, _snapshot(), "Reroute conduits")
+	document_revision_changed.emit(_command_stack.revision)
+	_after_mutation(true)
+	_last_bulk_reroute_preview = {}
+	_emit_placement_feedback("Rerouted %d auto conduit%s (%d kept a module fallback)." % [
+		rerouted, "" if rerouted == 1 else "s", fallback], true)
+	return {
+		"ok": true,
+		"rerouted": rerouted,
+		"changed": int(preview.get("changed", 0)),
+		"fallback": fallback,
+		"failed": failed,
+		"still_cross_modules": int(preview.get("still_cross_modules", 0)),
+		"mass_delta": float(preview.get("mass_delta", 0.0)),
+		"cost_delta": float(preview.get("cost_delta", 0.0)),
+		"summary": str(preview.get("summary", "")),
+		"message": "Rerouted %d auto conduit%s (%d kept a module fallback)." % [
+			rerouted, "" if rerouted == 1 else "s", fallback]
+	}
+
+## Compatibility entry point: computes the same one-trial-copy summary then
+## commits it as one undoable composite command (UI uses the modal preview path).
+func reroute_auto_links() -> Dictionary:
+	var preview := preview_reroute_auto_links()
+	if not bool(preview.get("ok", false)) or int(preview.get("rerouted", 0)) <= 0:
+		return {
+			"ok": false,
+			"rerouted": int(preview.get("rerouted", 0)),
+			"fallback": int(preview.get("fallback", 0)),
+			"failed": int(preview.get("failed", 0))
+		}
+	var applied := apply_reroute_preview(preview)
+	return {
+		"ok": bool(applied.get("ok", false)),
+		"rerouted": int(applied.get("rerouted", 0)),
+		"fallback": int(applied.get("fallback", 0)),
+		"failed": int(applied.get("failed", 0)),
+		"summary": str(applied.get("summary", ""))
+	}
 
 func _placement_source() -> Variant:
 	if _relocating_module_id.is_empty():
@@ -1913,39 +2729,7 @@ func _interior_color(key: String, fallback_token: String) -> Color:
 	return PaletteData.resolve(token, PaletteData.color(fallback_token))
 
 func _apply_interior_presentation() -> void:
-	if _last_visual_result.is_empty():
-		return
-	var module_nodes: Dictionary = _last_visual_result.get("module_nodes", {})
-	if view_mode != VIEW_COMPONENTS:
-		for raw_id in module_nodes.keys():
-			var holder = module_nodes[raw_id]
-			if holder is Node3D and is_instance_valid(holder):
-				(holder as Node3D).remove_meta("interior_ghost")
-		return
-	var rules: Dictionary = config.get("exposure_rules", {})
-	var resolved := _resolved_module_map()
-	var interior_config := _interior_config()
-	var ghost_color := _interior_color("ghost", "ship.marker.muted")
-	var ghost_alpha := clampf(float(interior_config.get("ghost_alpha", 0.16)), 0.0, 1.0)
-	if _interior_ghost_material == null:
-		_interior_ghost_material = StandardMaterial3D.new()
-		_interior_ghost_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		_interior_ghost_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		_interior_ghost_material.cull_mode = BaseMaterial3D.CULL_DISABLED
-		_interior_ghost_material.no_depth_test = false
-	_interior_ghost_material.albedo_color = PaletteData.with_alpha(ghost_color, ghost_alpha)
-	for raw_id in module_nodes.keys():
-		var module_id := str(raw_id)
-		var holder = module_nodes[raw_id]
-		if not (holder is Node3D) or not is_instance_valid(holder):
-			continue
-		var entry: Dictionary = resolved.get(module_id, {})
-		var exposure := _exposure_for_module_entry(entry, rules)
-		if exposure == "internal":
-			(holder as Node3D).remove_meta("interior_ghost")
-			continue
-		(holder as Node3D).set_meta("interior_ghost", true)
-		_apply_ghost_material_recursive(holder as Node3D)
+	_apply_layer_presentation()
 
 func _apply_ghost_material_recursive(node: Node3D) -> void:
 	for child in node.get_children():
@@ -1961,10 +2745,16 @@ func _rebuild_audit_markers() -> void:
 		return
 	_clear_children(_audit_root)
 	_audit_marker_entries.clear()
-	if view_mode != VIEW_COMPONENTS or _audit_report.is_empty():
+	if view_mode != VIEW_COMPONENTS or _audit_report.is_empty() or not markers_visible:
 		return
-	var findings = _audit_report.get("findings", [])
-	if not (findings is Array) or (findings as Array).is_empty():
+	var raw_findings = _audit_report.get("findings", [])
+	if not (raw_findings is Array) or (raw_findings as Array).is_empty():
+		return
+	var findings: Array = []
+	for raw_finding in raw_findings:
+		if raw_finding is Dictionary and bool(marker_rule_filters.get(str((raw_finding as Dictionary).get("rule", "")), true)):
+			findings.append(raw_finding)
+	if findings.is_empty():
 		return
 	var interior_config := _interior_config()
 	var marker_size := maxf(float(interior_config.get("marker_size", 0.22)), 0.05)
@@ -3049,9 +3839,14 @@ func get_camera_preset() -> String:
 	return _camera.preset if _camera != null else ""
 
 func set_dry_dock_enabled(value: bool) -> void:
+	if dry_dock_enabled == value:
+		_sync_layer_controls()
+		return
 	dry_dock_enabled = value
 	if _dry_dock_host != null:
 		_dry_dock_host.visible = dry_dock_enabled
+	_sync_layer_controls()
+	_emit_layer_state_changed()
 
 func toggle_dry_dock() -> void:
 	set_dry_dock_enabled(not dry_dock_enabled)
@@ -3266,6 +4061,22 @@ func focus_view_point(point: Vector3) -> void:
 	_camera.target = point
 	_camera.update_camera_transform()
 
+func _mouse_binding_action(button_name: String, gesture: String, ctrl: bool, shift: bool, alt: bool) -> String:
+	if _bindings_table.is_empty():
+		_bindings_table = ShipyardBindingsScript.load_table()
+	return ShipyardBindingsScript.action_for_mouse(_bindings_table, button_name, gesture, ctrl, shift, alt)
+
+func _mouse_button_name(button_index: int) -> String:
+	match button_index:
+		MOUSE_BUTTON_LEFT:
+			return "MOUSE_BUTTON_LEFT"
+		MOUSE_BUTTON_RIGHT:
+			return "MOUSE_BUTTON_RIGHT"
+		MOUSE_BUTTON_MIDDLE:
+			return "MOUSE_BUTTON_MIDDLE"
+		_:
+			return ""
+
 func _on_viewport_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mouse_button: InputEventMouseButton = event
@@ -3274,19 +4085,19 @@ func _on_viewport_input(event: InputEvent) -> void:
 		if mouse_button.button_index == MOUSE_BUTTON_RIGHT:
 			_right_mouse_down = mouse_button.pressed
 		if mouse_button.button_index == MOUSE_BUTTON_RIGHT or mouse_button.button_index == MOUSE_BUTTON_MIDDLE:
+			var button_name := _mouse_button_name(mouse_button.button_index)
+			var action := _mouse_binding_action(button_name, "drag", mouse_button.ctrl_pressed, mouse_button.shift_pressed, mouse_button.alt_pressed)
 			if not mouse_button.pressed:
 				_dragging_orbit = false
 				_dragging_pan = false
 				_dragging_roll = false
-			elif mouse_button.ctrl_pressed:
-				_dragging_roll = true
-				_dragging_pan = false
-				_dragging_orbit = false
-			elif pan_modifier:
+			elif action == "camera.pan_shift_drag" or action == "camera.pan_alt_left" or pan_modifier:
 				_dragging_pan = true
 				_dragging_orbit = false
 				_dragging_roll = false
 			else:
+				# MMB drag and RMB drag are both orbit; RMB is the retained
+				# alternate CAD orbit and MMB the primary CAD orbit.
 				_dragging_orbit = true
 				_dragging_pan = false
 				_dragging_roll = false
@@ -3311,8 +4122,12 @@ func _on_viewport_input(event: InputEvent) -> void:
 			_last_mouse = mouse_button.position
 			var wheel_step := 1 if mouse_button.button_index == MOUSE_BUTTON_WHEEL_UP else -1
 			var right_held := _right_mouse_down or (mouse_button.button_mask & MOUSE_BUTTON_MASK_RIGHT) != 0
-			if right_held and is_placement_active():
+			var depth_action := _mouse_binding_action("MOUSE_BUTTON_RIGHT", "wheel", false, false, false)
+			var zoom_action := _mouse_binding_action("MOUSE_BUTTON_WHEEL", "wheel", false, false, false)
+			if right_held and is_placement_active() and depth_action == "placement.depth_wheel":
 				adjust_placement_depth(wheel_step)
+			elif zoom_action == "camera.zoom_wheel":
+				zoom_camera(float(wheel_step))
 			else:
 				zoom_camera(float(wheel_step))
 			_viewport_container.accept_event()
@@ -3353,8 +4168,6 @@ func _on_viewport_input(event: InputEvent) -> void:
 			return
 		if _dragging_orbit:
 			orbit_camera(motion.relative.x, motion.relative.y)
-		elif _dragging_roll:
-			roll_camera(motion.relative.x * 0.008)
 		elif _dragging_pan:
 			pan_camera(motion.relative.x, motion.relative.y)
 		else:
@@ -3572,6 +4385,8 @@ func _hit_test_placement(screen_position: Vector2) -> Dictionary:
 	var best_panel_distance := 12.0
 	for raw_panel in _graph.panels:
 		var panel: Dictionary = raw_panel
+		if _is_part_hidden_from_pick("panel", str(panel.get("id", ""))):
+			continue
 		var center := _panel_center(panel)
 		var distance := _camera.unproject_position(center).distance_to(screen_position)
 		if distance <= best_panel_distance:
@@ -3842,7 +4657,7 @@ func _pick_part_at_screen(screen_position: Vector2) -> Dictionary:
 	var panel_hits := _raycast_part_holders(panel_nodes, origin, direction)
 	var module_hits := _raycast_part_holders(module_nodes, origin, direction, components_mode)
 	var shell_ids := _shell_panel_ids()
-	var has_shell := not shell_ids.is_empty() and not components_mode
+	var has_shell := not shell_ids.is_empty() and not components_mode and shell_mode != SHELL_HIDDEN
 	var pointer_config := _panel_pointer_config()
 	var pick_min_weight := clampf(float(pointer_config.get("pick_min_weight", 0.65)), 0.0, 1.0)
 	var shell_open_for_pick := has_shell and _opened_shell_weight_at_screen(screen_position) >= pick_min_weight
@@ -3853,6 +4668,8 @@ func _pick_part_at_screen(screen_position: Vector2) -> Dictionary:
 	var best_distance := INF
 	for raw_module_id in module_hits.keys():
 		var module_id := str(raw_module_id)
+		if _is_part_hidden_from_pick("module", module_id):
+			continue
 		if has_shell and not shell_open_for_pick:
 			var exposure := _exposure_for_module_entry(resolved_map.get(module_id, {}), rules)
 			if exposure == "internal" or exposure == "armor":
@@ -3864,6 +4681,8 @@ func _pick_part_at_screen(screen_position: Vector2) -> Dictionary:
 			best_id = module_id
 	for raw_panel_id in panel_hits.keys():
 		var panel_id := str(raw_panel_id)
+		if _is_part_hidden_from_pick("panel", panel_id):
+			continue
 		if has_shell and not shell_ids.has(panel_id) and not shell_open_for_pick:
 			continue
 		var distance := float((panel_hits[raw_panel_id] as Dictionary).get("distance", INF))
@@ -3905,6 +4724,8 @@ func _projected_module_hit(screen_position: Vector2, internal_only: bool = false
 		var module: Dictionary = raw_module
 		if not bool(module.get("host_valid", false)) or not bool(module.get("component_valid", false)):
 			continue
+		if _is_part_hidden_from_pick("module", str(module.get("id", ""))):
+			continue
 		if internal_only and _exposure_for_module_entry(module, rules) != "internal":
 			continue
 		var module_world: Vector3 = module.get("center", Vector3.ZERO)
@@ -3923,7 +4744,10 @@ func _raycast_part_holders(holders: Dictionary, origin: Vector3, direction: Vect
 		if not (holder is Node3D) or not is_instance_valid(holder):
 			continue
 		var holder_node: Node3D = holder
-		if skip_ghost and bool(holder_node.get_meta("interior_ghost", false)):
+		if bool(holder_node.get_meta("part_hidden", false)) or not holder_node.visible:
+			continue
+		# Cutaway ghosted parts stay pickable; only components interior ghosts skip.
+		if skip_ghost and bool(holder_node.get_meta("interior_ghost", false)) and not bool(holder_node.get_meta("cutaway_ghost", false)):
 			continue
 		var hit := _raycast_holder_meshes(holder_node, origin, direction)
 		if hit.is_empty():
@@ -4155,6 +4979,8 @@ func _rebuild_visuals() -> void:
 	_clear_children(_grid_root)
 	_clear_children(_visual_root)
 	_clear_children(_debug_root)
+	_layer_mesh_cache.clear()
+	_layer_original_materials.clear()
 	_last_debug_counts = {
 		"grid_lines": 0,
 		"node_ids": 0,
@@ -4167,6 +4993,8 @@ func _rebuild_visuals() -> void:
 	if _graph == null:
 		return
 	_build_grid()
+	if _grid_root != null:
+		_grid_root.visible = grid_visible
 	var edge_results: Dictionary = _edge_result_map()
 	_build_ship_visuals(edge_results)
 	if debug_enabled:
@@ -5370,16 +6198,16 @@ func _build_ship_visuals(edge_results: Dictionary) -> void:
 		"selection_id": selection_id,
 		"hover_type": hover_type,
 		"hover_id": hover_id,
-		"show_panels": not components_mode,
+		"show_panels": true,
 		"show_networks": network_overlay_enabled or components_mode,
 		"network_scale": _interior_network_scale() if components_mode else 1.0,
-		"silhouette": silhouette_enabled and not components_mode,
+		"silhouette": silhouette_enabled,
 		"metrics": _validated_geometry_metrics()
 	})
 	result["holder"] = holder
 	_last_visual_result = result
 	var edge_nodes: Dictionary = result.get("edge_nodes", {})
-	if debug_enabled:
+	if debug_enabled or stress_overlay_enabled:
 		for edge_id in edge_nodes.keys():
 			var edge_result: Dictionary = edge_results.get(str(edge_id), {})
 			if edge_result.is_empty():
@@ -5431,16 +6259,30 @@ func _refresh_ship_visuals() -> bool:
 		"selection_id": selection_id,
 		"hover_type": hover_type,
 		"hover_id": hover_id,
-		"show_panels": not components_mode,
+		"show_panels": true,
 		"show_networks": network_overlay_enabled or components_mode,
 		"network_scale": _interior_network_scale() if components_mode else 1.0,
-		"silhouette": silhouette_enabled and not components_mode,
+		"silhouette": silhouette_enabled,
 		"metrics": _validated_geometry_metrics()
 	})
 	if refreshed.is_empty() or refreshed.get("root", null) == null:
 		return false
 	refreshed["holder"] = holder
 	_last_visual_result = refreshed
+	_layer_mesh_cache.clear()
+	if debug_enabled or stress_overlay_enabled:
+		var refreshed_edges: Dictionary = refreshed.get("edge_nodes", {})
+		var edge_results: Dictionary = _edge_result_map()
+		for raw_edge_id in refreshed_edges.keys():
+			var edge_id := str(raw_edge_id)
+			var edge_result: Dictionary = edge_results.get(edge_id, {})
+			if edge_result.is_empty():
+				continue
+			ShipVisualBuilderScript.tint_holder(
+				refreshed_edges[raw_edge_id],
+				MaterialLibrary.stress_color(str(edge_result.get("classification", "")), config),
+				0.55
+			)
 	_apply_interior_presentation()
 	_apply_panel_offsets_to_visuals()
 	_apply_subsystem_highlight(get_hovered_subsystem())
@@ -5464,6 +6306,8 @@ func set_silhouette_enabled(value: bool) -> void:
 		if not _refresh_ship_visuals():
 			_rebuild_visuals()
 		_mark_pointer_exposure_dirty()
+	_sync_layer_controls()
+	_emit_layer_state_changed()
 
 func is_explode_enabled() -> bool:
 	return explode_enabled

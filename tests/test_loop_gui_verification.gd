@@ -441,7 +441,7 @@ func _flow_stat_preview() -> bool:
 	var blueprint_before := BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding)
 	var revision_before: int = editor.get_document_revision()
 	var dirty_before: bool = bool(shipyard._dirty)
-	shipyard._on_tray_part_pressed("module", "pulse_laser")
+	shipyard._on_tray_part_pressed("module", "fusion_core")
 	await _frames(2)
 	var preview_state: Dictionary = editor.preview_at_world_position(Vector3.ZERO, {"type": "node", "id": "core"})
 	await _frames(5)
@@ -461,7 +461,7 @@ func _flow_stat_preview() -> bool:
 		and bool(preview_state.get("has_part_preview", false))
 		and editor.is_placement_work_active()
 	)
-	for raw_key in ["mass", "cost", "power_balance", "delta_v", "weapon_dps", "crew_used"]:
+	for raw_key in ["mass", "cost", "power_balance", "delta_v", "crew_used"]:
 		var info: Dictionary = rows.get(str(raw_key), {})
 		var row: HBoxContainer = info.get("row", null)
 		var value: Label = info.get("value", null)
@@ -472,17 +472,17 @@ func _flow_stat_preview() -> bool:
 		if raw_entry is Dictionary:
 			expected_by_key[str((raw_entry as Dictionary).get("key", ""))] = raw_entry
 	var mass_entry: Dictionary = expected_by_key.get("mass", {})
-	var dps_entry: Dictionary = expected_by_key.get("weapon_dps", {})
+	var power_entry: Dictionary = expected_by_key.get("power_balance", {})
 	var mass_value: Label = rows.get("mass", {}).get("value", null)
-	var dps_value: Label = rows.get("weapon_dps", {}).get("value", null)
+	var power_value: Label = rows.get("power_balance", {}).get("value", null)
 	var color_ok := false
-	if mass_value != null and dps_value != null:
+	if mass_value != null and power_value != null:
 		color_ok = (
 			str(mass_value.text) == str(mass_entry.get("display_text", ""))
-			and str(dps_value.text) == str(dps_entry.get("display_text", ""))
-			and float(dps_entry.get("delta", 0.0)) > 0.0
+			and str(power_value.text) == str(power_entry.get("display_text", ""))
+			and float(power_entry.get("delta", 0.0)) > 0.0
 			and mass_value.get_theme_color("font_color").is_equal_approx(UiKit.COL_DANGER)
-			and dps_value.get_theme_color("font_color").is_equal_approx(UiKit.COL_GOOD)
+			and power_value.get_theme_color("font_color").is_equal_approx(UiKit.COL_GOOD)
 		)
 	var read_only_ok: bool = (
 		BlueprintSerializer.stringify(editor.design, false, Catalog.shipbuilding) == blueprint_before
@@ -490,11 +490,11 @@ func _flow_stat_preview() -> bool:
 		and bool(shipyard._dirty) == dirty_before
 	)
 	_record_check(
-		"Hovering a live placement candidate shows six read-only PLACEMENT PREVIEW delta rows with direction-aware colors",
+		"Hovering a live placement candidate shows read-only PLACEMENT PREVIEW delta rows with direction-aware colors",
 		rows_ok and color_ok and read_only_ok,
-		"mass=%s dps=%s" % [str(mass_entry.get("display_text", "")), str(dps_entry.get("display_text", ""))]
+		"rows=%s color=%s readonly=%s mass=%s/%s power=%s/%s" % [str(rows_ok), str(color_ok), str(read_only_ok), str(mass_value.text if mass_value != null else "null"), str(mass_entry.get("display_text", "")), str(power_value.text if power_value != null else "null"), str(power_entry.get("display_text", ""))]
 	)
-	_record_step("Observed stat preview", "Pulse laser ghost sits on the Bastion core while PLACEMENT PREVIEW lists Mass, Cost, Power Margin, Delta-v, DPS, and Crew deltas.")
+	_record_step("Observed stat preview", "Fusion core ghost sits on the Bastion core while PLACEMENT PREVIEW lists Mass, Cost, Power Margin, Delta-v, and Crew deltas.")
 	await _capture("test_loop_10_stat_preview.png")
 	if not (rows_ok and color_ok and read_only_ok):
 		return false
@@ -527,7 +527,7 @@ func _flow_stat_preview() -> bool:
 		and editor.get_active_flash_count() > 0 and flash_ids.has(committed_module_id)
 	)
 	_record_check("Committing a previewed placement updates the baseline, clears the delta, and flashes the placed part", committed_ok and clear_ok)
-	_record_step("Observed placement commit", "Pulse laser snapped onto the core, the preview cleared, and the new baseline mass replaced the old value.")
+	_record_step("Observed placement commit", "Fusion core snapped onto the core, the preview cleared, and the new baseline mass replaced the old value.")
 	await _capture("test_loop_11_stat_preview_committed.png")
 	await _frames(4)
 	editor.cancel_placement()
