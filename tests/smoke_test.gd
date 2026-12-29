@@ -77,8 +77,8 @@ func _initialize() -> void:
 		var component: Dictionary = raw_component
 		components[str(component.get("id", ""))] = component
 
-	_check(hulls.size() == 3, "Catalog contains three hulls.")
-	_check(components.size() == 31, "Catalog contains thirty-one modules.")
+	_check(hulls.size() == 4, "Catalog contains four hulls.")
+	_check(components.size() == 32, "Catalog contains thirty-two modules.")
 
 	for raw_hull in hulls:
 		var hull: Dictionary = raw_hull
@@ -364,6 +364,7 @@ func _initialize() -> void:
 	_run_pressure_checks(hulls, components, combat, shipbuilding)
 	_run_module_fuel_checks(hulls, components, combat, shipbuilding)
 	_run_damage_control_checks(hulls, components, combat, shipbuilding)
+	_run_argus_hull_checks(hulls, components, combat, shipbuilding)
 	_run_interior_audit_checks(hulls, components, combat, shipbuilding)
 	_run_layout_tradeoff_checks(hulls, components, combat, shipbuilding)
 	_run_work_order_formula_checks(hulls, components, combat, shipbuilding)
@@ -4528,11 +4529,11 @@ func _run_shipbuilding_foundation_checks(hulls: Array, components: Dictionary, c
 		if definition.placement_behavior.is_empty():
 			catalog_valid = false
 	_check(
-		available_parts.size() == 37 and all_parts.size() == 39 and catalog_valid
+		available_parts.size() == 38 and all_parts.size() == 40 and catalog_valid
 		and int(category_counts.get("girder", 0)) == 4 and int(category_counts.get("panel", 0)) == 2
 		and int(category_counts.get("reactor", 0)) == 3 and int(category_counts.get("engine", 0)) == 3
 		and int(category_counts.get("shield", 0)) == 3 and int(category_counts.get("weapon", 0)) == 5
-		and int(category_counts.get("armor", 0)) == 3 and int(category_counts.get("utility", 0)) == 6
+		and int(category_counts.get("armor", 0)) == 3 and int(category_counts.get("utility", 0)) == 7
 		and int(category_counts.get("fuel_tank", 0)) == 3 and int(category_counts.get("crew", 0)) == 1
 		and int(category_counts.get("bridge", 0)) == 1 and int(category_counts.get("conduit", 0)) == 2
 		and int(category_counts.get("hardpoint", 0)) == 1,
@@ -6031,7 +6032,7 @@ func _run_resource_network_checks(hulls: Array, components: Dictionary, combat: 
 			and not _validation_has_warning(stock_validation, "no fuel connection")
 		)
 	_check(
-		stock_entries.size() == 3 and stock_valid.get("kestrel_corvette", false),
+		stock_entries.size() == 5 and stock_valid.get("kestrel_corvette", false),
 		"Stock Kestrel Skirmisher validates with meter-dimensioned parts and connected fuel/power links."
 	)
 	_check(
@@ -6256,7 +6257,8 @@ func _run_live_systems_checks(hulls: Array, components: Dictionary, combat: Dict
 	}
 	var stock_doc = _load_json("res://data/designs_stock.json")
 	var stock_entries: Array = (stock_doc as Dictionary).get("designs", []) if stock_doc is Dictionary else []
-	var stock_regression_ok := stock_entries.size() == 3
+	var stock_regression_ok := true
+	var regression_checked := 0
 	for raw_entry in stock_entries:
 		var entry: Dictionary = raw_entry
 		var entry_id := str(entry.get("id", ""))
@@ -6264,7 +6266,12 @@ func _run_live_systems_checks(hulls: Array, components: Dictionary, combat: Dict
 		var hull := _hull_by_id(hulls, design.hull_class)
 		var stats: Dictionary = ShipCalculatorScript.calculate_graph(hull, design, components, combat, shipbuilding)
 		var expected: Dictionary = baseline.get(entry_id, {})
-		stock_regression_ok = stock_regression_ok and not expected.is_empty() and int(stats.get("offline_module_count", -1)) == 0
+		if expected.is_empty():
+			# New hull classes are validated by their own checks below; the
+			# regression guard only covers the pre-existing stock designs.
+			continue
+		regression_checked += 1
+		stock_regression_ok = stock_regression_ok and int(stats.get("offline_module_count", -1)) == 0
 		stock_regression_ok = stock_regression_ok and absf(float(stats.get("weapon_dps", 0.0)) - float(stats.get("installed_weapon_dps", -1.0))) < 0.001
 		stock_regression_ok = stock_regression_ok and absf(float(stats.get("thrust", 0.0)) - float(stats.get("installed_thrust", -1.0))) < 0.001
 		stock_regression_ok = stock_regression_ok and absf(float(stats.get("shield_capacity", 0.0)) - float(stats.get("installed_shield_capacity", -1.0))) < 0.001
@@ -6273,7 +6280,7 @@ func _run_live_systems_checks(hulls: Array, components: Dictionary, combat: Dict
 			if absf(actual - float(expected[key])) > 0.001:
 				stock_regression_ok = false
 	_check(
-		stock_regression_ok,
+		stock_regression_ok and regression_checked == 3,
 		"Stock designs remain fully routed with online stats byte-equivalent to the pre-cascade baseline values."
 	)
 	# Grouped battle-log cause lines for shared offline transitions.
@@ -6564,7 +6571,7 @@ func _run_roster_formula_checks(hulls: Array, components: Dictionary, combat: Di
 	store.configure_storage(temp_paths[0], temp_paths[1], temp_paths[2], temp_paths[3])
 
 	# Stock data
-	_check(store.stock_designs.size() == 3, "RosterStore loads three stock designs from data.")
+	_check(store.stock_designs.size() == 5, "RosterStore loads five stock designs from data.")
 	var stock_designs_ok := true
 	for record in store.stock_designs:
 		var stock_id := str(record.get("id", ""))
@@ -7175,3 +7182,117 @@ func _run_test_loop_formula_checks(hulls: Array, components: Dictionary, combat:
 	store.set_ui_sound_volume_db(99.0)
 	var clamped_high := is_equal_approx(store.get_ui_sound_volume_db(), 0.0)
 	_check(clamped_low and clamped_high, "UI sound volume settings clamp to the supported -40 dB to 0 dB range.")
+
+func _run_argus_hull_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
+	# --- Capital / carrier-ready hull (data + generated layout) -------------
+	var hull: Dictionary = _hull_by_id(hulls, "argus_dreadnought")
+	var budget: Dictionary = shipbuilding.get("hull_budgets", {}).get("argus_dreadnought", {})
+	var dimensions: Dictionary = hull.get("dimensions", {})
+	_check(
+		not hull.is_empty()
+		and str(hull.get("role", "")).to_lower().contains("capital")
+		and float(dimensions.get("length", 0.0)) >= 30.0
+		and float(dimensions.get("width", 0.0)) >= 12.0
+		and int(hull.get("crew_capacity", 0)) >= 200
+		and int(budget.get("max_nodes", 0)) > 0
+		and int(budget.get("max_module_slots", 0)) >= 30,
+		"Argus hull record declares a capital hull with its graph budget."
+	)
+	HullTemplateGeneratorScript.last_error = ""
+	var blueprint: Dictionary = HullTemplateGeneratorScript.generate_blueprint("argus_dreadnought", components)
+	var node_count := (blueprint.get("nodes", []) as Array).size() if not blueprint.is_empty() else 0
+	var edge_count := (blueprint.get("edges", []) as Array).size() if not blueprint.is_empty() else 0
+	_check(
+		not blueprint.is_empty()
+		and node_count == int(budget.get("max_nodes", -1))
+		and edge_count == int(budget.get("max_edges", -1))
+		and (blueprint.get("modules", []) as Array).size() <= int(budget.get("max_module_slots", 0)),
+		"Argus template generates a graph inside its declared budget."
+	)
+	var design = ShipDesignScript.from_dict(blueprint, shipbuilding)
+	var stats: Dictionary = ShipCalculatorScript.calculate_design(hull, design, components, combat, shipbuilding)
+	var state: Dictionary = StructuralCombatScript.initialize_state(design, stats.get("load_result", {}), shipbuilding, combat, hull, components)
+	var topology: Dictionary = state.get("compartments", {})
+	var compartments: Dictionary = topology.get("compartments", {})
+	var hangar_id := ""
+	var hangar_volume := 0.0
+	for raw_id in topology.get("order", []):
+		var comp_id := str(raw_id)
+		var comp: Dictionary = compartments.get(comp_id, {})
+		if float(comp.get("volume", 0.0)) > hangar_volume:
+			hangar_volume = float(comp.get("volume", 0.0))
+			hangar_id = comp_id
+	var hangar_module_types: Array[String] = []
+	if not hangar_id.is_empty():
+		for raw_mid in (compartments.get(hangar_id, {}) as Dictionary).get("module_ids", []):
+			var record: Dictionary = (state.get("module_records", {}) as Dictionary).get(str(raw_mid), {})
+			hangar_module_types.append(str(record.get("type", "")))
+	_check(
+		(topology.get("order", []) as Array).size() >= 6
+		and hangar_volume >= 400.0
+		and hangar_module_types.has("crew_quarters")
+		and hangar_module_types.has("vent_hatch")
+		and not hangar_module_types.has("fusion_core")
+		and not hangar_module_types.has("antimatter_core"),
+		"Argus derives sealed compartments with a large hangar bay that holds a crew pool and emergency vent hardware and no reactors."
+	)
+	# Carrier-readiness seams exist; the strike-craft systems explicitly do not.
+	var forbidden_terms := ["fighter", "bomber", "strike_craft", "launch_bay", "pilot", "flight_deck", "hangar_launch"]
+	var carrier_systems: Array[String] = []
+	for raw_id in components.keys():
+		var component: Dictionary = components[raw_id]
+		var haystack := ("%s %s %s" % [str(raw_id), str(component.get("name", "")), str(component.get("category", ""))]).to_lower()
+		for term in forbidden_terms:
+			if haystack.contains(term):
+				carrier_systems.append(str(raw_id))
+				break
+	_check(carrier_systems.is_empty() and _slot_total(hull) > 0,
+		"Catalog contains no strike-craft, launch, or pilot components: the hull is carrier-ready by layout only.")
+	# --- Argus stock designs ---------------------------------------------
+	var stock_doc = _load_json("res://data/designs_stock.json")
+	var stock_entries: Array = (stock_doc as Dictionary).get("designs", []) if stock_doc is Dictionary else []
+	var argus_records: Dictionary = {}
+	for raw_entry in stock_entries:
+		if not (raw_entry is Dictionary):
+			continue
+		var entry: Dictionary = raw_entry
+		if str(entry.get("hull_class", "")) == "argus_dreadnought":
+			argus_records[str(entry.get("id", ""))] = entry
+	var stock_ok := true
+	var hangar_ok := true
+	for design_id in ["stock_argus_carrier", "stock_argus_siege"]:
+		if not argus_records.has(design_id):
+			stock_ok = false
+			hangar_ok = false
+			continue
+		var stock_design = ShipDesignScript.from_dict((argus_records[design_id] as Dictionary).get("blueprint", {}), shipbuilding)
+		var stock_stats: Dictionary = ShipCalculatorScript.calculate_design(hull, stock_design, components, combat, shipbuilding)
+		var stock_validation: Dictionary = ShipCalculatorScript.validate_graph(hull, stock_stats, stock_design, shipbuilding)
+		var connectivity: Dictionary = stock_stats.get("connectivity", {})
+		if not bool(stock_validation.get("valid", false)) \
+				or int(connectivity.get("blocked_link_count", -1)) != 0 \
+				or int(stock_stats.get("offline_module_count", -1)) != 0 \
+				or float(stock_stats.get("delta_v", 0.0)) <= 0.0 \
+				or float(stock_stats.get("mass", INF)) > float(budget.get("max_mass", 0.0)) \
+				or float(stock_stats.get("cost", INF)) > float(budget.get("max_cost", 0.0)):
+			stock_ok = false
+		var stock_state: Dictionary = StructuralCombatScript.initialize_state(stock_design, stock_stats.get("load_result", {}), shipbuilding, combat, hull, components)
+		var stock_topology: Dictionary = stock_state.get("compartments", {})
+		var stock_compartments: Dictionary = stock_topology.get("compartments", {})
+		var best_id := ""
+		var best_volume := 0.0
+		for raw_id in stock_topology.get("order", []):
+			var comp_id := str(raw_id)
+			var comp: Dictionary = stock_compartments.get(comp_id, {})
+			if float(comp.get("volume", 0.0)) > best_volume:
+				best_volume = float(comp.get("volume", 0.0))
+				best_id = comp_id
+		var types: Array[String] = []
+		if not best_id.is_empty():
+			for raw_mid in (stock_compartments.get(best_id, {}) as Dictionary).get("module_ids", []):
+				var record: Dictionary = (stock_state.get("module_records", {}) as Dictionary).get(str(raw_mid), {})
+				types.append(str(record.get("type", "")))
+		if best_volume < 400.0 or not types.has("crew_quarters") or not types.has("vent_hatch"):
+			hangar_ok = false
+	_check(stock_ok, "Both Argus stock designs validate, route fully, and stay inside the hull budget.")
+	_check(hangar_ok, "Both Argus stock designs keep a large hangar compartment with a crew pool and vent hardware.")

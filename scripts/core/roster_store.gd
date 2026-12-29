@@ -867,15 +867,21 @@ func get_stock_designs() -> Array[Dictionary]:
 
 func get_test_sortie_enemy_options() -> Array[Dictionary]:
 	var options: Array[Dictionary] = []
-	for raw_hull_id in Catalog.hull_order:
-		var hull_id := str(raw_hull_id)
-		var stock := get_stock_design_for_hull(hull_id)
-		if stock.is_empty():
+	var seen_ids: Dictionary = {}
+	# Every stock design is selectable, so a hull class may offer more than one
+	# role (for example a carrier-ready and a siege build of the same class).
+	for raw_stock in stock_designs:
+		if not (raw_stock is Dictionary):
 			continue
+		var stock: Dictionary = raw_stock
+		var stock_id := str(stock.get("id", ""))
+		if stock_id.is_empty() or seen_ids.has(stock_id):
+			continue
+		seen_ids[stock_id] = true
 		options.append({
-			"id": str(stock.get("id", "")),
-			"name": str(stock.get("name", hull_id)),
-			"hull_class": str(stock.get("hull_class", hull_id)),
+			"id": stock_id,
+			"name": str(stock.get("name", stock_id)),
+			"hull_class": str(stock.get("hull_class", "")),
 			"is_dummy": false,
 			"passive": false
 		})

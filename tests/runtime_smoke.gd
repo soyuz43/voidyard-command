@@ -48,8 +48,8 @@ func _run() -> void:
 	await get_tree().process_frame
 	await get_tree().process_frame
 	_check(main._current_screen != null and main._current_screen.has_method("_on_battle_pressed"), "Main opens the shipyard.")
-	_check(Catalog.hull_order.size() == 3, "Catalog autoload loaded three hulls.")
-	_check(Catalog.components.size() == 31, "Catalog autoload loaded thirty-one modules.")
+	_check(Catalog.hull_order.size() == 4, "Catalog autoload loaded four hulls.")
+	_check(Catalog.components.size() == 32, "Catalog autoload loaded thirty-two modules.")
 	var shipyard = main._current_screen
 	_check(shipyard._design != null, "Shipyard selects a starting design.")
 	shipyard._select_hull("bastion_frigate")
@@ -2164,9 +2164,10 @@ func _run_test_sortie_routing_checks(main, player_id: String, enemy_id: String, 
 			stock_options_ok = false
 	_check(
 		enemy_ids.has("stock_kestrel_corvette") and enemy_ids.has("stock_bastion_frigate")
-		and enemy_ids.has("stock_leviathan_destroyer") and enemy_ids.has("dummy")
-		and enemy_options.size() == 4 and stock_options_ok,
-		"Test Sortie enemy list offers the three stock designs plus a passive Dummy Target."
+		and enemy_ids.has("stock_leviathan_destroyer") and enemy_ids.has("stock_argus_carrier")
+		and enemy_ids.has("stock_argus_siege") and enemy_ids.has("dummy")
+		and enemy_options.size() == 6 and stock_options_ok,
+		"Test Sortie enemy list offers every stock design plus a passive Dummy Target."
 	)
 	var rejected_user_enemy: Dictionary = RosterStore.build_test_sortie_config(player_id, player_id)
 	var stock_config: Dictionary = RosterStore.build_test_sortie_config(player_id, enemy_id)
@@ -3667,16 +3668,21 @@ func _run_starter_template_runtime_checks(main, player_id: String) -> void:
 		_check(library_modal_ok and not library_modal.is_open(), "Library New Design opens the Start From modal on the default tab and CANCEL dismisses it.")
 
 func _run_hull_generator_runtime_checks() -> void:
-	var hull_ids := ["kestrel_corvette", "bastion_frigate", "leviathan_destroyer"]
+	var hull_ids := ["kestrel_corvette", "bastion_frigate", "leviathan_destroyer", "argus_dreadnought"]
 	var templates: Dictionary = HullTemplateGeneratorScript.load_templates(Catalog.shipbuilding)
 	var parsed_file = JSON.parse_string(FileAccess.get_file_as_string(HullTemplateGeneratorScript.TEMPLATES_PATH))
 	_check(
 		typeof(parsed_file) == TYPE_DICTIONARY
 		and int((parsed_file as Dictionary).get("schema_version", 0)) == HullTemplateGeneratorScript.SCHEMA_VERSION
 		and templates.size() == hull_ids.size(),
-		"Hull templates load at the supported schema version with all three stock hulls."
+		"Hull templates load at the supported schema version with all four stock hulls."
 	)
-	var expected_fields: Array = HullTemplateGeneratorScript.TEMPLATE_FIELDS
+	var required_fields: Array[String] = []
+	for raw_required in HullTemplateGeneratorScript.TEMPLATE_FIELDS:
+		required_fields.append(str(raw_required))
+	var expected_fields: Array[String] = required_fields.duplicate()
+	for raw_optional in HullTemplateGeneratorScript.TEMPLATE_OPTIONAL_FIELDS:
+		expected_fields.append(str(raw_optional))
 	var removed_fields := [
 		"form", "top_lanes", "side_rows", "bow_taper", "stern_taper",
 		"stringers", "mount_sites"
@@ -3689,7 +3695,7 @@ func _run_hull_generator_runtime_checks() -> void:
 			if not expected_fields.has(str(raw_key)):
 				unknown_fields.append(str(raw_key))
 		var missing_fields: Array[String] = []
-		for field in expected_fields:
+		for field in required_fields:
 			if not template.has(field):
 				missing_fields.append(str(field))
 		var outer_skin: Dictionary = template.get("outer_skin_bands", {})
@@ -4337,7 +4343,7 @@ func _run_shipyard_foundation_runtime_checks(shipyard, editor: ShipyardEditor) -
 	var undo_before := editor._command_stack.undo_depth()
 
 	var catalog_entries: Array[PartDefinition] = Catalog.get_part_definitions(false)
-	var tray_keys_ok: bool = shipyard._parts_tray_buttons.size() == catalog_entries.size() and catalog_entries.size() == 37
+	var tray_keys_ok: bool = shipyard._parts_tray_buttons.size() == catalog_entries.size() and catalog_entries.size() == 38
 	var catalog_selection_ok := true
 	var selection_cancel_ok := true
 	var catalog_errors: Array[String] = []

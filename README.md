@@ -181,15 +181,61 @@ CREW UNFAMILIAR BACKUP: assigned=2 started=211 travel=1.5s setup=2.0s hops=1
 CREW LOCAL (in the zone): assigned=2 started=2 travel=0.0s setup=0.0s
 ```
 
+## Capital Ship / Carrier-Ready Hull (0.20.0)
+
+`argus_dreadnought` is a fourth hull class: a capital hull roughly 4-5x the
+footprint of a Leviathan (20 x 6 x 40 m), 60 base crew, 220 bunks, 4500 hull
+HP. It is **carrier-ready by layout only** - there are no strike craft,
+launch mechanics, pilot AI, or flight-deck systems.
+
+- **Hull record / budget / legacy frame**: `data/hulls.json`,
+  `data/shipbuilding.json` -> `hull_budgets.argus_dreadnought` (151 nodes,
+  359 edges, 40 module slots) and `default_frames.argus_dreadnought`.
+- **Volumetric template**: `data/hull_templates.json` -> `argus_dreadnought`.
+  It opts into new *optional* template fields that leave the three existing
+  hulls byte-identical: `sealed_bulkheads` (transverse pressure bulkheads at
+  the bulkhead stations), `outer_girder` / `brace_girder` /
+  `outer_material` / `brace_material`, and `preferred_x_overrides` (per
+  component/category station preference used to steer a hangar into its own
+  section instead of post-hoc module surgery).
+- **Compartment layout**: six sealed compartments - bow armour section, command
+  bridge, machinery bay (reactors, damage control, capacitor), a **700 m3
+  hangar bay**, and an aft fuel/antimatter section, plus two unpressurised
+  sections. The hangar holds the pilot pool (`crew_quarters`) and emergency
+  vent hardware (`vent_hatch`) and contains no reactors.
+- **Stock designs** (`data/designs_stock.json`):
+  `stock_argus_carrier` (hangar-focused, minimal weapons, 30 modules, mass
+  8093 t, cost 51554, crew 124/220) and `stock_argus_siege` (heavy weapons,
+  36 modules, mass 8356 t, cost 58843, crew 145/220). Both validate, route
+  fully (no blocked links, no offline modules), and are selectable in Deploy
+  and Test Sortie.
+- **Regeneration**: `tests/argus_stock_builder.gd` regenerates both stock
+  designs from the template (re-runnable; it replaces only Argus entries).
+
+`vent_hatch` is a **placement seam, not a mechanic**: it has no ports and no
+stats, and no seal/vent *action* or crew evacuation exists yet. Compartments
+do seal and vent naturally through the pressure model, but the deliberate
+damage-control vent action and the evacuate-before-vent race are deferred.
+
+```powershell
+# Headless capital battle (balance + determinism)
+& "E:\Video_Games\Godot_4.7.2\Godot_v4.7.2-stable_win64_console.exe" --headless --path . res://tests/argus_battle_scenario.tscn
+# Windowed GUI verification (requires a display)
+& "E:\Video_Games\Godot_4.7.2\Godot_v4.7.2-stable_win64.exe" --path . res://tests/argus_gui_verification.tscn
+```
+
 ## Tests
 
 ```powershell
 .\run.ps1 -Mode test
 ```
 
-- `tests/smoke_test.gd` — **577** formula/data checks (validation, ports/routing, module-footprint/opposite-resource routing avoidance + fallback, fuel/delta-v, live `evaluate_live` graph cases, online-vs-installed aggregation, stock-stat regression guard, structural combat, impact event/debris math, compartment derivation determinism/seeded-vs-void, breach-area scaling, exponential decay, equalization conservation, small-leak vs blowout classification, double-hull vacuum buffer, pressure-load cause/cascade cap, module integrity derivation/ratios, module OBB ray ordering/destroyed exclusion, tank vent to zero/dump burst, link rupture → blocked → reroute, structure-loss rupture, interior audit determinism/read-only rules/service-access/blocked-link coverage, work-order rule-table coverage/uniqueness/ack-key determinism+staleness/trial-copy plan purity, unified Change Preview section visibility/gauges/direction verdicts, additive `acknowledged_findings` normalization, layout tradeoff read-only snapshots/deltas/verdicts, marker-shape table coverage/palette tones, cheap link dispositions on hand-built graphs, trial-copy link-change evaluation purity/deltas, Change Preview interior link list, runtime-state never serialized/installed totals unchanged, binding-table collision/lookup audit, workspace state defaults/round-trip/filter consistency, cutaway plane/partition math, bulk reroute trial-copy purity/summary equality, palette guardrail (210 tokens), visuals, dry dock, roster, preview, templates).
+- `tests/smoke_test.gd` — **596** formula/data checks (validation, ports/routing, module-footprint/opposite-resource routing avoidance + fallback, fuel/delta-v, live `evaluate_live` graph cases, online-vs-installed aggregation, stock-stat regression guard, structural combat, impact event/debris math, compartment derivation determinism/seeded-vs-void, breach-area scaling, exponential decay, equalization conservation, small-leak vs blowout classification, double-hull vacuum buffer, pressure-load cause/cascade cap, module integrity derivation/ratios, module OBB ray ordering/destroyed exclusion, tank vent to zero/dump burst, link rupture → blocked → reroute, structure-loss rupture, interior audit determinism/read-only rules/service-access/blocked-link coverage, work-order rule-table coverage/uniqueness/ack-key determinism+staleness/trial-copy plan purity, unified Change Preview section visibility/gauges/direction verdicts, additive `acknowledged_findings` normalization, layout tradeoff read-only snapshots/deltas/verdicts, marker-shape table coverage/palette tones, cheap link dispositions on hand-built graphs, trial-copy link-change evaluation purity/deltas, Change Preview interior link list, runtime-state never serialized/installed totals unchanged, binding-table collision/lookup audit, workspace state defaults/round-trip/filter consistency, cutaway plane/partition math, bulk reroute trial-copy purity/summary equality, palette guardrail (210 tokens), visuals, dry dock, roster, preview, templates).
 - `tests/runtime_smoke.gd` — **510** end-to-end checks (shipyard, save/load, Test Sortie routing, network links, tactical orders/formations/steering, structural severing/detachment, live systems cascade/mount slump/HUD/F3/telemetry/FX, pressure small-breach venting/vapor/blowout kick/shock/load cascade/bounded depth/telemetry/log/F3/replay determinism/victory, module reactor kill cascade, tank drain to engine fuel-offline, only-fuel-trunk rupture drift hulk, fuel-link reroute after rupture, HUD fuel readout, F3 module bars/tank readouts, wreck snapshot one-time vent FX, damage-control reroute/manual links/no-DC permanence, engines-out drift, replay + fx-on/off determinism, impact debris spawn/pause/TTL/caps/determinism, F3 reports, unified Change Preview rows/gauges, work-order apply/undo/ack/restore flows, acknowledgment save/load persistence, revision-cache invalidation, fleet/roster/deploy open-vs-acknowledged summaries, drag-to-relocate input path/threshold/cancel/deny, drag–guided commit parity, preview purity + zero pointer-move compile/audit/route counters, snap-signature cache hit/miss/invalidation, module+link undo/redo, ack staleness on moved modules, tint lifecycle, marker shapes/click-to-card/hover/empty-clear, view-triad faces/ring-roll/HERO reset, CAD nav + aliases, RMB+wheel/bracket depth, Q/E roll removal, layers strip/cutaway hide-vs-ghost picking/cache recompute, marker filter consistency, bulk reroute modal/cancel/apply/undo parity, workspace persistence round-trip and defaults).
 - `tests/damage_control_scenario.tscn` — **15** damage-control checks (shared-route drift, independent-route thrust preservation, feed-redundancy classification, ignition gating, vacuum venting, split/merge preservation, shared-trunk vs private-run isolation, alternate-route survival, reopen-versus-rupture, CO2 purge rules, reroute-respects-isolation, crew standardization timing with travel, shipyard stat/audit agreement, deterministic replay) plus the windowed sandbox demo.
+- `tests/argus_battle_scenario.tscn` — 4 headless capital-hull checks: a 2v2 Argus engagement stages, resolves inside the simulation cap, derives sealed compartments in battle, and replays byte-identically. Runs as part of `.\run.ps1 -Mode test`.
+- `tests/argus_gui_verification.gd/.tscn` — windowed harness for the Argus shipyard/battle/F3 view and squared-theme audit (requires the GUI executable; it refuses to run headless).
+- `tests/argus_stock_builder.gd` — re-runnable generator for the two Argus stock designs.
 - `tests/focus_fire_probe.gd` — headless scripted sustained Rail Cannon probe for steel/aluminum keels + single/double hull comparison + same-class stock 2v2 timing trials; reports combat telemetry, time-to-first-offline/cascade counts, time-to-first-decompression/explosive counts, pressure telemetry, module kills/fuel vent metrics, per-keel module/fuel probe reports, and fx counters.
 - Windowed GUI harnesses (`Godot_v4.7.2-stable_win64.exe`): `workspace_gui_verification` (17 checks, 7 captures: view triad, CAD nav, layers strip, Leviathan cutaway peel, bulk modal, marker filters, reload persistence, orbit/cutaway frame times, zero-stylebox/rounded audit), `drag_gui_verification` (15 checks, 8 captures: drag ghost + cursor HUD, link-change preview, commit flash, marker shapes across pin/linked-bracket/ring, click-to-card, stress-tint lifecycle, Leviathan drag timing + frame time, zero-stylebox/rounded audit), `workorders_gui_verification` (19 checks, 5 captures: work-order cards per rule kind, per-fix preview, hover pulse on link+module, unified Change Preview gauges, apply/undo, acknowledge→save→reload→restore, Leviathan hover handler timing + frame time, zero-stylebox/rounded audit), `components_mode_gui_verification` (20 checks, 6 captures: exterior baseline, interior top view with hidden shell/ghosted externals/forced conduits, audit panel + 3D markers, Z roll and X/Y orbit, internal module picking, finding click-to-select, RELOCATE guided mode + self-free candidate, clearance/rigidity tradeoff panel, relocation commit/undo, REROUTE AUTO CONDUITS, exterior restore), `fuel_gui_verification` (5 checks, 5 captures: tank rupture fuel mist, reactor kill cascade, HUD fuel readout, F3 module bars/tank readouts, wreck vent handoff), `pressure_gui_verification` (5 checks, 4 captures: slow leak vapor plume, blowout plume + kick, F3 compartment fill/leak arrows/opening labels, battle log/telemetry lines), `systems_gui_verification` (5 checks, 3 captures: offline mount slump/HUD badge/grouped log, F3 offline-module + blocked-link coloring, damage-control reroute restore), `impact_gui_verification` (5 checks, 5 captures: breach, penetration exit spall, destroy burst, keel sever, ricochet + timing/fx report), `test_loop_gui_verification` (35 checks, 18 captures), `network_gui_verification` (11 checks, 8 captures), `drydock_gui_verification`, `shipbuilder_workflow_gui_verification`, plus earlier polish/fleet/legacy harnesses. Captures and reports are written under `.userdata/captures/`.
 
@@ -206,6 +252,7 @@ No hull HP or structural constants were retuned in 0.14.0. Re-measured with modu
 | Per-keel module/fuel fixture probe (steel / aluminum) | 1 module kill, **140.00 t vented/lost** each |
 | Deterministic same-class stock 2v2 trial resolution (Kestrel / Bastion / Leviathan) | **61.32 s / 260.38 s / 176.57 s** (drifted from 0.13's 32.15 / 144.90 / 107.77 due to modules now absorbing/destroying and fuel-link/vent interactions; no HP retune) |
 | Stock 2v2 telemetry (Kestrel / Bastion / Leviathan) | module kills 10 / 18 / 25; fuel vented 0 / 120 / 0 t; pressure explosives 0 / 2 / 1 (Bastion first decompression 14.37 s) |
+| Argus 2v2 (carrier+siege vs carrier+siege) | **resolves at 268.03 s**; first girder sever 8.72 s on one ship / 97.33 s on the other; 5 girders severed, 0 sections detached; pressure breaches 16, explosive decompressions 1, gas vented 34948.5, pressure loads 23; replay byte-identical |
 
 The heavy focus-fire keel window remains unchanged (21.22 s steel / 13.25 s aluminum; the aim line misses module OBBs). Stock 2v2 durations drifted longer with module HP/runtime fuel/fuel-link rupture behavior; hull HP and structural constants were deliberately not retuned this session.
 
@@ -226,6 +273,7 @@ The heavy focus-fire keel window remains unchanged (21.22 s steel / 13.25 s alum
 - Primitive colored conduit/port visuals communicate routing/compatibility but are not cable meshes or animated flow.
 - The COMPONENTS interior audit is advisory: auto-routing now avoids non-conduit module footprint cells and opposite-resource raceways when a clear channel exists and falls back to the legacy path when unavoidable, so residual stock findings remain where the corridor itself crosses a module (Kestrel 4, Bastion 5, Leviathan 9 findings after re-route). Work-order acknowledgments park cards and are additive record metadata only; they never silence blocking validation errors. There is still no placement-time clearance blocking, 3D pipe-vs-beam collision solver, or hand-edited conduit path tool; service access is a single 0.5 m face-cell clearance check, rigidity never hard-blocks placement/relocation, and the components view does not persist as a saved design property.
 - Normal CAD navigation, the view triad, layers strip, part-granularity cutaway slider, marker filters, workspace persistence, and bulk-reroute pre-apply summary are implemented in 0.18.0. Cutaway is part-granularity only (centroid partition, hide/ghost; no shader clip planes, CSG, or mesh surgery); per-design workspace memory is deferred (last-used global workspace state lives in `session.json`); CLEAR SPACE highlighting for no-service-access cards remains deferred. No auto-fix, blocking gates, pass/fail score, schema changes, new save keys outside `session.json`, combat-path changes, or RNG were added.
+- The Argus capital hull is carrier-ready in layout only: no strike craft, fighters, bombers, launch mechanics, pilot AI, or dogfighting exist. The hangar bay is a real sealed compartment with a pilot-pool module and a `vent_hatch` placement seam, but there is no seal/vent *action* and no crew evacuation race yet, so the hull's carrier role is currently expressed through compartmentalisation and crew economics rather than a mechanic. The hull is also slow (about 1.5 u/s at 1.38k thrust and ~8.1k t) - a siege platform, not a maneuver unit.
 - Balance/pacing values and the dry dock fixture rig are initial approximations for iteration. One arena (`Derelict Reach`) with data-driven spawn layouts exists.
 - The dry dock is a fixed deterministic primitive rig with kinematic fixtures; poses are solver outputs, not physics bodies, and never alter blueprints/stats/combat.
 - Windowed harnesses are scripted verification passes; human playtesting is still needed for feel.

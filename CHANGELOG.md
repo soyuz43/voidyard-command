@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.20.0] - 2026-12-28
+
+### Added
+
+- **Capital / carrier-ready hull `argus_dreadnought`.** A fourth hull class (~4-5x Leviathan footprint, 20 x 6 x 40 m, 60 base crew / 220 bunks, 4500 hull HP) in `data/hulls.json` with its graph budget (`hull_budgets.argus_dreadnought`: 151 nodes, 359 edges, 40 module slots, 9000 t, 66000 cr) and legacy default frame. Carrier readiness is layout only: no strike craft, launch mechanics, pilot AI, or dogfighting.
+- **Volumetric Argus template** in `data/hull_templates.json` deriving six sealed compartments: bow armour section, command bridge, machinery bay, a **700 m3 hangar bay**, an aft fuel/antimatter section, and two unpressurised sections. The hangar holds the pilot pool (`crew_quarters`) and emergency vent hardware (`vent_hatch`) and contains no reactors.
+- **Optional template fields** (existing hulls byte-identical): `sealed_bulkheads` (transverse pressure bulkheads at bulkhead stations - the previous generator emitted no bulkhead panels, so every hull derived a single compartment), `outer_girder` / `brace_girder` / `outer_material` / `brace_material`, and `preferred_x_overrides` (per component/category station preference so the hangar can be steered into its own section at generation time instead of post-hoc module surgery).
+- **`vent_hatch` component** (utility, no ports, no stats) as the emergency-vent placement seam, plus `data/shipbuilding.json` exposure/subsystem routing for it.
+- **Two Argus stock designs** in `data/designs_stock.json` - `stock_argus_carrier` (hangar-focused, minimal weapons) and `stock_argus_siege` (heavy weapons, extra crew quarters) - both validated, fully routed (no blocked links, no offline modules), inside budget, and selectable in Deploy and Test Sortie. `tests/argus_stock_builder.gd` regenerates them re-runnably.
+- **Capital verification harnesses.** `tests/argus_battle_scenario.gd/.tscn` resolves a 2v2 Argus engagement headlessly and proves replay determinism (now part of `.\run.ps1 -Mode test`, along with the damage-control scenario); `tests/argus_gui_verification.gd/.tscn` captures the Argus shipyard, battle, and F3 pressure view plus a squared-theme audit.
+
+### Changed
+
+- `HullTemplateGenerator` validates and consumes the new optional fields, keeps its three existing templates byte-identical, and adds sealed-bulkhead panels plus override-aware placement.
+- `RosterStore.get_test_sortie_enemy_options()` now lists **every** stock design instead of one per hull class, so a class can offer more than one role (the Argus carrier and siege builds both appear).
+- Test expectations updated for the fourth hull, the 32nd component, and five stock designs; the pre-existing stock-stat regression guard still pins the three original designs byte-for-byte.
+
+### Deferred
+
+- No strike craft, fighters, bombers, launch mechanics, pilot AI, or dogfighting. `vent_hatch` is a placement seam with no mechanic behind it: there is no deliberate seal/vent damage-control action and no evacuate-before-vent crew race, so the milestone's "seal/vent mechanics working" acceptance is only met by the natural pressure model (compartments seal and vent through breaches), not by a command.
+- The windowed `argus_gui_verification` harness was authored but not executed in this session (no display available); it refuses to run headless by design.
+- Balance tuning beyond the first measurement is deferred: the hull is very slow (~1.5 u/s) and resolves a 2v2 at 268 s.
+
+### Tests
+
+- `tests/smoke_test.gd`: **596** checks (+19) covering the hull record and budget, template generation inside budget, the six sealed compartments with a hangar holding a crew pool and vent hardware and no reactors, the absence of any strike-craft/launch/pilot component, and both stock designs (validation, full routing, budget, hangar).
+- `tests/runtime_smoke.gd`: **520** checks (+10) covering the fourth hull, the 32nd component, the four-hull template table with optional fields, and every stock design in the Test Sortie enemy list.
+- `tests/argus_battle_scenario.tscn`: **4** checks, 0 failed - the 2v2 Argus engagement resolves at 268.03 s with a byte-identical replay (16 compartment breaches, 1 explosive decompression).
+- `.\run.ps1 -Mode test` green (**596** formula + **520** runtime + **15** damage-control + **4** Argus battle).
+
 ## [0.19.0] - 2026-12-28
 
 ### Added

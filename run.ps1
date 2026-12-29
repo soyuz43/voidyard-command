@@ -36,6 +36,14 @@ switch ($Mode) {
 			exit $LASTEXITCODE
 		}
 		& $executable --headless --path $projectRoot res://tests/runtime_smoke.tscn
+		if ($LASTEXITCODE -ne 0) {
+			exit $LASTEXITCODE
+		}
+		& $executable --headless --path $projectRoot res://tests/damage_control_scenario.tscn
+		if ($LASTEXITCODE -ne 0) {
+			exit $LASTEXITCODE
+		}
+		& $executable --headless --path $projectRoot res://tests/argus_battle_scenario.tscn
 		exit $LASTEXITCODE
 	}
 }

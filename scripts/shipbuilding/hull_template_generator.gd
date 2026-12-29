@@ -16,6 +16,17 @@ const TEMPLATE_FIELDS := [
 	"engine_sites",
 	"stock_loadout"
 ]
+## Optional template fields: capital hulls opt into heavier structure, sealed
+## pressure bulkheads, and placement steering without changing the existing
+## hull templates.
+const TEMPLATE_OPTIONAL_FIELDS := [
+	"sealed_bulkheads",
+	"outer_girder",
+	"brace_girder",
+	"outer_material",
+	"brace_material",
+	"preferred_x_overrides"
+]
 const CROSS_SECTION_FIELDS := ["width_scale", "height_scale"]
 const DECK_FIELDS := ["x", "height_fraction", "width_fraction"]
 const OUTER_SKIN_FIELDS := ["material", "thickness"]
@@ -78,7 +89,7 @@ static func validate_template_schema(template: Dictionary, data: Dictionary = {}
 		return errors
 	for raw_key in template.keys():
 		var key := str(raw_key)
-		if not TEMPLATE_FIELDS.has(key):
+		if not TEMPLATE_FIELDS.has(key) and not TEMPLATE_OPTIONAL_FIELDS.has(key):
 			errors.append("Unknown template field '%s'." % key)
 	for field in TEMPLATE_FIELDS:
 		if not template.has(field):
@@ -200,6 +211,33 @@ static func validate_template_schema(template: Dictionary, data: Dictionary = {}
 		for raw_component in raw_loadout:
 			if not (raw_component is String) or str(raw_component).is_empty():
 				errors.append("stock_loadout entries must be component IDs.")
+	# Optional structural member overrides (capital hulls need heavier frames).
+	if template.has("sealed_bulkheads") and not (template.get("sealed_bulkheads") is bool):
+		errors.append("sealed_bulkheads must be a boolean.")
+	if template.has("preferred_x_overrides"):
+		var raw_overrides = template.get("preferred_x_overrides")
+		if not (raw_overrides is Dictionary):
+			errors.append("preferred_x_overrides must be an object.")
+		else:
+			for raw_key in (raw_overrides as Dictionary).keys():
+				if str(raw_key).is_empty():
+					errors.append("preferred_x_overrides keys must be component ids or categories.")
+					continue
+				var raw_value = (raw_overrides as Dictionary)[raw_key]
+				if not (raw_value is float or raw_value is int):
+					errors.append("preferred_x_overrides.%s must be numeric." % str(raw_key))
+	for field in ["outer_girder", "brace_girder"]:
+		if not template.has(field):
+			continue
+		var girder_name := str(template.get(field, ""))
+		if girder_name.is_empty() or MaterialLibraryScript.get_girder_type(girder_name, config_data).is_empty():
+			errors.append("%s must name a known girder type." % field)
+	for field in ["outer_material", "brace_material"]:
+		if not template.has(field):
+			continue
+		var material_name := str(template.get(field, ""))
+		if material_name.is_empty() or MaterialLibraryScript.get_material(material_name, config_data).is_empty():
+			errors.append("%s must name a known material." % field)
 	return errors
 
 static func generate_design(hull_id: String, components: Dictionary = {}, options: Dictionary = {}) -> ShipDesign:
@@ -306,10 +344,10 @@ static func _build_structure(graph, template: Dictionary, data: Dictionary) -> D
 	var bottom_panels: Array[String] = []
 	var port_panels: Array[String] = []
 	var starboard_panels: Array[String] = []
-	var outer_girder := "i_beam"
-	var brace_girder := "cross_brace"
-	var frame_material := "steel"
-	var brace_material := "aluminum"
+	var frame_material := str(template.get("outer_material", "steel"))
+	var brace_material := str(template.get("brace_material", "aluminum"))
+	var outer_girder := str(template.get("outer_girder", "i_beam"))
+	var brace_girder := str(template.get("brace_girder", "cross_brace"))
 
 	for index in range(stations.size()):
 		var station: Dictionary = stations[index]
@@ -378,6 +416,46 @@ static func _build_structure(graph, template: Dictionary, data: Dictionary) -> D
 	var stern_panel := _add_shell_panel(graph, str(stern_edge.get("id", "")), "-x", shell_material, panel_thickness, float(stern_station["w"]) * 2.0, "stern", _next_panel_id(panel_counter), data)
 	if not last_error.is_empty():
 		return {}
+	# Optional sealed pressure bulkheads: a transverse panel at every bulkhead
+	# station splits the hull into sealed compartments. Off by default so the
+	# existing hull templates keep their exact generated geometry.
+	if bool(template.get("sealed_bulkheads", false)):
+		for raw_index in bulkhead_indices:
+			var bulkhead_index := int(raw_index)
+			if bulkhead_index < 0 or bulkhead_index >= stations.size():
+				continue
+			var bulkhead_station: Dictionary = stations[bulkhead_index]
+			var bulkhead_edge := _add_edge(
+				graph,
+				bulkhead_station["bot_mid"],
+				bulkhead_station["top_mid"],
+				frame_material,
+				outer_girder,
+				_next_edge_id(edge_counter),
+				min_edge,
+				max_edge,
+				"bulkhead frame"
+			)
+			if bulkhead_edge.is_empty():
+				continue
+			var bulkhead_panel := _add_panel(
+				graph,
+				str(bulkhead_edge.get("id", "")),
+				"+x",
+				shell_material,
+				panel_thickness,
+				_next_panel_id(panel_counter),
+				data
+			)
+			if not bulkhead_panel.is_empty():
+				bulkhead_panel["span"] = SkeletonGraphScript.fixed_float(
+					maxf(float(bulkhead_station["w"]) * 2.0, 0.25),
+					int(data.get("serialization_precision", 4))
+				)
+				bulkhead_panel["shell"] = false
+				bulkhead_panel["surface"] = "interior_bulkhead"
+		if not last_error.is_empty():
+			return {}
 	var deck_entries = template.get("decks", [])
 	if deck_entries is Array:
 		for deck_index in range((deck_entries as Array).size()):
@@ -767,7 +845,7 @@ static func _mount_loadout(graph, template: Dictionary, context: Dictionary, loa
 	for index in internal_indices:
 		var component: Dictionary = components.get(str(loadout[index]), {})
 		var category := str(component.get("category", ""))
-		var preferred_x := _preferred_x_for(category, station_xs)
+		var preferred_x := _preferred_x_for_component(template, str(loadout[index]), category, station_xs)
 		var placement := _place_internal(graph, context, component, str(loadout[index]), index, preferred_x, placed, data, "internal", Vector3(1.0, 0.0, 0.0))
 		if placement.is_empty():
 			return
@@ -776,7 +854,7 @@ static func _mount_loadout(graph, template: Dictionary, context: Dictionary, loa
 		var component: Dictionary = components.get(str(loadout[index]), {})
 		var category := str(component.get("category", ""))
 		var fraction := float(protrusion_fractions.get(str(loadout[index]), protrusion_fractions.get(category, 0.36)))
-		var preferred_x := _preferred_x_for(category, station_xs)
+		var preferred_x := _preferred_x_for_component(template, str(loadout[index]), category, station_xs)
 		var placement := _place_top_surface(graph, context, component, str(loadout[index]), index, preferred_x, placed, data, "through_hull", fraction)
 		if placement.is_empty():
 			return
@@ -784,14 +862,14 @@ static func _mount_loadout(graph, template: Dictionary, context: Dictionary, loa
 	for index in external_indices:
 		var component: Dictionary = components.get(str(loadout[index]), {})
 		var category := str(component.get("category", ""))
-		var preferred_x := _preferred_x_for(category, station_xs)
+		var preferred_x := _preferred_x_for_component(template, str(loadout[index]), category, station_xs)
 		var placement := _place_top_surface(graph, context, component, str(loadout[index]), index, preferred_x, placed, data, "external", 0.0)
 		if placement.is_empty():
 			return
 		placements[index] = placement
 	for index in armor_indices:
 		var component: Dictionary = components.get(str(loadout[index]), {})
-		var preferred_x := _preferred_x_for("armor", station_xs)
+		var preferred_x := _preferred_x_for_component(template, str(loadout[index]), "armor", station_xs)
 		var placement := _place_internal(graph, context, component, str(loadout[index]), index, preferred_x, placed, data, "armor", Vector3(0.0, 1.0, 0.0))
 		if placement.is_empty():
 			return
@@ -974,6 +1052,20 @@ static func _place_top_surface(graph, context: Dictionary, component: Dictionary
 			placed.append(aabb)
 			return {"host_type": "panel", "host_id": panel_id, "site_id": site_id, "normal": normal, "center": center, "aabb": aabb}
 	return _fail("Could not find a free top-surface site for %s." % component_id)
+
+## Preferred station x for one component: an optional per-component or
+## per-category template override wins over the built-in category preference,
+## so a hull can steer reactors into a machinery section and crew/vent
+## hardware into a hangar bay without post-hoc module surgery.
+static func _preferred_x_for_component(template: Dictionary, component_id: String, category: String, station_xs: Array) -> float:
+	var raw_overrides = template.get("preferred_x_overrides", {})
+	if raw_overrides is Dictionary:
+		var overrides: Dictionary = raw_overrides
+		if overrides.has(component_id) and (overrides[component_id] is float or overrides[component_id] is int):
+			return float(overrides[component_id])
+		if overrides.has(category) and (overrides[category] is float or overrides[category] is int):
+			return float(overrides[category])
+	return _preferred_x_for(category, station_xs)
 
 static func _preferred_x_for(category: String, station_xs: Array) -> float:
 	if station_xs.is_empty():

@@ -72,7 +72,7 @@
       "habitation_utilities": {
         "label": "Habitation & Utilities",
         "categories": ["reactor", "fuel_tank", "crew", "utility", "conduit"],
-        "components": ["capacitor_bank"]
+        "components": ["capacitor_bank", "vent_hatch"]
       }
     }
   },
@@ -265,6 +265,14 @@
       "max_module_slots": 22,
       "max_mass": 3200.0,
       "max_cost": 33000
+    },
+    "argus_dreadnought": {
+      "legacy_slots": 32,
+      "max_nodes": 151,
+      "max_edges": 359,
+      "max_module_slots": 40,
+      "max_mass": 9000.0,
+      "max_cost": 66000
     }
   },
   "girder_types": {
@@ -604,6 +612,19 @@
       "brace_material": "aluminum",
       "panel_material": "steel",
       "panel_thickness": 0.1,
+      "structural_cut": { "enabled": true, "aft_stations": 1, "skip": "bottom" }
+    },
+    "argus_dreadnought": {
+      "stations": [-15.0, -12.5, -10.0, -7.5, -5.0, -2.5, 0.0, 2.5, 5.0, 7.5, 10.0, 12.5, 15.0],
+      "half_height": 2.4,
+      "bow_taper": [0.74, 0.9, 0.96, 0.99, 1.0, 1.0, 1.0, 1.0, 1.0, 0.99, 0.97, 0.92, 0.86],
+      "vertical_every": 3,
+      "outer_girder": "i_beam",
+      "brace_girder": "i_beam",
+      "outer_material": "steel",
+      "brace_material": "aluminum",
+      "panel_material": "steel",
+      "panel_thickness": 0.06,
       "structural_cut": { "enabled": true, "aft_stations": 1, "skip": "bottom" }
     }
   }

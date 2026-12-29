@@ -607,6 +607,20 @@
       "build_time": 1
     },
     {
+      "id": "vent_hatch",
+      "name": "Emergency Vent Hatch",
+      "category": "utility",
+      "description": "Sealed pressure hatch for dumping a compartment to vacuum in an emergency. No strike-craft or launch systems are attached.",
+      "dimensions": { "width": 0.5, "height": 0.35, "depth": 0.5 },
+      "mount_type": "structural",
+      "stackable": true,
+      "ports": [],
+      "mass": 4,
+      "crew": 0,
+      "cost": 140,
+      "build_time": 1
+    },
+    {
       "id": "fuel_line",
       "name": "Fuel Line",
       "category": "conduit",
