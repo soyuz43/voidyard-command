@@ -1,0 +1,334 @@
+{
+  "source": {
+    "platform": "X (Twitter)",
+    "author": "@gognaa",
+    "url": "https://x.com/gognaa/status/2137959034422776174",
+    "date": "2026-12-29",
+    "post_text": "Use these 20 game design tricks to make your game dangerously ADDICTIVE:\n\n(pro tip: give your AI the link to this post for faster implementation)\n\n#gamedesign #gamedev #indiedev",
+    "format": "20-page carousel, 'Game Mechanics That Make Games Fun'",
+    "media_count": 20
+  },
+  "transcription_notes": "Transcribed from the 20 carousel images via OCR and manually cleaned. Minor spelling/punctuation normalized; wording preserved.",
+  "tricks": [
+    {
+      "n": 1,
+      "slug": "risk-and-reward",
+      "title": "Risk and Reward",
+      "abstract": "Make the dangerous choice pay more than the safe one. Players scare themselves, and they enjoy it.",
+      "figure": "Safe: slow, 1 coin. Risky: fast, 3 coins. Figure 1 - Two ways to the same goal. Nobody is forced to be brave.",
+      "how": [
+        "Give a safe option. Anyone should be able to finish the slow way.",
+        "Put the prize next to the danger. The reward and the risk belong in the same place.",
+        "Show both before the choice. A risk only counts if the player saw it coming."
+      ],
+      "ai": "Add a risky route beside every safe one. It should be faster and hold about three times the reward. Make the danger visible before the player commits.",
+      "seen_in": "Burnout. Driving into oncoming traffic fills your boost.",
+      "mistake": "Paying so much for the risk that the safe route is never worth taking.",
+      "image": "images/01.jpg"
+    },
+    {
+      "n": 2,
+      "slug": "press-your-luck",
+      "title": "Press Your Luck",
+      "abstract": "Let players keep what they have, or bet all of it on one more step.",
+      "figure": "Pot grows 10 -> 20 -> 40 -> 80 -> 160; a slip loses it all; 'Bank now, or risk one more?' Figure 2 - The pot keeps growing, and so does the pain of losing it.",
+      "how": [
+        "Grow the pot. Each step should be worth more than the last.",
+        "Let them bank any time. One button, always available.",
+        "Take everything on a slip. The loss has to sting, or there is no bet."
+      ],
+      "ai": "Add an unbanked score that grows faster with every success. Let the player bank it at any moment. If they get hit first, they lose all of it.",
+      "seen_in": "Tony Hawk's Pro Skater. Land the combo and it counts. Bail and it is gone.",
+      "mistake": "Banking automatically. You just removed the decision.",
+      "image": "images/02.jpg"
+    },
+    {
+      "n": 3,
+      "slug": "the-combo-meter",
+      "title": "The Combo Meter",
+      "abstract": "Reward players for not stopping. A timer runs down, and every hit fills it back up.",
+      "figure": "Multiplier climbs X1 -> X2 -> X3 -> X4; every hit refills the timer; no hit and the combo dies. Figure 3 - The meter turns single hits into one long streak.",
+      "how": [
+        "Start a short timer. Begin with 2 seconds and tune from there.",
+        "Refill it on every hit. Raise the multiplier at the same time.",
+        "Make the streak loud. Bigger numbers, brighter colours, higher notes."
+      ],
+      "ai": "Add a combo meter. Each hit raises the multiplier and refills a 2 second timer. When it runs out, the combo ends. Raise the pitch of the hit sound with each step.",
+      "seen_in": "Devil May Cry. Your style rank climbs with variety and falls when you get hit.",
+      "mistake": "Letting one repeated move keep the combo alive forever.",
+      "image": "images/03.jpg"
+    },
+    {
+      "n": 4,
+      "slug": "perfect-timing",
+      "title": "Perfect Timing",
+      "abstract": "Give a much bigger reward for pressing at exactly the right moment.",
+      "figure": "Timing window: Early (Good, 1x), Perfect (3x), Late (Good, 1x); outside the window: Nothing. Figure 4 - The same button, worth three times more inside a small window.",
+      "how": [
+        "Make normal timing work. Beginners still need a good result.",
+        "Add a small perfect window. Try 80 to 120 ms, then playtest.",
+        "Celebrate it. A flash, a sound and a clear bonus."
+      ],
+      "ai": "Add a perfect window of 100 ms to the main action. Hitting it gives triple the effect, a flash and its own sound. Normal timing should still work.",
+      "seen_in": "Sekiro. Deflect just as the blade lands and the enemy loses balance.",
+      "mistake": "Hiding the cue. Players can't time what they can't see or hear.",
+      "image": "images/04.jpg"
+    },
+    {
+      "n": 5,
+      "slug": "pick-one-of-three",
+      "title": "Pick One of Three",
+      "abstract": "Offer three good upgrades and let players take one. Every run becomes their own.",
+      "figure": "Stronger (+1 damage), Faster (+20% speed), Luckier (+1 coin per kill). Pick one. The others are gone. Figure 5 - Three upgrades, one choice, no going back.",
+      "how": [
+        "Offer three, keep one. More than three slows the game down.",
+        "Make them change the play. Prefer new behaviour over small number bumps.",
+        "Pause the action. Give them a moment to think."
+      ],
+      "ai": "After each level, pause and show three random upgrades. The player keeps one. Each should change how they play. Never show three of the same type.",
+      "seen_in": "Slay the Spire. Most fights end with a choice of three cards.",
+      "mistake": "One option that is always the best. Then it isn't a choice.",
+      "image": "images/05.jpg"
+    },
+    {
+      "n": 6,
+      "slug": "synergy",
+      "title": "Synergy",
+      "abstract": "Let two weak things become something ridiculous together. Players feel like they broke the game.",
+      "figure": "Damage: Oil only 10, Fire only 15, Oil + fire 80. Figure 6 - Together they do far more than the sum of the parts.",
+      "how": [
+        "Give every item a tag. Fire, oil, coins, speed.",
+        "Make items react to tags. 'Fire does more to anything oily'.",
+        "Let a few combos go wild. The best stories come from these."
+      ],
+      "ai": "Give every upgrade one or two tags. Make at least a third of the upgrades react to other tags. Multiply some effects instead of only adding them.",
+      "seen_in": "Balatro. Some jokers add to your score. Others multiply it.",
+      "mistake": "Balancing until nothing is ever overpowered.",
+      "image": "images/06.jpg"
+    },
+    {
+      "n": 7,
+      "slug": "hard-counters",
+      "title": "Hard Counters",
+      "abstract": "Make every strong thing weak to something else, so players keep adapting.",
+      "figure": "Cyclic triangle: Fast gets close to Ranged; Ranged outranges Heavy; Heavy survives Fast. Figure 7 - No unit wins everywhere. That keeps all three useful.",
+      "how": [
+        "Start with three types. Each beats one and loses to one.",
+        "Make the counter obvious. Shape and colour should say it instantly.",
+        "Mix them together. One type alone is solved. Two is a puzzle."
+      ],
+      "ai": "Create three enemy types that counter each other in a loop. Give each a clear shape. Then spawn mixed groups, so no single weapon solves every fight.",
+      "seen_in": "Pokemon. Water beats Fire, Fire beats Grass, Grass beats Water.",
+      "mistake": "Counters so strong that the fight is decided before it starts.",
+      "image": "images/07.jpg"
+    },
+    {
+      "n": 8,
+      "slug": "one-resource-two-uses",
+      "title": "One Resource, Two Uses",
+      "abstract": "Make players spend the same resource on two things they badly need.",
+      "figure": "Energy feeds Heal (stay alive) and Attack (end it sooner). There is never enough for both. Figure 8 - One tank feeds both survival and damage.",
+      "how": [
+        "Merge two resources. Healing and special attacks work well.",
+        "Keep it scarce. They should rarely afford both.",
+        "Earn it by playing well. Hitting enemies is better than waiting."
+      ],
+      "ai": "Use one energy bar for both healing and special attacks. Hitting enemies refills it. Tune it so the player can usually afford only one of the two.",
+      "seen_in": "Hollow Knight. Soul heals you or casts spells. You earn it by attacking.",
+      "mistake": "Refilling it for free over time. Players will just hide and wait.",
+      "image": "images/08.jpg"
+    },
+    {
+      "n": 9,
+      "slug": "telegraphed-danger",
+      "title": "Telegraphed Danger",
+      "abstract": "Warn players before every attack. When they get hit, they blame themselves and try again.",
+      "figure": "Attack timeline: Wind up 0.6 s, Strike 0.1 s, Recover 0.8 s. Figure 9 - Wind up, strike, recover. Each part tells the player what to do.",
+      "how": [
+        "Wind up. Show a clear pose for about half a second.",
+        "Strike fast. The attack itself can be quick.",
+        "Leave an opening. The recovery is the player's turn."
+      ],
+      "ai": "Give every enemy attack three parts: a wind-up of about 0.6 s with its own pose and sound, a fast strike, then a recovery where the enemy is open to attack.",
+      "seen_in": "Punch-Out!. Every opponent gives away the punch before throwing it.",
+      "mistake": "Using the same wind-up for two different attacks too early.",
+      "image": "images/09.jpg"
+    },
+    {
+      "n": 10,
+      "slug": "the-power-spike",
+      "title": "The Power Spike",
+      "abstract": "Make players feel weak, then let them be unstoppable for a few seconds.",
+      "figure": "Power over time: Hunted -> Hunter -> 10 seconds of glory -> Hunted again. Figure 10 - The spike feels huge because the rest of the line is low.",
+      "how": [
+        "Build pressure first. Let enemies chase the player.",
+        "Flip the roles. What hunted them should now run away.",
+        "End it on a countdown. Warn them before it runs out."
+      ],
+      "ai": "Add a rare power-up that makes the player unstoppable for 10 seconds. Enemies turn and run. Change the music, and flash a warning in the last 3 seconds.",
+      "seen_in": "Pac-Man. One pellet, and the ghosts start running from you.",
+      "mistake": "Handing it out so often that strong becomes normal.",
+      "image": "images/10.jpg"
+    },
+    {
+      "n": 11,
+      "slug": "the-comeback",
+      "title": "The Comeback",
+      "abstract": "Help whoever is losing, so everyone believes they can still win.",
+      "figure": "1st: Banana, 2nd: Boost, 3rd: Shield, Last: Rocket. Further behind, better item. Figure 11 - The further behind you are, the better your luck gets.",
+      "how": [
+        "Measure the gap. Use distance, score or lives.",
+        "Hand out a chance, not a win. The player still has to use it well.",
+        "Fade it as they catch up. No help once the race is close."
+      ],
+      "ai": "Give better items to players who are further behind, based on distance to the leader. Reduce the help as they catch up. Never let it guarantee a win.",
+      "seen_in": "Mario Kart. Last place gets the best items. First place gets a banana.",
+      "mistake": "Slowing the leader for no visible reason. It feels like cheating.",
+      "image": "images/11.jpg"
+    },
+    {
+      "n": 12,
+      "slug": "the-closing-space",
+      "title": "The Closing Space",
+      "abstract": "Shrink the safe area over time. Players are pushed together, and every match builds to a finish.",
+      "figure": "Minute 1: explore. Minute 5: bump into people. Minute 10: no place to hide. Figure 12 - The map does the work. Nobody can hide until the end.",
+      "how": [
+        "Start wide. Give players time to explore.",
+        "Shrink in steps. Announce each one before it moves.",
+        "End in a tiny space. The last minute should be chaos."
+      ],
+      "ai": "Add a safe zone that shrinks in five steps. Show the next zone on the map 30 seconds early. Damage anyone outside, and increase it with each step.",
+      "seen_in": "Fortnite. The storm turns a huge island into one small fight.",
+      "mistake": "Closing so fast that players die to the zone and not to each other.",
+      "image": "images/12.jpg"
+    },
+    {
+      "n": 13,
+      "slug": "so-close",
+      "title": "So Close",
+      "abstract": "Show players how near they were when they lost. 'Almost' is why they press retry.",
+      "figure": "'You died here' marker at 94% on a boss health bar ending in 'Boss defeated'. Quote: 'I nearly had it. One more go.' Figure 13 - A loss at 94% feels like a promise.",
+      "how": [
+        "Track the progress. Distance, boss health or time.",
+        "Show it when they lose. One bar, one marker, no clutter.",
+        "Mark their best. Give them a line to beat."
+      ],
+      "ai": "On the lose screen, show one progress bar with where the player died, their best attempt and the goal. Put the retry button directly under it.",
+      "seen_in": "Cuphead. When a boss beats you, you see how far you got.",
+      "mistake": "Faking the near miss. Players notice, and they stop trusting you.",
+      "image": "images/13.jpg"
+    },
+    {
+      "n": 14,
+      "slug": "instant-retry",
+      "title": "Instant Retry",
+      "abstract": "Put players back in the game in under a second. Hard games stay fun when failing is quick.",
+      "figure": "Loop: Play -> Fail -> Learn something. No menus. Back in under 1 second. Figure 14 - The shorter the loop, the more often they go around it.",
+      "how": [
+        "Cut every screen. No menu, no loading, no confirm.",
+        "Restart close by. Don't make them replay the easy part.",
+        "Reset everything cleanly. Same level, same start, every time."
+      ],
+      "ai": "When the player dies, restart the attempt in under one second with a single button. Don't reload the scene. Reset positions and state in memory.",
+      "seen_in": "Super Meat Boy. You are running again before you can get annoyed.",
+      "mistake": "A slow death animation that nobody can skip.",
+      "image": "images/14.jpg"
+    },
+    {
+      "n": 15,
+      "slug": "the-surprise-reward",
+      "title": "The Surprise Reward",
+      "abstract": "Keep most rewards small and make a few of them huge. Not knowing is the fun part.",
+      "figure": "Five chests: Small, Small, Jackpot, Small, Small. You never know which chest it is. Figure 15 - Most chests are fine. One of them makes the whole session.",
+      "how": [
+        "Always give something. An empty chest just feels bad.",
+        "Make the big one rare. Start around 1 in 20.",
+        "Build up the reveal. Two seconds of suspense before the prize."
+      ],
+      "ai": "Make chests drop a small reward most of the time and a huge one about 5% of the time. Guarantee a huge one after 30 chests. Add a short reveal.",
+      "seen_in": "Vampire Survivors. A chest can hold one, three or five upgrades.",
+      "mistake": "Selling the surprise for real money. That is gambling, not fun.",
+      "image": "images/15.jpg"
+    },
+    {
+      "n": 16,
+      "slug": "race-your-ghost",
+      "title": "Race Your Ghost",
+      "abstract": "Let players compete with their own best run. The opponent is always exactly good enough.",
+      "figure": "Your best run vs You, now: 0.4 seconds ahead of yourself. Figure 16 - You are racing somebody who plays just like you.",
+      "how": [
+        "Record the best run. Save position and rotation over time.",
+        "Play it back see-through. It must never block or distract.",
+        "Show the gap live. '0.4 s ahead' is all they need."
+      ],
+      "ai": "Record the player's best run as position and rotation 20 times per second. Replay it as a see-through ghost with no collision. Show the time gap live.",
+      "seen_in": "Trackmania. You restart again and again to beat a ghost by a hair.",
+      "mistake": "Only offering the world record. Most players will never get near it.",
+      "image": "images/16.jpg"
+    },
+    {
+      "n": 17,
+      "slug": "the-hidden-shortcut",
+      "title": "The Hidden Shortcut",
+      "abstract": "Hide a faster way. Finding it makes players feel smarter than the game.",
+      "figure": "Start -> Finish: 'The road everyone sees' vs 'The gap one player spots'. Figure 17 - The same start and finish, with one path only for the curious.",
+      "how": [
+        "Leave a small clue. A gap, a coin, a crack in the wall.",
+        "Make it take skill. Finding it is step one. Using it is step two.",
+        "Let it save real time. It has to be worth telling a friend."
+      ],
+      "ai": "Add one hidden shortcut to each level. Hint at it with a small visual clue. It should take skill to use, and save 10 to 15% of the level time.",
+      "seen_in": "Super Mario Bros. Run along the ceiling and you find the warp zone.",
+      "mistake": "Hiding it so well that nobody ever finds it.",
+      "image": "images/17.jpg"
+    },
+    {
+      "n": 18,
+      "slug": "tension-and-release",
+      "title": "Tension and Release",
+      "abstract": "Follow every intense moment with a quiet one. Without rest, nothing feels intense.",
+      "figure": "Tension over time: Fight -> Breathe -> Boss -> Breathe -> Bigger fight. Figure 18 - Each peak is higher than the last, with room to breathe between.",
+      "how": [
+        "Plan the peaks. Draw the curve before you build the level.",
+        "Give real rest. No enemies, softer music, a nice view.",
+        "Save the highest for last. Each peak should beat the one before."
+      ],
+      "ai": "Pace each level as peaks and rests. After a big fight, give 20 to 30 seconds with no enemies and calmer music. Make every new peak harder than the last.",
+      "seen_in": "Left 4 Dead. A hidden director builds the pressure, then lets you breathe.",
+      "mistake": "Constant action. After five minutes it is only noise.",
+      "image": "images/18.jpg"
+    },
+    {
+      "n": 19,
+      "slug": "tools-that-open-the-world",
+      "title": "Tools That Open the World",
+      "abstract": "Show players a place they can't reach yet. Later, give them the tool that gets them there.",
+      "figure": "Hour 1: too high to reach. Hour 3: you found a grappling hook. Figure 19 - The world didn't change. The player did.",
+      "how": [
+        "Show the locked place early. They need to remember it.",
+        "Give a tool, not a key. It should also be fun everywhere else.",
+        "Lead them back. Pass the old spot soon after they get it."
+      ],
+      "ai": "Place three areas the player can see but not reach. Later, give them a movement tool that opens all three. The tool must also be useful in normal play.",
+      "seen_in": "Metroid. The Morph Ball turns tiny gaps into new paths.",
+      "mistake": "A tool that works on one door and is never used again.",
+      "image": "images/19.jpg"
+    },
+    {
+      "n": 20,
+      "slug": "systems-that-collide",
+      "title": "Systems That Collide",
+      "abstract": "Make simple rules that affect each other. Players will invent things you never planned.",
+      "figure": "Fire burns / spreads; Wind; Grass hides you; You glide on (rising air). Figure 20 - Four simple parts, and a dozen things that can happen.",
+      "how": [
+        "Write rules, not scripts. 'Fire burns grass', everywhere, always.",
+        "Connect every new thing. Each should touch at least two others.",
+        "Leave the exploits in. If it's fun and fair, it's a feature."
+      ],
+      "ai": "Define global rules between elements: fire burns grass, wind spreads fire, water puts it out. Apply them to every object, the player and enemies too.",
+      "seen_in": "Breath of the Wild. Burn the grass, and the rising air lifts your glider.",
+      "mistake": "Blocking every clever solution so only yours works.",
+      "image": "images/20.jpg"
+    }
+  ]
+}
