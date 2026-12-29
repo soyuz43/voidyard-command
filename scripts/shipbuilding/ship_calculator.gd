@@ -2,6 +2,7 @@ class_name ShipCalculator
 extends RefCounted
 
 const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_network.gd")
+const FuelRouteTopologyScript = preload("res://scripts/shipbuilding/fuel_route_topology.gd")
 
 const CATEGORY_ORDER := ["reactor", "engine", "shield", "weapon", "armor", "utility"]
 const CATEGORY_LABELS := {
@@ -353,6 +354,42 @@ static func evaluate_design(hull: Dictionary, design: ShipDesign, components: Di
 		"validation": validation
 	}
 
+## Design-time fuel-feed redundancy: does every engine have a private route,
+## or do several feeds share one trunk (a single point of failure)?
+static func _fuel_feed_redundancy(network: Dictionary, data: Dictionary) -> Dictionary:
+	var component_map: Dictionary = FuelRouteTopologyScript.module_component_map(network.get("modules", []))
+	var graph: Dictionary = FuelRouteTopologyScript.build(network.get("active_links", []), data, component_map)
+	var redundancy: Dictionary = graph.get("redundancy", {}) if graph.get("redundancy", {}) is Dictionary else {}
+	var pairs: Array[Dictionary] = FuelRouteTopologyScript.shared_feed_pairs(graph)
+	var feeds: Array[Dictionary] = []
+	for raw_pair in pairs:
+		if not (raw_pair is Dictionary):
+			continue
+		var pair: Dictionary = raw_pair
+		var links: Dictionary = graph.get("links", {})
+		var first: Dictionary = links.get(str((pair.get("links", []) as Array)[0]), {}) if not (pair.get("links", []) as Array).is_empty() else {}
+		var second: Dictionary = links.get(str((pair.get("links", []) as Array)[1]), {}) if (pair.get("links", []) as Array).size() > 1 else {}
+		var first_consumer := str(first.get("consumer_part", ""))
+		var second_consumer := str(second.get("consumer_part", ""))
+		if first_consumer.is_empty() or second_consumer.is_empty() or first_consumer == second_consumer:
+			continue
+		feeds.append({
+			"first_consumer": first_consumer,
+			"second_consumer": second_consumer,
+			"first_link": str(first.get("id", "")),
+			"second_link": str(second.get("id", "")),
+			"shared_meters": float(pair.get("length_m", 0.0))
+		})
+	feeds.sort_custom(func(first, second):
+		return "%s|%s" % [str(first.get("first_consumer", "")), str(first.get("second_consumer", ""))] \
+			< "%s|%s" % [str(second.get("first_consumer", "")), str(second.get("second_consumer", ""))]
+	)
+	var summary := redundancy.duplicate(true)
+	summary["shared_feeds"] = feeds
+	summary["redundant"] = bool(summary.get("redundant", true)) and feeds.is_empty()
+	summary["mode"] = "independent" if feeds.is_empty() else "shared"
+	return summary
+
 static func calculate_graph(hull: Dictionary, source, components: Dictionary, combat_config: Dictionary = {}, shipbuilding_config: Dictionary = {}, live_evaluation: Dictionary = {}) -> Dictionary:
 	var data := MaterialLibrary.load_config(shipbuilding_config)
 	var combat := get_combat_data(combat_config)
@@ -703,6 +740,7 @@ static func calculate_graph(hull: Dictionary, source, components: Dictionary, co
 		"module_states": live_module_states.duplicate(true),
 		"link_states": live_link_states.duplicate(true),
 		"supplies": (live_result.get("supplies", {}) as Dictionary).duplicate(true),
+		"fuel_feed_redundancy": _fuel_feed_redundancy(network, data),
 		"offline_modules": offline_modules.duplicate(),
 		"offline_module_count": offline_modules.size(),
 		"online_module_count": assigned_modules.size() - offline_modules.size(),
@@ -833,6 +871,15 @@ static func validate_graph(hull: Dictionary, stats: Dictionary, source, shipbuil
 		warnings.append("No hull panels installed. Armor is limited to mounted armor modules.")
 	if weapon_count > 0 and int(stats.get("online_weapon_count", weapon_count)) == 0 and not warnings.has("No powered weapons online."):
 		warnings.append("No powered weapons online.")
+	var redundancy: Dictionary = stats.get("fuel_feed_redundancy", {}) if stats.get("fuel_feed_redundancy", {}) is Dictionary else {}
+	if str(redundancy.get("mode", "")) == "shared":
+		var shared_feeds: Array = redundancy.get("shared_feeds", []) if redundancy.get("shared_feeds", []) is Array else []
+		var feed_count := int(redundancy.get("engine_feed_count", 0))
+		if feed_count > 1 and not shared_feeds.is_empty():
+			warnings.append("Engine feeds share %d fuel trunk%s: a single rupture disables every engine." % [
+				shared_feeds.size(),
+				"" if shared_feeds.size() == 1 else "s"
+			])
 	for raw_warning in stats.get("resource_warnings", []):
 		var warning := str(raw_warning)
 		if not warning.is_empty() and not warnings.has(warning):

@@ -5,6 +5,9 @@ const MountComponentScript = preload("res://scripts/combat/components/mount_comp
 const OrderQueueComponentScript = preload("res://scripts/combat/components/order_queue_component.gd")
 const StructuralCombatScript = preload("res://scripts/combat/structural_combat.gd")
 const PressureSystemScript = preload("res://scripts/combat/pressure_system.gd")
+const DamageControlSystemScript = preload("res://scripts/combat/damage_control_system.gd")
+const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_network.gd")
+const MaterialLibraryScript = preload("res://scripts/shipbuilding/material_library.gd")
 
 var debug_enabled: bool = false
 var _battle = null
@@ -27,7 +30,12 @@ var _compartment_debug_state: Dictionary = {
 	"openings": 0,
 	"arrows": 0,
 	"labels": [],
-	"pressure_range": [0.0, 0.0]
+	"pressure_range": [0.0, 0.0],
+	"oxygen": {},
+	"released_fuel": {},
+	"active_fires": {},
+	"valves": {},
+	"response_jobs": {}
 }
 var _module_labels_root: Node3D
 var _module_label_signature: String = ""
@@ -354,6 +362,11 @@ func _append_compartment_debug(lines: Array) -> void:
 	third["openings"] = 0
 	third["arrows"] = 0
 	third["labels"] = []
+	third["oxygen"] = {}
+	third["released_fuel"] = {}
+	third["active_fires"] = {}
+	third["valves"] = {}
+	third["response_jobs"] = {}
 	_compartment_mesh.clear_surfaces()
 	_compartment_instance.visible = false
 	if _compartment_labels_root == null:
@@ -391,6 +404,15 @@ func _append_compartment_debug(lines: Array) -> void:
 		if grid.is_empty():
 			continue
 		var ship_transform := ship.global_transform
+		var ship_debug_id := ship._telemetry_id()
+		if not (third["oxygen"] as Dictionary).has(ship_debug_id):
+			(third["oxygen"] as Dictionary)[ship_debug_id] = {}
+		if not (third["released_fuel"] as Dictionary).has(ship_debug_id):
+			(third["released_fuel"] as Dictionary)[ship_debug_id] = {}
+		if not (third["valves"] as Dictionary).has(ship_debug_id):
+			(third["valves"] as Dictionary)[ship_debug_id] = {}
+		if not (third["active_fires"] as Dictionary).has(ship_debug_id):
+			(third["active_fires"] as Dictionary)[ship_debug_id] = []
 		var nx := int(grid.get("nx", 0))
 		var ny := int(grid.get("ny", 0))
 		var cell_size := float(grid.get("cell_size", 1.0))
@@ -418,6 +440,105 @@ func _append_compartment_debug(lines: Array) -> void:
 				var cell_min := Vector3(origin.x + float(ix) * cell_size, origin.y + float(iy) * cell_size, origin.z + float(iz) * cell_size)
 				_append_cell_fill(ship_transform, cell_min, cell_size, tint)
 				has_geometry = true
+			if DamageControlSystemScript.is_enabled(ship.structural_state):
+				var oxygen := float((comp as Dictionary).get("oxygen_fraction", 0.0))
+				var released_fuel := float((comp as Dictionary).get("released_fuel", 0.0))
+				var heat := float((comp as Dictionary).get("heat", 0.0))
+				var fire_active := bool((comp as Dictionary).get("fire_active", false))
+				((third["oxygen"] as Dictionary)[ship_debug_id] as Dictionary)[compartment_id] = oxygen
+				((third["released_fuel"] as Dictionary)[ship_debug_id] as Dictionary)[compartment_id] = released_fuel
+				if fire_active:
+					((third["active_fires"] as Dictionary)[ship_debug_id] as Array).append(compartment_id)
+				var info_text := "%s O2 %.0f%% fuel %.2ft%s" % [DamageControlSystemScript.zone_display_label(ship.structural_state, compartment_id), oxygen * 100.0, released_fuel, " FIRE" if fire_active else ""]
+				label_signature_parts.append("dc|%s|%.3f|%.3f|%.1f|%s" % [compartment_id, oxygen, released_fuel, heat, str(fire_active)])
+				if label_signature_parts.size() <= 64:
+					var info_label := Label3D.new()
+					info_label.text = info_text
+					info_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+					info_label.no_depth_test = true
+					info_label.font_size = 30
+					info_label.pixel_size = 0.0024
+					info_label.modulate = PaletteData.color("ui.danger") if fire_active else PaletteData.color("ui.text")
+					info_label.outline_size = 6
+					info_label.position = ship_transform * ((comp as Dictionary).get("centroid", Vector3.ZERO) as Vector3)
+					label_nodes.append(info_label)
+			if DamageControlSystemScript.is_enabled(ship.structural_state):
+				var valve_states: Dictionary = DamageControlSystemScript.valve_snapshot(ship.structural_state)
+				(third["valves"] as Dictionary)[ship_debug_id] = valve_states.duplicate(true)
+				var valve_cells: Dictionary = valve_states.get("cells", {}) if valve_states.get("cells", {}) is Dictionary else {}
+				var valve_ids: Array[String] = []
+				for raw_cell_key in valve_cells.keys():
+					valve_ids.append(str(raw_cell_key))
+				valve_ids.sort()
+				for cell_key in valve_ids:
+					var valve_info: Dictionary = valve_cells[cell_key]
+					var valve_position: Vector3 = valve_info.get("position", Vector3.ZERO)
+					var valve_state := str(valve_info.get("state", "open"))
+					var valve_text := "VALVE %s %s" % [str(valve_info.get("label", cell_key)), valve_state.to_upper()]
+					if bool(valve_info.get("shared", false)):
+						valve_text += " (TRUNK)"
+					label_signature_parts.append("valve|%s|%s" % [cell_key, valve_state])
+					if label_signature_parts.size() <= 64:
+						var valve_label := Label3D.new()
+						valve_label.text = valve_text
+						valve_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+						valve_label.no_depth_test = true
+						valve_label.font_size = 28
+						valve_label.pixel_size = 0.0022
+						valve_label.modulate = PaletteData.color("ui.warn") if valve_state != "open" else PaletteData.color("ui.text")
+						valve_label.outline_size = 6
+						valve_label.position = ship_transform * valve_position
+						label_nodes.append(valve_label)
+				var redundancy: Dictionary = valve_states.get("redundancy", {}) if valve_states.get("redundancy", {}) is Dictionary else {}
+				if not redundancy.is_empty():
+					label_signature_parts.append("redundancy|%s|%d" % [str(redundancy.get("mode", "shared")), int(redundancy.get("shared_cell_count", 0))])
+					var redundancy_text := "FEEDS %s (%d trunk%s)" % [
+						str(redundancy.get("mode", "unknown")).to_upper(),
+						int(redundancy.get("shared_trunk_count", 0)),
+						"" if int(redundancy.get("shared_trunk_count", 0)) == 1 else "s"]
+					if label_signature_parts.size() <= 64:
+						var redundancy_label := Label3D.new()
+						redundancy_label.text = redundancy_text
+						redundancy_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+						redundancy_label.no_depth_test = true
+						redundancy_label.font_size = 26
+						redundancy_label.pixel_size = 0.0022
+						redundancy_label.modulate = PaletteData.color("ui.warn") if str(redundancy.get("mode", "")) == "shared" else PaletteData.color("ui.good")
+						redundancy_label.outline_size = 6
+						redundancy_label.position = ship_transform * (Vector3.UP * 2.0)
+						label_nodes.append(redundancy_label)
+				var job_snapshot: Dictionary = DamageControlSystemScript.response_job_snapshot(ship.structural_state)
+				(third["response_jobs"])[ship._telemetry_id()] = job_snapshot
+				var active_jobs: Array = job_snapshot.get("active_jobs", [])
+				var pending: Array = job_snapshot.get("pending_incidents", [])
+				for raw_job in active_jobs:
+					if not (raw_job is Dictionary):
+						continue
+					var job: Dictionary = raw_job
+					var job_text := "JOB %s %s %s" % [
+						str(job.get("incident_kind", "")).to_upper(),
+						str(job.get("phase", "work")).to_upper(),
+						str(job.get("action", ""))]
+					var job_comp := str(job.get("compartment_id", ""))
+					var anchor := ship_transform * (Vector3.UP * 1.2)
+					if not job_comp.is_empty() and compartments.has(job_comp):
+						anchor = ship_transform * ((((compartments[job_comp] as Dictionary).get("centroid", Vector3.ZERO)) as Vector3) + Vector3.UP * 0.6)
+					label_signature_parts.append("job|%s|%s|%s|%.2f|%.2f" % [str(job.get("job_id", "")), str(job.get("team_id", "")), str(job.get("started_tick", -1)), float(job.get("setup_remaining", 0.0)), float(job.get("work_remaining", 0.0))])
+					if label_signature_parts.size() <= 64:
+						var job_label := Label3D.new()
+						job_label.text = job_text
+						job_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+						job_label.no_depth_test = true
+						job_label.font_size = 26
+						job_label.pixel_size = 0.0022
+						job_label.modulate = PaletteData.color("ui.accent")
+						job_label.outline_size = 6
+						job_label.position = anchor
+						label_nodes.append(job_label)
+				for raw_pending in pending:
+					if not (raw_pending is Dictionary):
+						continue
+					label_signature_parts.append("pending|%s|%s" % [str((raw_pending as Dictionary).get("id", "")), str((raw_pending as Dictionary).get("kind", ""))])
 		for raw_opening in PressureSystemScript.get_openings(ship.structural_state):
 			if not (raw_opening is Dictionary):
 				continue
@@ -480,6 +601,24 @@ func _append_compartment_debug(lines: Array) -> void:
 		third["pressure_range"] = [min_pressure, max_pressure]
 	else:
 		third["pressure_range"] = [0.0, 0.0]
+
+func _link_center_local(state: Dictionary, link_id: String) -> Vector3:
+	var raw_links = state.get("link_records", [])
+	var link: Dictionary = {}
+	if raw_links is Array:
+		for raw_link in raw_links:
+			if raw_link is Dictionary and str((raw_link as Dictionary).get("id", "")) == link_id:
+				link = raw_link
+				break
+	if link.is_empty():
+		return Vector3.ZERO
+	var data := MaterialLibraryScript.load_config(state.get("shipbuilding_config", {}) if state.get("shipbuilding_config", {}) is Dictionary else {})
+	var grid_unit := maxf(float(data.get("grid_unit", 0.5)), 0.0001)
+	var cells: Array[Vector3i] = ResourceNetworkScript.link_path_cells(link, data)
+	if cells.is_empty():
+		return Vector3.ZERO
+	var cell: Vector3i = cells[cells.size() / 2]
+	return Vector3(float(cell.z) * grid_unit, float(cell.y) * grid_unit, -float(cell.x) * grid_unit)
 
 func _append_cell_fill(transform: Transform3D, cell_min: Vector3, size: float, color: Color) -> void:
 	var x0 := cell_min.x

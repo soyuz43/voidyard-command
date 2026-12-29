@@ -11,6 +11,7 @@ const PressureSystemScript = preload("res://scripts/combat/pressure_system.gd")
 const StructuralGeometryScript = preload("res://scripts/combat/structural_geometry.gd")
 const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_network.gd")
 const MaterialLibraryScript = preload("res://scripts/shipbuilding/material_library.gd")
+const DamageControlSystemScript = preload("res://scripts/combat/damage_control_system.gd")
 
 static func fuel_config(state: Dictionary) -> Dictionary:
 	var combat: Dictionary = state.get("combat_config", {}) if state.get("combat_config", {}) is Dictionary else {}
@@ -28,7 +29,10 @@ static func empty_state() -> Dictionary:
 		"link_ruptures": {},
 		"total_vented": 0.0,
 		"total_lost": 0.0,
-		"line_vented": 0.0
+		"line_vented": 0.0,
+		"total_released": 0.0,
+		"retained_in_compartments": 0.0,
+		"vented_outside": 0.0
 	}
 
 static func initialize_state(state: Dictionary) -> Dictionary:
@@ -80,8 +84,59 @@ static func initialize_state(state: Dictionary) -> Dictionary:
 		"total_vented": 0.0,
 		"total_lost": 0.0,
 		"line_vented": 0.0,
+		"total_released": 0.0,
+		"retained_in_compartments": 0.0,
+		"vented_outside": 0.0,
+		"burned_in_fire": 0.0,
 		"venting_end_tonnes": maxf(float(config.get("venting_end_tonnes", 0.0005)), 0.0)
 	}
+
+static func _release_point_for_tank(state: Dictionary, tank_id: String) -> Vector3:
+	var module_metrics: Dictionary = state.get("module_metrics", {}) if state.get("module_metrics", {}) is Dictionary else {}
+	var metric: Dictionary = module_metrics.get(tank_id, {}) if module_metrics.get(tank_id, {}) is Dictionary else {}
+	return metric.get("center", Vector3.ZERO) if metric is Dictionary else Vector3.ZERO
+
+static func _release_point_for_link(state: Dictionary, link: Dictionary) -> Vector3:
+	var data := MaterialLibraryScript.load_config(state.get("shipbuilding_config", {}) if state.get("shipbuilding_config", {}) is Dictionary else {})
+	var grid_unit := maxf(float(data.get("grid_unit", 0.5)), 0.0001)
+	var cells: Array[Vector3i] = ResourceNetworkScript.link_path_cells(link, data)
+	if cells.is_empty():
+		return Vector3.ZERO
+	var cell: Vector3i = cells[cells.size() / 2]
+	return Vector3(float(cell.z) * grid_unit, float(cell.y) * grid_unit, -float(cell.x) * grid_unit)
+
+## Accounts a tank/line release exactly once against supply loss. When damage
+## control is enabled, the release is localized to a compartment (retained) or
+## vented outside; retained->outside venting never increments total_lost again.
+static func _account_release(state: Dictionary, fuel: Dictionary, amount: float, point_local: Vector3) -> Dictionary:
+	if amount <= EPSILON:
+		return {"compartment_id": "", "exterior": true, "amount": 0.0}
+	fuel["total_lost"] = float(fuel.get("total_lost", 0.0)) + amount
+	fuel["total_released"] = float(fuel.get("total_released", 0.0)) + amount
+	if not DamageControlSystemScript.is_enabled(state):
+		fuel["total_vented"] = float(fuel.get("total_vented", 0.0)) + amount
+		fuel["vented_outside"] = float(fuel.get("vented_outside", 0.0)) + amount
+		return {"compartment_id": "", "exterior": true, "amount": amount}
+	var location: Dictionary = DamageControlSystemScript.localize_release(state, amount, point_local)
+	if bool(location.get("exterior", true)):
+		fuel["vented_outside"] = float(fuel.get("vented_outside", 0.0)) + amount
+		fuel["total_vented"] = float(fuel.get("vented_outside", 0.0))
+	else:
+		fuel["retained_in_compartments"] = float(fuel.get("retained_in_compartments", 0.0)) + amount
+	return location
+
+static func _ignition_for_release(state: Dictionary, location: Dictionary, context: Dictionary) -> Dictionary:
+	if not bool(context.get("ignition_event", false)):
+		return {"events": [], "log_lines": []}
+	if bool(location.get("exterior", true)):
+		return {"events": [], "log_lines": []}
+	var compartment_id := str(location.get("compartment_id", ""))
+	if compartment_id.is_empty():
+		return {"events": [], "log_lines": []}
+	return DamageControlSystemScript.ignite_compartment(state, compartment_id, {
+		"cause": str(context.get("cause", "weapon_impact")),
+		"tick": int(context.get("tick", 0))
+	})
 
 static func tank_amount_snapshot(state: Dictionary) -> Dictionary:
 	var result: Dictionary = {}
@@ -167,11 +222,11 @@ static func on_module_state_changed(
 		tank["venting"] = false
 		tank["vented"] = float(tank.get("vented", 0.0)) + dumped
 		tank["reported_vented"] = float(tank.get("vented", 0.0))
-		fuel["total_vented"] = float(fuel.get("total_vented", 0.0)) + dumped
-		fuel["total_lost"] = float(fuel.get("total_lost", 0.0)) + dumped
 		_remove_active_tank(fuel, module_id)
+		var burst_location := _account_release(state, fuel, dumped, _release_point_for_tank(state, module_id))
+		var burst_ignited := _ignition_for_release(state, burst_location, context)
 		if dumped > EPSILON:
-			(result["events"] as Array).append({
+			var burst_event := {
 				"kind": "fuel_vented",
 				"phase": "burst",
 				"loss_kind": "burst",
@@ -182,9 +237,17 @@ static func on_module_state_changed(
 				"vented": float(tank.get("vented", 0.0)),
 				"total_vented": float(fuel.get("total_vented", 0.0)),
 				"total_lost": float(fuel.get("total_lost", 0.0)),
+				"release_location": str(burst_location.get("compartment_id", "")),
+				"disposition": "exterior" if bool(burst_location.get("exterior", true)) else "retained",
 				"tick": tick
-			})
-			(result["log_lines"] as Array).append("Fuel tank %s destroyed \u2014 dumped %.2f t fuel." % [module_id, dumped])
+			}
+			(result["events"] as Array).append(burst_event)
+			(result["log_lines"] as Array).append("Fuel tank %s destroyed \u2014 dumped %.2f t fuel (%s)." % [module_id, dumped, "vented outside" if bool(burst_location.get("exterior", true)) else "retained in compartment %s" % str(burst_location.get("compartment_id", ""))])
+			(result["events"] as Array).append_array(burst_ignited.get("events", []))
+			(result["log_lines"] as Array).append_array(burst_ignited.get("log_lines", []))
+		else:
+			(result["events"] as Array).append_array(burst_ignited.get("events", []))
+			(result["log_lines"] as Array).append_array(burst_ignited.get("log_lines", []))
 		result["supply_changed"] = true
 	elif new_state == "breached":
 		var base := maxf(float(tank.get("integrity_base", 0.0)), 0.0)
@@ -194,6 +257,7 @@ static func on_module_state_changed(
 		tank["opening_area"] = area
 		if previous_state == "intact" or not bool(tank.get("ruptured", false)):
 			tank["ruptured"] = true
+			var tank_location := DamageControlSystemScript.resolve_release_location(state, _release_point_for_tank(state, module_id))
 			(result["events"] as Array).append({
 				"kind": "tank_ruptured",
 				"module_id": module_id,
@@ -203,11 +267,13 @@ static func on_module_state_changed(
 				"opening_area": area,
 				"amount": float(tank.get("amount", 0.0)),
 				"capacity": float(tank.get("capacity", 0.0)),
+				"release_location": str(tank_location.get("compartment_id", "")),
 				"tick": tick
 			})
 			if float(tank.get("amount", 0.0)) > ending:
 				tank["venting"] = true
 				_add_active_tank(fuel, module_id)
+				var start_ignition := _ignition_for_release(state, tank_location, context)
 				(result["events"] as Array).append({
 					"kind": "fuel_vented",
 					"phase": "start",
@@ -220,9 +286,12 @@ static func on_module_state_changed(
 					"vented": float(tank.get("vented", 0.0)),
 					"total_vented": float(fuel.get("total_vented", 0.0)),
 					"total_lost": float(fuel.get("total_lost", 0.0)),
+					"release_location": str(tank_location.get("compartment_id", "")),
 					"tick": tick
 				})
+				(result["events"] as Array).append_array(start_ignition.get("events", []))
 				(result["log_lines"] as Array).append("Fuel tank %s ruptured \u2014 venting started (opening %.2f m2)." % [module_id, area])
+				(result["log_lines"] as Array).append_array(start_ignition.get("log_lines", []))
 			else:
 				(result["log_lines"] as Array).append("Fuel tank %s ruptured (opening %.2f m2)." % [module_id, area])
 	return result
@@ -260,24 +329,24 @@ static func tick(state: Dictionary, delta: float, tick_index: int = 0) -> Dictio
 		var capacity := maxf(float(tank_ref.get("capacity", 0.0)), EPSILON)
 		var amount := maxf(float(tank_ref.get("amount", 0.0)), 0.0)
 		if opening_area <= EPSILON or amount <= ending:
-			_finish_venting_tank(fuel, tank_ref, tank_id, tick_index, ending, empty_eps, result)
+			_finish_venting_tank(state, fuel, tank_ref, tank_id, tick_index, ending, empty_eps, result)
 			finished.append(tank_id)
 			continue
 		var next_amount := amount * exp(-conductance * opening_area / capacity * delta)
 		var removed := maxf(amount - next_amount, 0.0)
 		tank_ref["amount"] = next_amount
 		tank_ref["vented"] = float(tank_ref.get("vented", 0.0)) + removed
-		fuel["total_vented"] = float(fuel.get("total_vented", 0.0)) + removed
-		fuel["total_lost"] = float(fuel.get("total_lost", 0.0)) + removed
+		_account_release(state, fuel, removed, _release_point_for_tank(state, tank_id))
 		if next_amount <= ending:
 			tank_ref["amount"] = 0.0
-			_finish_venting_tank(fuel, tank_ref, tank_id, tick_index, ending, empty_eps, result)
+			_finish_venting_tank(state, fuel, tank_ref, tank_id, tick_index, ending, empty_eps, result)
 			finished.append(tank_id)
 	for tank_id in finished:
 		_remove_active_tank(fuel, tank_id)
 	return result
 
 static func _finish_venting_tank(
+		state: Dictionary,
 		fuel: Dictionary,
 		tank: Dictionary,
 		tank_id: String,
@@ -292,12 +361,12 @@ static func _finish_venting_tank(
 		if leftover > EPSILON:
 			tank["amount"] = 0.0
 			tank["vented"] = float(tank.get("vented", 0.0)) + leftover
-			fuel["total_vented"] = float(fuel.get("total_vented", 0.0)) + leftover
-			fuel["total_lost"] = float(fuel.get("total_lost", 0.0)) + leftover
+			_account_release(state, fuel, leftover, _release_point_for_tank(state, tank_id))
 		tank["amount"] = 0.0
 		var vented_total := float(tank.get("vented", 0.0))
 		var delta_reported := maxf(vented_total - float(tank.get("reported_vented", 0.0)), 0.0)
 		tank["reported_vented"] = vented_total
+		var end_location := DamageControlSystemScript.resolve_release_location(state, _release_point_for_tank(state, tank_id))
 		(result["events"] as Array).append({
 			"kind": "fuel_vented",
 			"phase": "end",
@@ -309,6 +378,7 @@ static func _finish_venting_tank(
 			"vented": vented_total,
 			"total_vented": float(fuel.get("total_vented", 0.0)),
 			"total_lost": float(fuel.get("total_lost", 0.0)),
+			"release_location": str(end_location.get("compartment_id", "")),
 			"tick": tick_index
 		})
 		(result["log_lines"] as Array).append("Fuel tank %s vented dry \u2014 %.2f t lost." % [tank_id, vented_total])
@@ -346,8 +416,12 @@ static func rupture_link(state: Dictionary, link_id: String, context: Dictionary
 	}
 	fuel["link_ruptures"] = ruptures
 	fuel["line_vented"] = float(fuel.get("line_vented", 0.0)) + line_volume
-	fuel["total_vented"] = float(fuel.get("total_vented", 0.0)) + line_volume
-	fuel["total_lost"] = float(fuel.get("total_lost", 0.0)) + line_volume
+	var line_location := _account_release(state, fuel, line_volume, _release_point_for_link(state, link))
+	var line_ignition := _ignition_for_release(state, line_location, {
+		"ignition_event": str(cause) == "ray_impact" or str(cause) == "weapon_impact",
+		"cause": cause,
+		"tick": tick
+	})
 	var blocked: Dictionary = state.get("ruptured_link_ids", {}) if state.get("ruptured_link_ids", {}) is Dictionary else {}
 	blocked[link_id] = true
 	state["ruptured_link_ids"] = blocked
@@ -357,6 +431,8 @@ static func rupture_link(state: Dictionary, link_id: String, context: Dictionary
 		"resource_type": str(link.get("resource_type", "fuel")),
 		"cause": cause,
 		"amount": line_volume,
+		"release_location": str(line_location.get("compartment_id", "")),
+		"disposition": "exterior" if bool(line_location.get("exterior", true)) else "retained",
 		"tick": tick
 	})
 	if line_volume > EPSILON:
@@ -369,9 +445,13 @@ static func rupture_link(state: Dictionary, link_id: String, context: Dictionary
 			"remaining": 0.0,
 			"total_vented": float(fuel.get("total_vented", 0.0)),
 			"total_lost": float(fuel.get("total_lost", 0.0)),
+			"release_location": str(line_location.get("compartment_id", "")),
+			"disposition": "exterior" if bool(line_location.get("exterior", true)) else "retained",
 			"tick": tick
 		})
+	(result["events"] as Array).append_array(line_ignition.get("events", []))
 	(result["log_lines"] as Array).append("Fuel link %s ruptured \u2014 vented %.2f t; route blocked." % [link_id, line_volume])
+	(result["log_lines"] as Array).append_array(line_ignition.get("log_lines", []))
 	result["supply_changed"] = true
 	return result
 
@@ -540,5 +620,8 @@ static func get_snapshot(state: Dictionary) -> Dictionary:
 		"link_rupture_count": (fuel.get("link_ruptures", {}) as Dictionary).size() if fuel.get("link_ruptures", {}) is Dictionary else 0,
 		"usable_remaining": float(summary.get("usable_remaining", 0.0)),
 		"total_remaining": float(summary.get("total_remaining", 0.0)),
-		"total_capacity": float(summary.get("total_capacity", 0.0))
+		"total_capacity": float(summary.get("total_capacity", 0.0)),
+		"retained_in_compartments": float(fuel.get("retained_in_compartments", 0.0)),
+		"vented_outside": float(fuel.get("vented_outside", 0.0)),
+		"total_released": float(fuel.get("total_released", 0.0))
 	}

@@ -425,6 +425,72 @@
       "link_burst_instances": 4
     }
   },
+  "damage_control_sim": {
+    "enabled": false,
+    "oxygen": {
+      "habitable_fraction": 0.21,
+      "inert_fraction": 0.0,
+      "habitable_seed_categories": ["crew", "bridge"],
+      "min_pressure_kpa": 5.0
+    },
+    "fire": {
+      "ignition_min_fuel_tonnes": 0.05,
+      "min_oxygen_fraction": 0.12,
+      "fuel_burn_rate_per_s": 0.15,
+      "oxygen_consumption_per_fuel": 0.12,
+      "heat_gain_per_s": 30.0,
+      "heat_loss_per_s": 4.0,
+      "max_heat": 100.0,
+      "damage_heat_threshold": 10.0,
+      "damage_scale_per_heat": 0.35,
+      "max_damage_per_tick": 0.05,
+      "max_targets_per_tick": 4,
+      "vent_conductance": 12.0
+    },
+    "isolation": {
+      "valve_requires_damage_control": true,
+      "reopen_requires_intact_link": true,
+      "cut_prefers_private_run": true,
+      "cut_inside_incident_compartment": true,
+      "purge_requires_isolation": true,
+      "purge_extinguishes_compartment_fire": true
+    },
+    "response": {
+      "max_concurrent_jobs": 1,
+      "priority_order": ["fire", "fuel_release", "link_rupture"],
+      "job_duration_seconds": 0.75,
+      "isolate_affected_branch": true
+    },
+    "teams": {
+      "component_profiles": {
+        "damage_control": "fire",
+        "command_bridge": "command",
+        "crew_quarters": "general"
+      },
+      "team_component_ids": ["damage_control", "command_bridge", "crew_quarters"],
+      "coordinator_component_ids": ["damage_control"],
+      "incident_profiles": {
+        "fire": "fire",
+        "fuel_release": "fuel",
+        "link_rupture": "fuel"
+      },
+      "travel_seconds_per_hop": 1.5,
+      "local_setup_seconds": 0.0,
+      "compatible_setup_seconds": 0.0,
+      "mismatch_setup_seconds": 2.0,
+      "local_duration_multiplier": 0.9,
+      "compatible_duration_multiplier": 1.0,
+      "mismatch_duration_multiplier": 1.1,
+      "damage_access_destroys_route": true,
+      "readiness": {
+        "recovery_per_second": 0.08,
+        "fatigue_after_job": 0.35,
+        "degraded_threshold": 0.75,
+        "degraded_setup_multiplier": 1.5,
+        "degraded_work_multiplier": 1.35
+      }
+    }
+  },
   "defense": {
     "arcs": [
       {

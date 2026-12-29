@@ -24,6 +24,31 @@ static func pressure_config(state: Dictionary) -> Dictionary:
 	var pressure = combat.get("pressure", {})
 	return pressure if pressure is Dictionary else {}
 
+static func dc_config(state: Dictionary) -> Dictionary:
+	var combat: Dictionary = state.get("combat_config", {}) if state.get("combat_config", {}) is Dictionary else {}
+	var dc = combat.get("damage_control_sim", {})
+	return dc if dc is Dictionary else {}
+
+static func dc_enabled(state: Dictionary) -> bool:
+	return bool(dc_config(state).get("enabled", false))
+
+static func _initial_oxygen_fraction(state: Dictionary, module_ids: Array[String], seeded: bool) -> float:
+	if not seeded:
+		return 0.0
+	var oxygen_cfg: Dictionary = dc_config(state).get("oxygen", {}) if dc_config(state).get("oxygen", {}) is Dictionary else {}
+	var categories: Dictionary = state.get("components", {}) if state.get("components", {}) is Dictionary else {}
+	var module_records: Dictionary = state.get("module_records", {}) if state.get("module_records", {}) is Dictionary else {}
+	var habitable_seeds: Array = oxygen_cfg.get("habitable_seed_categories", ["crew", "bridge"])
+	var category_set: Dictionary = {}
+	for raw_category in habitable_seeds:
+		category_set[str(raw_category)] = true
+	for module_id in module_ids:
+		var record: Dictionary = module_records.get(module_id, {}) if module_records.get(module_id, {}) is Dictionary else {}
+		var component: Dictionary = categories.get(str(record.get("type", "")), {}) if categories.get(str(record.get("type", "")), {}) is Dictionary else {}
+		if category_set.has(str(component.get("category", ""))):
+			return maxf(float(oxygen_cfg.get("habitable_fraction", 0.21)), 0.0)
+	return maxf(float(oxygen_cfg.get("inert_fraction", 0.0)), 0.0)
+
 static func is_enabled(state: Dictionary) -> bool:
 	return bool(pressure_config(state).get("enabled", false))
 
@@ -135,11 +160,14 @@ static func derive(state: Dictionary, previous_topology: Dictionary = {}) -> Dic
 		"order": [],
 		"exchange_links": [],
 		"active_compartments": [],
+		"comp_of": comp_of,
+		"vent_losses": {"fuel": 0.0, "gas": 0.0, "fire_lost": false},
 		"gas_vented": float(previous_topology.get("gas_vented", 0.0)),
 		"peak_vent_rate": float(previous_topology.get("peak_vent_rate", 0.0)),
 		"environment_kpa": 0.0
 	}
 	var boundaries_by_comp := _build_component_boundaries(panels, grid, comp_of, components, labels)
+	var exact_matched: Dictionary = {}
 	for index in range(components.size()):
 		var raw: Dictionary = components[index]
 		var label := labels[index]
@@ -149,6 +177,12 @@ static func derive(state: Dictionary, previous_topology: Dictionary = {}) -> Dic
 		var seeded := bool(raw.get("seeded", false))
 		var pressure := initial_kpa if seeded else 0.0
 		var gas_mass := pressure * float(raw.get("volume", 0.0))
+		var oxygen_fraction := _initial_oxygen_fraction(state, module_ids, seeded)
+		var released_fuel := 0.0
+		var heat := 0.0
+		var fire_active := false
+		var fire_burned := 0.0
+		var fuel_venting := false
 		var reported_breaches: Dictionary = {}
 		var venting := false
 		var last_explosive := false
@@ -156,8 +190,15 @@ static func derive(state: Dictionary, previous_topology: Dictionary = {}) -> Dic
 		var signature := _cells_signature(compartments_snapshot)
 		var old = previous_by_signature.get(signature, null)
 		if old is Dictionary:
+			exact_matched[label] = true
 			pressure = float((old as Dictionary).get("pressure", pressure))
 			gas_mass = float((old as Dictionary).get("gas_mass", gas_mass))
+			oxygen_fraction = float((old as Dictionary).get("oxygen_fraction", oxygen_fraction))
+			released_fuel = float((old as Dictionary).get("released_fuel", released_fuel))
+			heat = float((old as Dictionary).get("heat", heat))
+			fire_active = bool((old as Dictionary).get("fire_active", false))
+			fire_burned = float((old as Dictionary).get("fire_burned", 0.0))
+			fuel_venting = bool((old as Dictionary).get("fuel_venting", false))
 			reported_breaches = ((old as Dictionary).get("reported_breaches", {}) as Dictionary).duplicate(true)
 			venting = bool((old as Dictionary).get("venting", false))
 			last_explosive = bool((old as Dictionary).get("last_explosive", false))
@@ -178,6 +219,12 @@ static func derive(state: Dictionary, previous_topology: Dictionary = {}) -> Dic
 			"centroid": raw.get("centroid", Vector3.ZERO),
 			"pressure": pressure,
 			"gas_mass": gas_mass,
+			"oxygen_fraction": oxygen_fraction,
+			"released_fuel": released_fuel,
+			"heat": heat,
+			"fire_active": fire_active,
+			"fire_burned": fire_burned,
+			"fuel_venting": fuel_venting,
 			"seeded": seeded,
 			"module_ids": module_ids,
 			"contained_module_ids": module_ids.duplicate(),
@@ -195,7 +242,164 @@ static func derive(state: Dictionary, previous_topology: Dictionary = {}) -> Dic
 			"openings": []
 		}
 		(topology["order"] as Array).append(label)
+	_preserve_contents_on_topology_change(topology, previous_topology, grid, exact_matched)
 	return topology
+
+static func _preserve_contents_on_topology_change(topology: Dictionary, previous_topology: Dictionary, grid: Dictionary, exact_matched: Dictionary) -> void:
+	if previous_topology.is_empty() or not bool(previous_topology.get("enabled", false)):
+		return
+	var old_compartments: Dictionary = previous_topology.get("compartments", {}) if previous_topology.get("compartments", {}) is Dictionary else {}
+	if old_compartments.is_empty():
+		return
+	var new_compartments: Dictionary = topology.get("compartments", {}) if topology.get("compartments", {}) is Dictionary else {}
+	if new_compartments.is_empty():
+		return
+	var old_grid: Dictionary = previous_topology.get("grid", {}) if previous_topology.get("grid", {}) is Dictionary else {}
+	var same_grid := int(old_grid.get("nx", -1)) == int(grid.get("nx", -2)) \
+		and int(old_grid.get("ny", -1)) == int(grid.get("ny", -2)) \
+		and int(old_grid.get("nz", -1)) == int(grid.get("nz", -2)) \
+		and (old_grid.get("origin", Vector3.ZERO) as Vector3).is_equal_approx(grid.get("origin", Vector3(1, 1, 1))) \
+		and absf(float(old_grid.get("cell_size", -1.0)) - float(grid.get("cell_size", -2.0))) < 0.0001
+	var old_ids: Array[String] = []
+	for raw_id in old_compartments.keys():
+		old_ids.append(str(raw_id))
+	old_ids.sort()
+	var old_cells_total: Dictionary = {}
+	for old_id in old_ids:
+		var old_comp: Dictionary = old_compartments.get(old_id, {})
+		var cells: Array = old_comp.get("cells", [])
+		old_cells_total[old_id] = maxi(cells.size(), 1)
+	if same_grid:
+		var owner: Dictionary = {}
+		for old_id in old_ids:
+			for raw_cell in old_compartments[old_id].get("cells", []):
+				owner[int(raw_cell)] = old_id
+		var order: Array = topology.get("order", [])
+		var cell_owner_new: Dictionary = {}
+		for raw_new_id in order:
+			var new_id := str(raw_new_id)
+			for raw_cell in new_compartments[new_id].get("cells", []):
+				cell_owner_new[int(raw_cell)] = new_id
+		# Compute overlap fractions per new compartment from old cells.
+		for raw_new_id in order:
+			var new_id := str(raw_new_id)
+			if exact_matched.has(new_id):
+				continue
+			var new_comp: Dictionary = new_compartments[new_id]
+			var overlap: Dictionary = {}
+			for raw_cell in new_comp.get("cells", []):
+				var old_id = owner.get(int(raw_cell), null)
+				if old_id == null:
+					continue
+				overlap[str(old_id)] = int(overlap.get(str(old_id), 0)) + 1
+			var gas_mass := 0.0
+			var oxy_weight := 0.0
+			var oxy_sum := 0.0
+			var heat_weight := 0.0
+			var heat_sum := 0.0
+			var released := 0.0
+			var burned := 0.0
+			var fire_active := false
+			var fuel_venting := false
+			var had_old := false
+			for raw_old_id in overlap.keys():
+				var old_id := str(raw_old_id)
+				var old_comp: Dictionary = old_compartments.get(old_id, {})
+				var fraction := float(int(overlap[old_id])) / float(old_cells_total.get(old_id, 1))
+				var old_volume := maxf(float(old_comp.get("volume", 0.0)), 0.0)
+				var weight := old_volume * fraction
+				had_old = true
+				gas_mass += float(old_comp.get("gas_mass", 0.0)) * fraction
+				oxy_weight += weight
+				oxy_sum += float(old_comp.get("oxygen_fraction", 0.0)) * weight
+				heat_weight += weight
+				heat_sum += float(old_comp.get("heat", 0.0)) * weight
+				released += float(old_comp.get("released_fuel", 0.0)) * fraction
+				burned += float(old_comp.get("fire_burned", 0.0)) * fraction
+				if bool(old_comp.get("fire_active", false)):
+					fire_active = true
+				if bool(old_comp.get("fuel_venting", false)):
+					fuel_venting = true
+			if had_old:
+				var volume := maxf(float(new_comp.get("volume", 0.0)), 0.000001)
+				new_comp["gas_mass"] = gas_mass
+				new_comp["pressure"] = gas_mass / volume
+				new_comp["oxygen_fraction"] = (oxy_sum / oxy_weight) if oxy_weight > 0.0 else 0.0
+				new_comp["heat"] = (heat_sum / heat_weight) if heat_weight > 0.0 else 0.0
+				new_comp["released_fuel"] = released
+				new_comp["fire_burned"] = burned
+				new_comp["fire_active"] = fire_active
+				new_comp["fuel_venting"] = fuel_venting
+		# Any old cells that no longer belong to an enclosed compartment vent to vacuum.
+		var vent_losses: Dictionary = topology.get("vent_losses", {}) if topology.get("vent_losses", {}) is Dictionary else {}
+		var lost_fuel := 0.0
+		var lost_gas := 0.0
+		var fire_lost := false
+		for old_id in old_ids:
+			var old_comp: Dictionary = old_compartments.get(old_id, {})
+			var total_cells := maxi((old_comp.get("cells", []) as Array).size(), 1)
+			var lost_count := 0
+			for raw_cell in old_comp.get("cells", []):
+				if not cell_owner_new.has(int(raw_cell)):
+					lost_count += 1
+			if lost_count <= 0:
+				continue
+			var fraction := float(lost_count) / float(total_cells)
+			lost_fuel += float(old_comp.get("released_fuel", 0.0)) * fraction
+			lost_gas += float(old_comp.get("gas_mass", 0.0)) * fraction
+			if bool(old_comp.get("fire_active", false)):
+				fire_lost = true
+		vent_losses["fuel"] = float(vent_losses.get("fuel", 0.0)) + lost_fuel
+		vent_losses["gas"] = float(vent_losses.get("gas", 0.0)) + lost_gas
+		if fire_lost:
+			vent_losses["fire_lost"] = true
+		topology["vent_losses"] = vent_losses
+		if lost_gas > 0.0:
+			topology["gas_vented"] = float(topology.get("gas_vented", 0.0)) + lost_gas
+	else:
+		# Different grid: map each old compartment's contents to the new compartment containing its centroid.
+		for raw_new_id in topology.get("order", []):
+			var new_id := str(raw_new_id)
+			if exact_matched.has(new_id):
+				continue
+			var new_comp: Dictionary = new_compartments[new_id]
+			var centroid: Vector3 = new_comp.get("centroid", Vector3.ZERO)
+			for old_id in old_ids:
+				var old_comp: Dictionary = old_compartments.get(old_id, {})
+				var old_centroid: Vector3 = old_comp.get("centroid", Vector3.ZERO)
+				if centroid.distance_to(old_centroid) > 0.25:
+					continue
+				if not exact_matched.has(new_id):
+					new_comp["gas_mass"] = float(new_comp.get("gas_mass", 0.0)) + float(old_comp.get("gas_mass", 0.0))
+					new_comp["pressure"] = float(new_comp.get("gas_mass", 0.0)) / maxf(float(new_comp.get("volume", 0.0)), 0.000001)
+					new_comp["oxygen_fraction"] = maxf(float(new_comp.get("oxygen_fraction", 0.0)), float(old_comp.get("oxygen_fraction", 0.0)))
+					new_comp["released_fuel"] = float(new_comp.get("released_fuel", 0.0)) + float(old_comp.get("released_fuel", 0.0))
+					new_comp["heat"] = maxf(float(new_comp.get("heat", 0.0)), float(old_comp.get("heat", 0.0)))
+					new_comp["fire_active"] = bool(new_comp.get("fire_active", false)) or bool(old_comp.get("fire_active", false))
+					new_comp["fire_burned"] = float(new_comp.get("fire_burned", 0.0)) + float(old_comp.get("fire_burned", 0.0))
+					break
+
+static func compartment_at_point(state: Dictionary, point_local: Vector3) -> String:
+	var topology = state.get("compartments", {})
+	if not (topology is Dictionary) or not bool((topology as Dictionary).get("enabled", false)):
+		return ""
+	var grid: Dictionary = (topology as Dictionary).get("grid", {}) if (topology as Dictionary).get("grid", {}) is Dictionary else {}
+	var raw_comp_of = (topology as Dictionary).get("comp_of", PackedInt32Array())
+	var comp_of: PackedInt32Array = raw_comp_of if raw_comp_of is PackedInt32Array else PackedInt32Array()
+	var order: Array = (topology as Dictionary).get("order", [])
+	if grid.is_empty() or comp_of.is_empty() or order.is_empty():
+		return ""
+	var nx := int(grid.get("nx", 0))
+	var ny := int(grid.get("ny", 0))
+	var nz := int(grid.get("nz", 0))
+	var ix := clampi(int(floor((point_local.x - float((grid.get("origin", Vector3.ZERO) as Vector3).x)) / float(grid.get("cell_size", 1.0)))), 0, nx - 1)
+	var iy := clampi(int(floor((point_local.y - float((grid.get("origin", Vector3.ZERO) as Vector3).y)) / float(grid.get("cell_size", 1.0)))), 0, ny - 1)
+	var iz := clampi(int(floor((point_local.z - float((grid.get("origin", Vector3.ZERO) as Vector3).z)) / float(grid.get("cell_size", 1.0)))), 0, nz - 1)
+	var index := ix + iy * nx + iz * nx * ny
+	var comp_index := int(comp_of[index])
+	if comp_index >= 0 and comp_index < order.size():
+		return str(order[comp_index])
+	return ""
 
 static func _pressure_config_from_state(state: Dictionary) -> Dictionary:
 	return pressure_config(state)

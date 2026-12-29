@@ -20,7 +20,7 @@ const STAT_DEFINITIONS := [
 	["hull_hp", "Hull Integrity"], ["hull_repair", "Hull Repair"], ["weapon_dps", "DPS (online)"],
 	["weapon_effective_dps", "Effective DPS"], ["mounts", "Mounts / Traversal"], ["max_weapon_range", "Max Weapon Range"],
 	["average_accuracy", "Average Hit Chance"], ["power", "Power Used / Output"], ["crew", "Crew"],
-	["fuel", "Fuel / Capacity"], ["delta_v", "Delta-v"], ["connectivity", "Connectivity"],
+	["fuel", "Fuel / Capacity"], ["fuel_feeds", "Fuel Feed Redundancy"], ["delta_v", "Delta-v"], ["connectivity", "Connectivity"],
 	["structure", "Nodes / Edges / Panels"], ["max_stress", "Max Stress Ratio"]
 ]
 const PART_ICON_PATHS := {
@@ -1364,6 +1364,16 @@ func _update_stat_labels() -> void:
 	var fuel_connected := bool(_stats.get("fuel_connected", false))
 	var fuel_color := UiKit.COL_GOOD if fuel_connected else UiKit.COL_WARN
 	_set_stat("fuel", "%.1f / %.1f t (%s)" % [usable_fuel, fuel_capacity, "linked" if fuel_connected else "no route"], fuel_color)
+	var redundancy: Dictionary = _stats.get("fuel_feed_redundancy", {}) if _stats.get("fuel_feed_redundancy", {}) is Dictionary else {}
+	var feed_mode := str(redundancy.get("mode", ""))
+	var feed_count := int(redundancy.get("engine_feed_count", 0))
+	var trunk_count := int(redundancy.get("shared_trunk_count", 0))
+	if feed_count <= 0:
+		_set_stat("fuel_feeds", "no engine feed", UiKit.COL_MUTED)
+	elif feed_mode == "shared":
+		_set_stat("fuel_feeds", "shared (%d trunk%s)" % [trunk_count, "" if trunk_count == 1 else "s"], UiKit.COL_WARN)
+	else:
+		_set_stat("fuel_feeds", "independent (%d feeds)" % feed_count, UiKit.COL_GOOD)
 	var delta_v := float(_stats.get("delta_v", 0.0))
 	var weighted_isp := float(_stats.get("weighted_isp", 0.0))
 	_set_stat("delta_v", "%.0f m/s  |  Isp %.0f s" % [delta_v, weighted_isp], UiKit.COL_GOOD if delta_v > 0.0 else UiKit.COL_WARN)

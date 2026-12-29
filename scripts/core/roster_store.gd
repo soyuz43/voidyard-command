@@ -1839,7 +1839,9 @@ func set_shipyard_explode(amount: float, persist: bool = true) -> void:
 		save_session()
 
 func _normalize_shipyard_view_prefs(raw: Dictionary) -> Dictionary:
-	return WorkspaceStateScript.normalize_workspace(raw, {})
+	# Normalize against the live shipbuilding config so the persisted audit-rule
+	# filter set follows the data-driven marker table instead of a stale copy.
+	return WorkspaceStateScript.normalize_workspace(raw, Catalog.shipbuilding)
 
 func get_workspace_prefs() -> Dictionary:
 	return _normalize_shipyard_view_prefs(_shipyard_view_prefs)

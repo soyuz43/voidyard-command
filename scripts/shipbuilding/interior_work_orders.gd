@@ -171,7 +171,12 @@ static func _render_why(template: String, finding: Dictionary) -> String:
 		"related_name": str(finding.get("related_name", finding.get("related_id", ""))),
 		"resource": str(finding.get("resource", "")),
 		"shared_cells": str(int(finding.get("shared_cells", 0))),
+		"shared_meters": "%.1f" % float(finding.get("shared_meters", 0.0)),
 		"block_reason": str(finding.get("block_reason", "")),
+		"first_consumer": str(finding.get("first_consumer", "")),
+		"second_consumer": str(finding.get("second_consumer", "")),
+		"first_link": str(finding.get("first_link", "")),
+		"related_link": str(finding.get("related_link", "")),
 		"message": str(finding.get("message", ""))
 	}
 	var text := template

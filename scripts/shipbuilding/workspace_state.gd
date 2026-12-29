@@ -10,7 +10,8 @@ const DEFAULT_RULES := [
 	"conduit_through_module",
 	"power_fuel_crossing",
 	"blocked_link",
-	"module_no_service_access"
+	"module_no_service_access",
+	"shared_fuel_trunk"
 ]
 const TABS := ["build", "components"]
 const CUTAWAY_AXES := ["x", "y", "z"]

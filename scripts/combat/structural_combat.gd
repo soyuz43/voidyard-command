@@ -12,6 +12,7 @@ const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_netwo
 const CompartmentSystemScript = preload("res://scripts/combat/compartment_system.gd")
 const PressureSystemScript = preload("res://scripts/combat/pressure_system.gd")
 const FuelSystemScript = preload("res://scripts/combat/fuel_system.gd")
+const DamageControlSystemScript = preload("res://scripts/combat/damage_control_system.gd")
 
 const EPSILON := 0.000001
 const PANEL_INTACT := "intact"
@@ -180,6 +181,7 @@ static func initialize_state(
 	}
 	initial_state["compartments"] = CompartmentSystemScript.derive(initial_state, {})
 	initial_state["fuel_state"] = FuelSystemScript.initialize_state(initial_state)
+	DamageControlSystemScript.initialize_state(initial_state)
 	return initial_state
 
 static func _raw_edge_base(edge: Dictionary, data: Dictionary, integrity_config: Dictionary) -> float:
@@ -267,7 +269,7 @@ static func apply_module_damage(state: Dictionary, module_id: String, amount: fl
 	}
 	if state_name != previous_state_name:
 		var category := _module_category(state, module_id)
-		var cause_tag := "pressure_load" if str(context.get("cause", "")) == "pressure_load" else "weapon_impact"
+		var cause_tag := "pressure_load" if str(context.get("cause", "")) == "pressure_load" else ("fire_heat" if str(context.get("cause", "")) == "fire_heat" else "weapon_impact")
 		var tick := int(context.get("tick", 0))
 		var module_event := {
 			"kind": "module_destroyed" if state_name == MODULE_DESTROYED else "module_breached",
@@ -1006,6 +1008,51 @@ static func finalize_pending_severing(state: Dictionary, context: Dictionary = {
 		_run_pressure_stage(state, context, result, maxi(cascade_depth, 0))
 	return result
 
+static func apply_fire_heat_loads(state: Dictionary, loads: Array, context: Dictionary = {}) -> Dictionary:
+	var result := {"applied_loads": [], "events": [], "log_lines": [], "module_events": [], "fuel_events": []}
+	var tick := int(context.get("tick", 0))
+	for raw_load in loads:
+		if not (raw_load is Dictionary):
+			continue
+		var load: Dictionary = raw_load
+		var kind := str(load.get("kind", ""))
+		var load_id := str(load.get("id", ""))
+		var amount := float(load.get("amount", 0.0))
+		if amount <= EPSILON or load_id.is_empty():
+			continue
+		var damage_context := {
+			"weapon": "Fire",
+			"weapon_id": "fire_heat",
+			"source_id": str(load.get("compartment_id", "")),
+			"cause": "fire_heat",
+			"tick": tick
+		}
+		var applied := 0.0
+		if kind == "panel":
+			applied = float(apply_panel_damage(state, load_id, amount, damage_context).get("damage", 0.0))
+		elif kind == "edge":
+			applied = float(apply_edge_damage(state, load_id, amount, damage_context).get("amount", 0.0))
+		elif kind == "module":
+			var module_result := apply_module_damage(state, load_id, amount, damage_context)
+			applied = float(module_result.get("damage", 0.0))
+			for raw_event in module_result.get("events", []):
+				if not (raw_event is Dictionary):
+					continue
+				var event: Dictionary = raw_event
+				var event_kind := str(event.get("kind", ""))
+				if event_kind == "tank_ruptured" or event_kind == "fuel_vented":
+					(result["fuel_events"] as Array).append(event.duplicate(true))
+				else:
+					(result["module_events"] as Array).append(event.duplicate(true))
+				(result["events"] as Array).append(event.duplicate(true))
+			for raw_line in module_result.get("log_lines", []):
+				(result["log_lines"] as Array).append(str(raw_line))
+		if applied > EPSILON or kind == "panel":
+			var record: Dictionary = load.duplicate(true)
+			record["applied"] = applied
+			(result["applied_loads"] as Array).append(record)
+	return result
+
 static func _max_cascade_depth(state: Dictionary) -> int:
 	var combat: Dictionary = state.get("combat_config", {}) if state.get("combat_config", {}) is Dictionary else {}
 	var pressure: Dictionary = combat.get("pressure", {}) if combat.get("pressure", {}) is Dictionary else {}
@@ -1186,7 +1233,7 @@ static func refresh_live_state(state: Dictionary, context: Dictionary = {}, caus
 	if not (eval_links is Array):
 		eval_links = live_design.links
 	var runtime_fuel := FuelSystemScript.fuel_supply_map(state)
-	var runtime_blocked: Dictionary = state.get("ruptured_link_ids", {}) if state.get("ruptured_link_ids", {}) is Dictionary else {}
+	var runtime_blocked: Dictionary = DamageControlSystemScript.runtime_blocked_links(state)
 	var evaluation: Dictionary = ResourceNetworkScript.evaluate_live(live_design, eval_links, components, data, runtime_fuel, runtime_blocked)
 	var old_states: Dictionary = state.get("module_states", {}) if state.get("module_states", {}) is Dictionary else {}
 	var old_links: Dictionary = state.get("link_states", {}) if state.get("link_states", {}) is Dictionary else {}
@@ -1204,6 +1251,8 @@ static func refresh_live_state(state: Dictionary, context: Dictionary = {}, caus
 	for link in fuel_links:
 		var link_id := str(link.get("id", ""))
 		if str(old_links.get(link_id, "")) != "active" or str(new_link_states.get(link_id, "")) != "blocked":
+			continue
+		if DamageControlSystemScript.is_link_blocked_by_isolation(state, link_id):
 			continue
 		var rupture := FuelSystemScript.rupture_link(state, link_id, {"cause": "structure_loss", "tick": int(context.get("tick", 0))})
 		if bool(rupture.get("supply_changed", false)):
@@ -1358,8 +1407,12 @@ static func _build_system_transitions(state: Dictionary, live_design: ShipDesign
 				else:
 					cause = "supply_lost"
 					resource = lost_resources[0] if not lost_resources.is_empty() else ("fuel" if lost_fuel else "power")
+				if cause_hint == "isolated" and resource == "fuel":
+					cause = "branch_isolated"
 		else:
 			cause = "rerouted"
+			if cause_hint == "reopened":
+				cause = "branch_reopened"
 			if cause_hint == "rerouted" and not new_active_links.is_empty():
 				for raw_candidate in new_active_links:
 					var candidate: Dictionary = raw_candidate
@@ -1419,7 +1472,9 @@ static func _build_system_transitions(state: Dictionary, live_design: ShipDesign
 			var link_id := str(group.get("link_id", ""))
 			var cause_text := ""
 			if online_flag:
-				cause_text = "damage-control reroute"
+				cause_text = "fuel branch reopened" if cause == "branch_reopened" else "damage-control reroute"
+			elif cause == "branch_isolated":
+				cause_text = "fuel branch isolated by damage control"
 			elif cause == "route_severed":
 				if resource == "fuel":
 					cause_text = "fuel route severed"

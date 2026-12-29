@@ -10,6 +10,7 @@ const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_netwo
 const ModuleMountSystemScript = preload("res://scripts/shipbuilding/module_mount_system.gd")
 const MaterialLibraryScript = preload("res://scripts/shipbuilding/material_library.gd")
 const SkeletonGraphScript = preload("res://scripts/shipbuilding/skeleton_graph.gd")
+const FuelRouteTopologyScript = preload("res://scripts/shipbuilding/fuel_route_topology.gd")
 
 const EPSILON := 0.000001
 
@@ -20,6 +21,7 @@ const RULE_POWER_FUEL_CROSSING := "power_fuel_crossing"
 const RULE_CONDUIT_THROUGH_MODULE := "conduit_through_module"
 const RULE_MODULE_NO_SERVICE_ACCESS := "module_no_service_access"
 const RULE_BLOCKED_LINK := "blocked_link"
+const RULE_SHARED_FUEL_TRUNK := "shared_fuel_trunk"
 
 const DEFAULT_SERVICE_CATEGORIES := ["reactor", "fuel_tank", "bridge", "crew"]
 const DEFAULT_SERVICE_COMPONENTS := ["damage_control", "capacitor_bank"]
@@ -72,6 +74,7 @@ static func analyze(source, components: Dictionary = {}, config: Dictionary = {}
 	var findings: Array[Dictionary] = []
 	var path_cells_by_link: Dictionary = {}
 	var link_cell_sets: Dictionary = {}
+	var fuel_redundancy: Dictionary = {}
 
 	for raw_link in active_links:
 		if not (raw_link is Dictionary):
@@ -90,6 +93,9 @@ static func analyze(source, components: Dictionary = {}, config: Dictionary = {}
 
 	findings.append_array(_power_fuel_crossing_findings(active_links, link_cell_sets, grid_unit))
 	findings.append_array(_blocked_link_findings(blocked_links))
+	var fuel_graph: Dictionary = FuelRouteTopologyScript.analyze_source(source, data, components)
+	fuel_redundancy = fuel_graph.get("redundancy", {}) if fuel_graph.get("redundancy", {}) is Dictionary else {}
+	findings.append_array(_shared_fuel_trunk_findings(fuel_graph, modules, grid_unit))
 	var serviceable := _serviceable_modules(modules, interior_config)
 	var occupancy := _occupancy_cells(source, network, modules, grid_unit)
 	findings.append_array(_service_access_findings(serviceable, occupancy, grid_unit))
@@ -114,7 +120,8 @@ static func analyze(source, components: Dictionary = {}, config: Dictionary = {}
 			"active_link_count": active_links.size(),
 			"blocked_link_count": blocked_links.size(),
 			"finding_count": findings.size(),
-			"grid_unit": grid_unit
+			"grid_unit": grid_unit,
+			"fuel_redundancy": fuel_redundancy
 		}
 	}
 
@@ -287,6 +294,77 @@ static func _blocked_link_findings(blocked_links: Array) -> Array[Dictionary]:
 			"block_reason": reason,
 			"position": position,
 			"points": _path_points(link.get("path", []))
+		})
+	return findings
+
+## Flags fuel feeds that physically share a trunk, so one rupture would starve
+## several engines at once. Uses the same topology definition as the runtime
+## damage-control model (`FuelRouteTopology`).
+static func _shared_fuel_trunk_findings(fuel_graph: Dictionary, modules: Array, grid_unit: float) -> Array[Dictionary]:
+	var findings: Array[Dictionary] = []
+	var names: Dictionary = {}
+	for raw_module in modules:
+		if not (raw_module is Dictionary):
+			continue
+		var module: Dictionary = raw_module
+		var component: Dictionary = module.get("component", {}) if module.get("component", {}) is Dictionary else {}
+		names[str(module.get("id", ""))] = str(component.get("name", module.get("id", "")))
+	var graph_links: Dictionary = fuel_graph.get("links", {}) if fuel_graph.get("links", {}) is Dictionary else {}
+	var graph_cells: Dictionary = fuel_graph.get("cells", {}) if fuel_graph.get("cells", {}) is Dictionary else {}
+	var pairs: Array[Dictionary] = FuelRouteTopologyScript.shared_feed_pairs(fuel_graph)
+	for raw_pair in pairs:
+		if not (raw_pair is Dictionary):
+			continue
+		var pair: Dictionary = raw_pair
+		var link_ids: Array = pair.get("links", [])
+		if link_ids.size() < 2:
+			continue
+		var first_link: Dictionary = graph_links.get(str(link_ids[0]), {})
+		var second_link: Dictionary = graph_links.get(str(link_ids[1]), {})
+		var first_consumer := str(first_link.get("consumer_part", ""))
+		var second_consumer := str(second_link.get("consumer_part", ""))
+		if first_consumer.is_empty() or second_consumer.is_empty() or first_consumer == second_consumer:
+			continue
+		var points: Array[Vector3] = []
+		var point_sum := Vector3.ZERO
+		for raw_key in pair.get("cells", []):
+			var cell_entry: Dictionary = graph_cells.get(str(raw_key), {})
+			var cell: Vector3i = cell_entry.get("cell", Vector3i.ZERO)
+			var point := Vector3(cell) * grid_unit
+			point_sum += point
+			points.append(point)
+		if points.is_empty():
+			continue
+		var position := point_sum / float(points.size())
+		var length_m := float(pair.get("length_cells", 0)) * grid_unit
+		var first_name := str(names.get(first_consumer, first_consumer))
+		var second_name := str(names.get(second_consumer, second_consumer))
+		findings.append({
+			"id": "%s:%s|%s" % [RULE_SHARED_FUEL_TRUNK, str(link_ids[0]), str(link_ids[1])],
+			"rule": RULE_SHARED_FUEL_TRUNK,
+			"severity": SEVERITY_WARNING,
+			"title": "SHARED FUEL TRUNK",
+			"message": "%s (%s) and %s (%s) share %.1f m of fuel routing; one rupture disables both feeds." % [
+				first_name,
+				first_consumer,
+				second_name,
+				second_consumer,
+				length_m
+			],
+			"object_type": "link",
+			"object_id": str(link_ids[0]),
+			"related_type": "module",
+			"related_id": second_consumer,
+			"related_name": second_name,
+			"resource": "fuel",
+			"shared_cells": points.size(),
+			"shared_meters": length_m,
+			"first_consumer": first_consumer,
+			"second_consumer": second_consumer,
+			"first_link": str(link_ids[0]),
+			"related_link": str(link_ids[1]),
+			"position": position,
+			"points": points
 		})
 	return findings
 

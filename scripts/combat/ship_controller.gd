@@ -16,6 +16,7 @@ const StructuralCombatScript = preload("res://scripts/combat/structural_combat.g
 const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_network.gd")
 const PressureSystemScript = preload("res://scripts/combat/pressure_system.gd")
 const FuelSystemScript = preload("res://scripts/combat/fuel_system.gd")
+const DamageControlSystemScript = preload("res://scripts/combat/damage_control_system.gd")
 
 const TEAM_PLAYER := 0
 const TEAM_ENEMY := 1
@@ -421,7 +422,8 @@ func _resolve_structural_impact(amount: float, hit_position: Vector3, impact_dir
 		"source_id": _source_id_for(attacker),
 		"tick": _simulation_tick,
 		"damage_type": damage_type,
-		"impact_arc": defense.arc_id_for_impact(impact_direction, global_transform.basis) if defense != null else ""
+		"impact_arc": defense.arc_id_for_impact(impact_direction, global_transform.basis) if defense != null else "",
+		"ignition_event": true
 	}
 	var geometry: Dictionary = combat_config.get("structural", {}).get("geometry", {})
 	var ray_length := float(geometry.get("default_ray_length", 200.0))
@@ -594,6 +596,91 @@ func _emit_system_transitions(events: Array, log_lines: Array) -> void:
 	elif battle != null and battle.has_method("add_battle_log_lines") and not log_lines.is_empty():
 		battle.add_battle_log_lines(log_lines)
 
+func _isolation_causal_line(valve_changes: Array) -> String:
+	if valve_changes.is_empty() or structural_state.is_empty():
+		return ""
+	var topology: Dictionary = structural_state.get("compartments", {}) if structural_state.get("compartments", {}) is Dictionary else {}
+	var compartments: Dictionary = topology.get("compartments", {}) if topology.get("compartments", {}) is Dictionary else {}
+	var subject := "Damage control"
+	for raw_id in topology.get("order", []):
+		var comp_id := str(raw_id)
+		var comp: Dictionary = compartments.get(comp_id, {})
+		if bool(comp.get("fire_active", false)):
+			subject = "%s fire" % DamageControlSystemScript.zone_display_label(structural_state, comp_id)
+			break
+	var snapshot: Dictionary = DamageControlSystemScript.valve_snapshot(structural_state)
+	var isolated_labels: Array[String] = []
+	for raw_cell_key in (snapshot.get("cells", {}) as Dictionary).keys():
+		var cell_key := str(raw_cell_key)
+		var valve: Dictionary = (snapshot.get("cells", {}) as Dictionary)[cell_key]
+		if not bool(valve.get("isolated", false)):
+			continue
+		var branch_text := str(valve.get("label", cell_key))
+		if bool(valve.get("shared", false)):
+			branch_text += " (shared trunk)"
+		isolated_labels.append(branch_text)
+	isolated_labels.sort()
+	var module_states: Dictionary = stats.get("module_states", {}) if stats.get("module_states", {}) is Dictionary else {}
+	var module_records: Dictionary = structural_state.get("module_records", {}) if structural_state.get("module_records", {}) is Dictionary else {}
+	var online_engines := 0
+	var total_engines := 0
+	for raw_module_id in module_records.keys():
+		var module_id := str(raw_module_id)
+		var record: Dictionary = module_records.get(module_id, {})
+		var component_id := str(record.get("type", ""))
+		if component_id.contains("engine") or component_id.contains("drive"):
+			total_engines += 1
+			var live: Dictionary = module_states.get(module_id, {}) if module_states.get(module_id, {}) is Dictionary else {}
+			if bool(live.get("online", true)):
+				online_engines += 1
+	var isolated_text := ", ".join(isolated_labels)
+	if isolated_text.is_empty():
+		return ""
+	if total_engines <= 0:
+		return "%s \u2014 %s isolated." % [subject, isolated_text]
+	if online_engines > 0:
+		var active_labels: Array[String] = []
+		var link_states: Dictionary = structural_state.get("link_states", {}) if structural_state.get("link_states", {}) is Dictionary else {}
+		var link_records = structural_state.get("link_records", [])
+		if link_records is Array:
+			for raw_link in link_records:
+				if raw_link is Dictionary and str((raw_link as Dictionary).get("resource_type", "")) == "fuel":
+					var lid := str((raw_link as Dictionary).get("id", ""))
+					if str(link_states.get(lid, "")) == "active":
+						active_labels.append(DamageControlSystemScript.link_display_label(lid))
+		active_labels.sort()
+		return "%s \u2014 %s isolated \u2014 engines remain online through %s." % [subject, isolated_text, ", ".join(active_labels)]
+	return "%s \u2014 %s isolated \u2014 all engine feeds lost; ship drifts." % [subject, isolated_text]
+
+## Manual damage-control action: closes or opens the physical fuel isolation
+## valve addressed by a branch cell, feed id, or compartment id. Returns the
+## damage-control result so a command surface can report the outcome.
+func request_fuel_isolation(target: String, isolated: bool = true) -> Dictionary:
+	if structural_state.is_empty() or not DamageControlSystemScript.is_enabled(structural_state):
+		return {"changed": false, "reason": "disabled"}
+	var result: Dictionary = DamageControlSystemScript.set_valve_isolated(structural_state, target, isolated, {"tick": _simulation_tick, "reason": "manual_command"})
+	if bool(result.get("changed", false)):
+		var live_update: Dictionary = _refresh_live_after_state_change({"tick": _simulation_tick}, "isolated" if isolated else "reopened")
+		(result["events"] as Array).append_array(live_update.get("system_events", []))
+		(result["log_lines"] as Array).append_array(live_update.get("system_log_lines", []))
+		var causal := _isolation_causal_line(result.get("links", []))
+		if not causal.is_empty():
+			(result["log_lines"] as Array).append(causal)
+		_emit_system_transitions(result.get("events", []), result.get("log_lines", []))
+	return result
+
+## Manual CO2 purge of an already isolated branch.
+func request_fuel_purge(target: String) -> Dictionary:
+	if structural_state.is_empty() or not DamageControlSystemScript.is_enabled(structural_state):
+		return {"changed": false, "reason": "disabled"}
+	var result: Dictionary = DamageControlSystemScript.purge_branch(structural_state, target, {"tick": _simulation_tick, "reason": "manual_command"})
+	if bool(result.get("changed", false)):
+		var live_update: Dictionary = _refresh_live_after_state_change({"tick": _simulation_tick}, "isolated")
+		(result["events"] as Array).append_array(live_update.get("system_events", []))
+		(result["log_lines"] as Array).append_array(live_update.get("system_log_lines", []))
+		_emit_system_transitions(result.get("events", []), result.get("log_lines", []))
+	return result
+
 func _is_damage_control_online(module_states: Dictionary) -> bool:
 	var module_records: Dictionary = structural_state.get("module_records", {}) if structural_state.get("module_records", {}) is Dictionary else {}
 	var ids: Array[String] = []
@@ -662,6 +749,8 @@ func _schedule_reroute(live_evaluation: Dictionary, structural_batch: bool) -> v
 			continue
 		if bool(link.get("manual", false)):
 			continue
+		if DamageControlSystemScript.is_enabled(structural_state) and DamageControlSystemScript.is_link_blocked_by_isolation(structural_state, link_id):
+			continue
 		var consumer_info := _link_consumer_and_resource(link)
 		var consumer_id := str(consumer_info[0])
 		var resource_type := str(consumer_info[1])
@@ -715,7 +804,15 @@ func _attempt_reroute(due_keys: Array[String]) -> void:
 					continue
 				kept_rupture_links.append(link_ref)
 		snapshot.links = kept_rupture_links
-	ResourceNetworkScript.auto_route_missing(snapshot, Catalog.components, Catalog.shipbuilding)
+	# A branch the crew deliberately isolated must not be silently re-routed:
+	# new routes may not cross an isolated run, and consumers whose feed was
+	# cut on purpose are skipped entirely.
+	var forbidden_cells: Dictionary = {}
+	var skip_consumers: Dictionary = {}
+	if DamageControlSystemScript.is_enabled(structural_state):
+		forbidden_cells = DamageControlSystemScript.isolated_cells(structural_state)
+		skip_consumers = DamageControlSystemScript.isolation_skipped_consumers(structural_state)
+	ResourceNetworkScript.auto_route_missing(snapshot, Catalog.components, Catalog.shipbuilding, forbidden_cells, skip_consumers)
 	structural_state["link_records"] = StructuralCombatScript._duplicate_links(snapshot.links)
 	if not ruptured.is_empty():
 		var present_link_ids: Dictionary = {}
@@ -973,6 +1070,24 @@ func simulation_tick(delta: float) -> void:
 			_emit_system_transitions(combined_events, combined_logs)
 		elif not fuel_events.is_empty() or not fuel_logs.is_empty():
 			_emit_system_transitions(fuel_events, fuel_logs)
+		var dc_tick: Dictionary = DamageControlSystemScript.tick(structural_state, delta, _simulation_tick)
+		var dc_events: Array = (dc_tick.get("events", []) as Array).duplicate()
+		var dc_logs: Array = (dc_tick.get("log_lines", []) as Array).duplicate()
+		var fire_loads: Array = dc_tick.get("damage_loads", []) if dc_tick.get("damage_loads", []) is Array else []
+		if not fire_loads.is_empty():
+			var fire_result: Dictionary = StructuralCombatScript.apply_fire_heat_loads(structural_state, fire_loads, {"tick": _simulation_tick})
+			dc_events.append_array(fire_result.get("events", []))
+			dc_logs.append_array(fire_result.get("log_lines", []))
+		var valve_changes: Array = dc_tick.get("valve_changes", []) if dc_tick.get("valve_changes", []) is Array else []
+		if not valve_changes.is_empty():
+			var isolation_update: Dictionary = _refresh_live_after_state_change({"tick": _simulation_tick}, "isolated")
+			dc_events.append_array(isolation_update.get("system_events", []))
+			dc_logs.append_array(isolation_update.get("system_log_lines", []))
+			var causal := _isolation_causal_line(valve_changes)
+			if not causal.is_empty():
+				dc_logs.append(causal)
+		if not dc_events.is_empty() or not dc_logs.is_empty():
+			_emit_system_transitions(dc_events, dc_logs)
 	defense.tick(delta)
 	if design != null and bool(stats.get("graph_mode", false)) and velocity.length_squared() > 0.0001:
 		# Fatigue only modifies effective structural integrity in combat; it never severs edges on its own.

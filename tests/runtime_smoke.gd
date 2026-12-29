@@ -1013,7 +1013,7 @@ func _run_workspace_runtime_checks(main) -> void:
 		str(default_prefs.get("active_tab", "")) == "build"
 		and str((default_prefs.get("layers", {}) as Dictionary).get("shell_mode", "")) == "solid"
 		and bool((default_prefs.get("layers", {}) as Dictionary).get("conduits", false))
-		and (default_prefs.get("work_order_filter", []) as Array).size() == 4
+		and (default_prefs.get("work_order_filter", []) as Array).size() == 5
 		and not bool((default_prefs.get("panel_collapsed", {}) as Dictionary).get("left", true))
 	)
 	_check(

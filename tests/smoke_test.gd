@@ -20,6 +20,10 @@ const StructuralGeometryScript = preload("res://scripts/combat/structural_geomet
 const CompartmentSystemScript = preload("res://scripts/combat/compartment_system.gd")
 const PressureSystemScript = preload("res://scripts/combat/pressure_system.gd")
 const FuelSystemScript = preload("res://scripts/combat/fuel_system.gd")
+const DamageControlSystemScript = preload("res://scripts/combat/damage_control_system.gd")
+const FuelBranchGraphScript = preload("res://scripts/combat/fuel_branch_graph.gd")
+const FuelRouteTopologyScript = preload("res://scripts/shipbuilding/fuel_route_topology.gd")
+const DamageControlFixtureScript = preload("res://tests/damage_control_fixture.gd")
 const CombatTelemetryScript = preload("res://scripts/combat/combat_telemetry.gd")
 const DebrisMathScript = preload("res://scripts/combat/debris_math.gd")
 const ShipVisualBuilderScript = preload("res://scripts/shipbuilding/ship_visual_builder.gd")
@@ -359,6 +363,7 @@ func _initialize() -> void:
 	_run_live_systems_checks(hulls, components, combat, shipbuilding)
 	_run_pressure_checks(hulls, components, combat, shipbuilding)
 	_run_module_fuel_checks(hulls, components, combat, shipbuilding)
+	_run_damage_control_checks(hulls, components, combat, shipbuilding)
 	_run_interior_audit_checks(hulls, components, combat, shipbuilding)
 	_run_layout_tradeoff_checks(hulls, components, combat, shipbuilding)
 	_run_work_order_formula_checks(hulls, components, combat, shipbuilding)
@@ -3309,6 +3314,521 @@ func _run_module_fuel_checks(hulls: Array, components: Dictionary, combat: Dicti
 		"Structure loss that removes a fuel path cell ruptures the link once with the structure_loss cause tag."
 	)
 
+func _run_damage_control_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
+	var cfg: Dictionary = DamageControlFixtureScript.combat_config_from(combat)
+	var hull: Dictionary = _hull_by_id(hulls, "bastion_frigate")
+	_check(not DamageControlSystemScript.is_enabled({"combat_config": combat}) and DamageControlSystemScript.is_enabled({"combat_config": cfg}),
+		"Damage-control simulation is disabled by default and can be enabled through config without touching stock battles.")
+
+	# Ignition gating: fuel + oxidizer + pressure + ignition event are all required.
+	var gate_instance: Dictionary = DamageControlFixtureScript.build_state_with(hull, components, shipbuilding, cfg, false)
+	var gate_state: Dictionary = gate_instance["state"]
+	var hangar_id: String = DamageControlFixtureScript.hangar_compartment(gate_state)
+	var empty_ignite: Dictionary = DamageControlSystemScript.ignite_compartment(gate_state, hangar_id, {"tick": 1})
+	var gate_comp: Dictionary = gate_state["compartments"]["compartments"][hangar_id]
+	gate_comp["released_fuel"] = 1.0
+	gate_comp["oxygen_fraction"] = 0.0
+	var inert_ignite: Dictionary = DamageControlSystemScript.ignite_compartment(gate_state, hangar_id, {"tick": 2})
+	var inert_pressure := float(gate_comp.get("pressure", 0.0))
+	gate_comp["oxygen_fraction"] = 0.21
+	gate_comp["pressure"] = 0.0
+	var vacuum_ignite: Dictionary = DamageControlSystemScript.ignite_compartment(gate_state, hangar_id, {"tick": 3})
+	gate_comp["pressure"] = 101.3
+	var lit_ignite: Dictionary = DamageControlSystemScript.ignite_compartment(gate_state, hangar_id, {"tick": 4})
+	var outside_location: Dictionary = DamageControlSystemScript.resolve_release_location(gate_state, Vector3(50.0, 50.0, 50.0))
+	_check(not bool(empty_ignite.get("ignited", true)) and str(empty_ignite.get("reason", "")) == "no_fuel"
+		and not bool(inert_ignite.get("ignited", true)) and str(inert_ignite.get("reason", "")) == "no_oxidizer" and inert_pressure > 50.0
+		and not bool(vacuum_ignite.get("ignited", true)) and str(vacuum_ignite.get("reason", "")) == "vacuum"
+		and bool(lit_ignite.get("ignited", false)) and bool(gate_comp.get("fire_active", false))
+		and bool(outside_location.get("exterior", false)) and str(outside_location.get("compartment_id", "x")) == "",
+		"Fire ignites only with fuel, available oxidizer, pressure, and an ignition event; a pressurized inert space and exterior vacuum do not ignite.")
+
+	# Localized release + vacuum venting accounting.
+	var vent_instance: Dictionary = DamageControlFixtureScript.build_state_with(hull, components, shipbuilding, cfg, false)
+	var vent_state: Dictionary = vent_instance["state"]
+	DamageControlFixtureScript.scripted_hangar_incident(vent_state, 1)
+	var vent_hangar: String = DamageControlFixtureScript.hangar_compartment(vent_state)
+	var vent_hangar_comp: Dictionary = vent_state["compartments"]["compartments"][vent_hangar]
+	var retained_after_release := float(vent_hangar_comp.get("released_fuel", 0.0))
+	var fuel_after_release: Dictionary = vent_state["fuel_state"]
+	var supply_lost_before := float(fuel_after_release.get("total_lost", 0.0))
+	var panel_id := ""
+	for raw_boundary in vent_hangar_comp.get("boundaries", []):
+		if raw_boundary is Dictionary and str((raw_boundary as Dictionary).get("neighbor", "")).is_empty():
+			panel_id = str((raw_boundary as Dictionary).get("panel_id", ""))
+			break
+	StructuralCombatScript.apply_panel_damage(vent_state, panel_id, 9999.0, {"weapon": "Vent Test", "tick": 2})
+	StructuralCombatScript.finalize_pending_severing(vent_state, {"weapon": "Vent Test", "tick": 2})
+	for step in range(120):
+		PressureSystemScript.tick(vent_state, 1.0 / 60.0, step)
+		DamageControlSystemScript.tick(vent_state, 1.0 / 60.0, step)
+	var vented_after: float = float(vent_hangar_comp.get("released_fuel", 0.0))
+	var fuel_after_vent: Dictionary = vent_state["fuel_state"]
+	_check(retained_after_release > 10.0 and vented_after < retained_after_release
+		and absf(float(fuel_after_vent.get("total_lost", 0.0)) - supply_lost_before) < 0.001
+		and float(fuel_after_vent.get("vented_outside", 0.0)) > 0.0
+		and float(fuel_after_vent.get("total_vented", 0.0)) > 0.0
+		and absf(float(fuel_after_vent.get("retained_in_compartments", 0.0)) + float(fuel_after_vent.get("vented_outside", 0.0)) + float(fuel_after_vent.get("burned_in_fire", 0.0)) - float(fuel_after_vent.get("total_lost", 0.0))) < 0.05,
+		"Tank release localizes into the hangar; external breach vents retained fuel outside without re-counting supply loss or total vented.")
+
+	# Compartment split/merge content preservation via cell overlap.
+	var split_old_grid := {"nx": 4, "ny": 1, "nz": 1, "origin": Vector3.ZERO, "cell_size": 1.0}
+	var split_previous := {
+		"enabled": true, "grid": split_old_grid,
+		"compartments": {"A": {"id": "A", "cells": [0, 1, 2, 3], "volume": 4.0, "gas_mass": 400.0, "oxygen_fraction": 0.21, "released_fuel": 4.0, "heat": 40.0, "fire_active": true, "fire_burned": 1.0}}
+	}
+	var split_topology := {
+		"enabled": true, "grid": split_old_grid, "order": ["A", "B"],
+		"compartments": {
+			"A": {"id": "A", "cells": [0, 1], "volume": 2.0, "gas_mass": 200.0, "oxygen_fraction": 0.0, "released_fuel": 0.0, "heat": 0.0, "fire_active": false, "fire_burned": 0.0},
+			"B": {"id": "B", "cells": [2, 3], "volume": 2.0, "gas_mass": 200.0, "oxygen_fraction": 0.0, "released_fuel": 0.0, "heat": 0.0, "fire_active": false, "fire_burned": 0.0}
+		},
+		"vent_losses": {"fuel": 0.0, "gas": 0.0, "fire_lost": false}
+	}
+	CompartmentSystemScript._preserve_contents_on_topology_change(split_topology, split_previous, split_old_grid, {})
+	var merged_topology := {
+		"enabled": true, "grid": split_old_grid, "order": ["A"],
+		"compartments": {"A": {"id": "A", "cells": [0, 1, 2, 3], "volume": 4.0, "gas_mass": 0.0, "oxygen_fraction": 0.0, "released_fuel": 0.0, "heat": 0.0, "fire_active": false, "fire_burned": 0.0}},
+		"vent_losses": {"fuel": 0.0, "gas": 0.0, "fire_lost": false}
+	}
+	CompartmentSystemScript._preserve_contents_on_topology_change(merged_topology, split_topology, split_old_grid, {})
+	var split_a: Dictionary = split_topology["compartments"]["A"]
+	var split_b: Dictionary = split_topology["compartments"]["B"]
+	var merged: Dictionary = merged_topology["compartments"]["A"]
+	_check(
+		absf(float(split_a.get("released_fuel", 0.0)) - 2.0) < 0.001 and absf(float(split_b.get("released_fuel", 0.0)) - 2.0) < 0.001
+		and bool(split_a.get("fire_active", false)) and bool(split_b.get("fire_active", false))
+		and absf(float(split_a.get("oxygen_fraction", 0.0)) - 0.21) < 0.001 and absf(float(split_b.get("oxygen_fraction", 0.0)) - 0.21) < 0.001
+		and absf(float(merged.get("released_fuel", 0.0)) - 4.0) < 0.001 and absf(float(merged.get("oxygen_fraction", 0.0)) - 0.21) < 0.001
+		and absf(float(merged.get("heat", 0.0)) - 40.0) < 0.001 and bool(merged.get("fire_active", false)),
+		"Compartment split distributes fuel/oxygen/heat/fire by cell overlap; merge recombines them without reinitializing or erasing fire.")
+
+	# Isolation with and without an alternate route, and reopening never repairs a rupture.
+	var iso_independent: Dictionary = DamageControlFixtureScript.build_state_with(hull, components, shipbuilding, cfg, true)
+	var iso_state: Dictionary = iso_independent["state"]
+	var isolate_one: Dictionary = DamageControlSystemScript.set_valve_isolated(iso_state, "l_fuel_port", true, {"tick": 1})
+	StructuralCombatScript.refresh_live_state(iso_state, {"tick": 1}, "isolated")
+	var states_alt: Dictionary = DamageControlFixtureScript.engine_states(iso_state)
+	var reopen_one: Dictionary = DamageControlSystemScript.reopen_valve(iso_state, "l_fuel_port", {"tick": 2})
+	StructuralCombatScript.refresh_live_state(iso_state, {"tick": 2}, "reopened")
+	var states_reopened: Dictionary = DamageControlFixtureScript.engine_states(iso_state)
+	var shared_iso: Dictionary = DamageControlFixtureScript.build_state_with(hull, components, shipbuilding, cfg, false)
+	var shared_state: Dictionary = shared_iso["state"]
+	DamageControlSystemScript.set_valve_isolated(shared_state, "l_fuel_port", true, {"tick": 1})
+	DamageControlSystemScript.set_valve_isolated(shared_state, "l_fuel_stbd", true, {"tick": 1})
+	StructuralCombatScript.refresh_live_state(shared_state, {"tick": 1}, "isolated")
+	var states_isolated: Dictionary = DamageControlFixtureScript.engine_states(shared_state)
+	var rupture_state: Dictionary = DamageControlFixtureScript.build_state_with(hull, components, shipbuilding, cfg, true)["state"]
+	FuelSystemScript.rupture_link(rupture_state, "l_fuel_port", {"cause": "test_rupture", "tick": 3})
+	StructuralCombatScript.refresh_live_state(rupture_state, {"tick": 3}, "ruptured")
+	DamageControlSystemScript.set_valve_isolated(rupture_state, "l_fuel_port", true, {"tick": 4})
+	DamageControlSystemScript.reopen_valve(rupture_state, "l_fuel_port", {"tick": 5})
+	StructuralCombatScript.refresh_live_state(rupture_state, {"tick": 5}, "reopened")
+	var states_ruptured: Dictionary = DamageControlFixtureScript.engine_states(rupture_state)
+	_check(bool(isolate_one.get("changed", false)) and not bool((states_alt["engine_port"] as Dictionary).get("online", true))
+		and bool((states_alt["engine_stbd"] as Dictionary).get("online", false))
+		and bool(reopen_one.get("changed", false)) and bool((states_reopened["engine_port"] as Dictionary).get("online", false))
+		and not bool((states_isolated["engine_port"] as Dictionary).get("online", true))
+		and not bool((states_isolated["engine_stbd"] as Dictionary).get("online", true))
+		and not bool((states_ruptured["engine_port"] as Dictionary).get("online", true))
+		and str(rupture_state.get("link_states", {}).get("l_fuel_port", "")) == "blocked",
+		"Isolation cuts the branch; with an alternate route the engine stays online, without one it goes offline; reopening restores an intact branch but never repairs a ruptured link.")
+
+	# Physical branch topology: shared trunks are detected, a private run only
+	# cuts its own feed, and a shared trunk cuts every feed that crosses it.
+	var topology_instance: Dictionary = DamageControlFixtureScript.build_state_with(hull, components, shipbuilding, cfg, false)
+	var topology_state: Dictionary = topology_instance["state"]
+	var shared_graph: Dictionary = FuelBranchGraphScript.get_graph(topology_state)
+	var redundancy: Dictionary = FuelBranchGraphScript.redundancy_summary(topology_state)
+	var shared_cells: Array[String] = FuelBranchGraphScript.shared_cells(topology_state)
+	var shared_trunk_isolated := false
+	var trunk_state: Dictionary = DamageControlFixtureScript.build_state_with(hull, components, shipbuilding, cfg, false)["state"]
+	if not shared_cells.is_empty():
+		var trunk_cell: String = shared_cells[0]
+		var trunk_result: Dictionary = DamageControlSystemScript.set_valve_isolated(trunk_state, trunk_cell, true, {"tick": 1})
+		StructuralCombatScript.refresh_live_state(trunk_state, {"tick": 1}, "isolated")
+		var trunk_states: Dictionary = DamageControlFixtureScript.engine_states(trunk_state)
+		shared_trunk_isolated = not bool((trunk_states["engine_port"] as Dictionary).get("online", true)) \
+			and not bool((trunk_states["engine_stbd"] as Dictionary).get("online", true))
+	_check(shared_cells.size() > 0 and str(redundancy.get("mode", "")) == "shared"
+		and shared_trunk_isolated and bool(isolate_one.get("changed", false)),
+		"Shared fuel trunks are detected from link geometry and a valve on the shared run starves every feed that crosses it.")
+
+	# A private (branch-specific) cut only starves its own engine.
+	var private_state: Dictionary = DamageControlFixtureScript.build_state_with(hull, components, shipbuilding, cfg, true)["state"]
+	var private_cut: Dictionary = DamageControlSystemScript.set_valve_isolated(private_state, "l_fuel_port", true, {"tick": 1})
+	StructuralCombatScript.refresh_live_state(private_state, {"tick": 1}, "isolated")
+	var private_states: Dictionary = DamageControlFixtureScript.engine_states(private_state)
+	var cut_cell := ""
+	for raw_cell in private_cut.get("cells", []):
+		cut_cell = str(raw_cell)
+	_check(not cut_cell.is_empty() and not FuelBranchGraphScript.is_shared_cell(private_state, cut_cell)
+		and not bool((private_states["engine_port"] as Dictionary).get("online", true))
+		and bool((private_states["engine_stbd"] as Dictionary).get("online", false)),
+		"A valve on a private branch run only starves the equipment fed by that run.")
+
+	# CO2 purge of an already isolated branch: no usable fuel while purged.
+	var purge_state: Dictionary = DamageControlFixtureScript.build_state_with(hull, components, shipbuilding, cfg, true)["state"]
+	DamageControlFixtureScript.scripted_hangar_incident(purge_state, 1)
+	var purge_compartment: String = DamageControlFixtureScript.hangar_compartment(purge_state)
+	var purge_refused: Dictionary = DamageControlSystemScript.purge_branch(purge_state, "l_fuel_port", {"tick": 2})
+	DamageControlSystemScript.isolate_branch_in_compartment(purge_state, purge_compartment, {"tick": 3})
+	StructuralCombatScript.refresh_live_state(purge_state, {"tick": 3}, "isolated")
+	var purge_target := DamageControlSystemScript.resolve_valve_targets(purge_state, purge_compartment)
+	var purge_result: Dictionary = DamageControlSystemScript.purge_branch(purge_state, purge_target[0] if not purge_target.is_empty() else "", {"tick": 4})
+	var purge_comp: Dictionary = purge_state["compartments"]["compartments"][purge_compartment]
+	var purge_fuel: Dictionary = purge_state["fuel_state"]
+	var purge_states: Dictionary = DamageControlFixtureScript.engine_states(purge_state)
+	_check(not bool(purge_refused.get("changed", true)) and str(purge_refused.get("reason", "")) == "not_isolated"
+		and bool(purge_result.get("changed", false))
+		and absf(float(purge_comp.get("released_fuel", 1.0))) < 0.001
+		and not bool(purge_comp.get("fire_active", true))
+		and float(purge_fuel.get("purged_in_branch", 0.0)) > 0.0
+		and not bool((purge_states["engine_port"] as Dictionary).get("online", true))
+		and bool((purge_states["engine_stbd"] as Dictionary).get("online", false)),
+		"CO2 purge requires an already isolated branch, removes the branch fuel, extinguishes the compartment fire, and leaves the branch carrying no usable fuel.")
+
+	# Automatic reroute must not rebuild a route across an isolated branch.
+	var reroute_instance: Dictionary = DamageControlFixtureScript.build_state_with(hull, components, shipbuilding, cfg, true)
+	var reroute_state: Dictionary = reroute_instance["state"]
+	DamageControlSystemScript.set_valve_isolated(reroute_state, "l_fuel_port", true, {"tick": 1})
+	StructuralCombatScript.refresh_live_state(reroute_state, {"tick": 1}, "isolated")
+	var forbidden: Dictionary = DamageControlSystemScript.isolated_cells(reroute_state)
+	var skipped: Dictionary = DamageControlSystemScript.isolation_skipped_consumers(reroute_state)
+	var port_still_blocked := str(reroute_state.get("link_states", {}).get("l_fuel_port", "")) == "blocked"
+	_check(port_still_blocked and not forbidden.is_empty() and skipped.has("engine_port|fuel"),
+		"Automatic reroute skips consumers whose feed was deliberately isolated and may not cross an isolated run.")
+
+	# End-to-end: a ruptured and deliberately isolated feed is not re-routed
+	# behind the crew's back, while an untouched feed still gets repaired.
+	var reroute_live = StructuralCombatScript.build_live_snapshot(reroute_state)
+	var kept_links: Array[Dictionary] = []
+	for raw_link in reroute_live.links:
+		if raw_link is Dictionary and str((raw_link as Dictionary).get("id", "")) != "l_fuel_port":
+			kept_links.append(raw_link)
+	reroute_live.links = kept_links
+	var created: Array[Dictionary] = ResourceNetworkScript.auto_route_missing(
+		reroute_live, components, shipbuilding, forbidden, skipped)
+	var rebuilt_port := false
+	for raw_created in created:
+		if raw_created is Dictionary and (str((raw_created as Dictionary).get("to_part", "")) == "engine_port" or str((raw_created as Dictionary).get("from_part", "")) == "engine_port"):
+			rebuilt_port = true
+	_check(not rebuilt_port, "A feed that was cut on purpose is not silently re-routed by the automatic recovery path.")
+
+	# Procedure compatibility comparison and deterministic repeat.
+	var compat := _run_dc_crew_probe(hull, components, shipbuilding, cfg, "fire", false)
+	var mismatch := _run_dc_crew_probe(hull, components, shipbuilding, cfg, "general", false)
+	var local := _run_dc_crew_probe(hull, components, shipbuilding, cfg, "general", true)
+	_check(int(compat.get("started_tick", -1)) >= 0
+		and int(mismatch.get("started_tick", -1)) - int(compat.get("started_tick", -1)) >= 115
+		and absf(float(mismatch.get("setup_seconds", 0.0)) - float(compat.get("setup_seconds", 0.0)) - 2.0) < 0.001
+		and int(local.get("started_tick", -1)) == int(local.get("assigned_tick", -1))
+		and int(compat.get("team_count", 0)) == int(mismatch.get("team_count", -1))
+		and int(compat.get("module_count", 0)) == int(mismatch.get("module_count", -1)),
+		"Standardization: compatible remote team starts promptly, unfamiliar profile adds 2 s setup, local team pays no penalty, with identical layout/teams/equipment.")
+	_check(float(compat.get("travel_seconds", 0.0)) > 0.0 and int(compat.get("hops", 0)) >= 1
+		and absf(float(compat.get("travel_seconds", 0.0)) - float(mismatch.get("travel_seconds", 0.0))) < 0.001
+		and int(local.get("hops", -1)) == 0 and absf(float(local.get("travel_seconds", -1.0))) < 0.001,
+		"A backup team travels through the ship before it can work (identical travel in both runs); a team already in the incident zone has no travel.")
+
+	# --- Crew model: explicit teams, readiness, capacity, access loss ----------
+	var team_instance: Dictionary = DamageControlFixtureScript.build_state_with(hull, components, shipbuilding, cfg, true)
+	var team_state: Dictionary = team_instance["state"]
+	var team_snapshot: Dictionary = DamageControlSystemScript.team_snapshot(team_state)
+	var team_ids: Array[String] = []
+	for raw_id in team_snapshot.keys():
+		team_ids.append(str(raw_id))
+	team_ids.sort()
+	var crew_quarters_team: Dictionary = team_snapshot.get("hangar", {}) if team_snapshot.has("hangar") else {}
+	var damage_control_team: Dictionary = team_snapshot.get("m_dc", {}) if team_snapshot.has("m_dc") else {}
+	_check(team_ids.size() == 2
+		and team_snapshot.has("hangar") and team_snapshot.has("m_dc")
+		and not team_snapshot.has("m_reactor")
+		and not team_snapshot.has("engine_port")
+		and int(crew_quarters_team.get("crew", 0)) == 12
+		and str(crew_quarters_team.get("profile", "")) == "general"
+		and int(damage_control_team.get("crew", 0)) == 2
+		and str(damage_control_team.get("profile", "")) == "fire",
+		"Only response-capable components field teams: crew quarters field a 12-person general team, damage control a 2-person fire team, and a reactor or engine fields no team.")
+
+	# Two coordinators can work two incidents at once.
+	var capacity_instance: Dictionary = DamageControlFixtureScript.build_state_with(hull, components, shipbuilding, cfg, true, true)
+	var capacity_state: Dictionary = capacity_instance["state"]
+	var capacity_snapshot: Dictionary = DamageControlSystemScript.response_job_snapshot(capacity_state)
+	_check(DamageControlSystemScript.online_coordinator_count(capacity_state) == 2
+		and int(capacity_snapshot.get("capacity", 0)) == 2
+		and int(capacity_snapshot.get("teams", {}).size()) == 3,
+		"Response capacity scales with online coordinators: two damage-control modules allow two concurrent jobs and field a third team.")
+
+	# Readiness: working an incident tires the crew, and time restores it.
+	var readiness_instance: Dictionary = DamageControlFixtureScript.build_state_with(hull, components, shipbuilding, cfg, true)
+	var readiness_state: Dictionary = readiness_instance["state"]
+	var readiness_teams: Dictionary = DamageControlSystemScript.team_snapshot(readiness_state)
+	for raw_id in readiness_teams.keys():
+		if str(raw_id) != "m_dc":
+			DamageControlSystemScript.set_team_available(readiness_state, str(raw_id), false)
+	DamageControlFixtureScript.scripted_hangar_incident(readiness_state, 1)
+	var completed := false
+	for tick in range(2, 220):
+		var step := _dc_step(readiness_state, tick)
+		for raw_event in step.get("events", []):
+			if raw_event is Dictionary and str((raw_event as Dictionary).get("kind", "")) == "response_job_completed":
+				completed = true
+		if completed:
+			break
+	var tired_snapshot: Dictionary = DamageControlSystemScript.team_snapshot(readiness_state)
+	var tired_team: Dictionary = tired_snapshot.get("m_dc", {}) if tired_snapshot.has("m_dc") else {}
+	var tired_readiness := float(tired_team.get("readiness", 1.0))
+	for tick in range(220, 320):
+		_dc_step(readiness_state, tick)
+	var rested_team: Dictionary = DamageControlSystemScript.team_snapshot(readiness_state).get("m_dc", {})
+	var rested_readiness := float(rested_team.get("readiness", 0.0))
+	_check(completed and tired_readiness < 0.75 and rested_readiness > tired_readiness and rested_readiness <= 1.0
+		and int(tired_team.get("jobs_completed", 0)) >= 1,
+		"Working an incident fatigues the crew (readiness drops below the degraded threshold) and readiness recovers over time without randomness.")
+
+	# Access lost while the crew is moving: the job is cancelled, not silently lost.
+	var cut_access_instance: Dictionary = DamageControlFixtureScript.build_state_with(hull, components, shipbuilding, cfg, true)
+	var cut_access_state: Dictionary = cut_access_instance["state"]
+	var cut_access_teams: Dictionary = DamageControlSystemScript.team_snapshot(cut_access_state)
+	for raw_id in cut_access_teams.keys():
+		if str(raw_id) != "m_dc":
+			DamageControlSystemScript.set_team_available(cut_access_state, str(raw_id), false)
+	var hangar_zone := DamageControlFixtureScript.hangar_compartment(cut_access_state)
+	var dc_zone := str((cut_access_teams.get("m_dc", {}) as Dictionary).get("home_zone", ""))
+	DamageControlFixtureScript.scripted_hangar_incident(cut_access_state, 1)
+	_dc_step(cut_access_state, 2)
+	var bulkhead_panels: Array[String] = []
+	var hangar_comp: Dictionary = (cut_access_state.get("compartments", {}) as Dictionary).get("compartments", {}).get(hangar_zone, {})
+	for raw_boundary in hangar_comp.get("boundaries", []):
+		if raw_boundary is Dictionary and str((raw_boundary as Dictionary).get("neighbor", "")) == dc_zone:
+			var boundary_panel_id := str((raw_boundary as Dictionary).get("panel_id", ""))
+			if not boundary_panel_id.is_empty() and not bulkhead_panels.has(boundary_panel_id):
+				bulkhead_panels.append(boundary_panel_id)
+	var cancelled := false
+	var requeued := false
+	var intact_skin_keeps_route := false
+	if not bulkhead_panels.is_empty():
+		# One skin of a double bulkhead is not enough: the crew still has the
+		# intact skin to cross, so the route only closes when both are gone.
+		var first_panel := bulkhead_panels[0]
+		var first_base := float(cut_access_state.get("panel_base_integrity", {}).get(first_panel, 0.0))
+		StructuralCombatScript.apply_panel_damage(cut_access_state, first_panel, first_base * 2.0, {"weapon": "Bulkhead Test", "tick": 3})
+		intact_skin_keeps_route = DamageControlSystemScript.zone_distance(cut_access_state, dc_zone, hangar_zone) >= 0
+		for boundary_panel in bulkhead_panels:
+			var panel_base := float(cut_access_state.get("panel_base_integrity", {}).get(boundary_panel, 0.0))
+			StructuralCombatScript.apply_panel_damage(cut_access_state, boundary_panel, panel_base * 2.0, {"weapon": "Bulkhead Test", "tick": 3})
+		for tick in range(3, 12):
+			var step := _dc_step(cut_access_state, tick)
+			for raw_event in step.get("events", []):
+				if raw_event is Dictionary and str((raw_event as Dictionary).get("kind", "")) == "response_job_cancelled":
+					cancelled = true
+		var post_snapshot: Dictionary = DamageControlSystemScript.response_job_snapshot(cut_access_state)
+		requeued = (post_snapshot.get("pending_incidents", []) as Array).size() > 0
+	_check(not bulkhead_panels.is_empty() and intact_skin_keeps_route and cancelled and requeued,
+		"Cutting the route while a backup crew is en route cancels the response and re-queues the incident instead of losing it; one surviving bulkhead skin still keeps the route open.")
+	var repeat_a: Dictionary = _run_dc_repeat_probe(hull, components, shipbuilding, cfg)
+	var repeat_b: Dictionary = _run_dc_repeat_probe(hull, components, shipbuilding, cfg)
+	_check(JSON.stringify(repeat_a) == JSON.stringify(repeat_b) and not (repeat_a.get("events", "") as String).is_empty(),
+		"Damage-control tick sequence is deterministic across repeated runs.")
+	var serene: Dictionary = DamageControlFixtureScript.build_state_with(hull, components, shipbuilding, cfg, true)
+	var serialized := BlueprintSerializerScript.stringify(serene["design"], false, shipbuilding)
+	var access_state := {
+		"combat_config": cfg,
+		"panel_state": {"p_bulkhead": "destroyed"},
+		"compartments": {
+			"enabled": true, "order": ["A", "B"],
+			"compartments": {
+				"A": {"boundaries": [{"neighbor": "B", "panel_id": "p_bulkhead", "area": 1.0}]},
+				"B": {"boundaries": [{"neighbor": "A", "panel_id": "p_bulkhead", "area": 1.0}]}
+			}
+		}
+	}
+	var access_intact := access_state.duplicate(true)
+	(access_intact["panel_state"] as Dictionary)["p_bulkhead"] = "intact"
+	_check(not serialized.contains("damage_control_state") and not serialized.contains("fire_active") and not serialized.contains("isolated_link_ids")
+		and DamageControlSystemScript.is_zone_reachable(access_intact, "A", "B")
+		and not DamageControlSystemScript.is_zone_reachable(access_state, "A", "B"),
+		"Runtime fires, valve positions, team assignments, and response jobs never serialize into blueprints; destroyed access is not bypassed.")
+
+	# --- Design-time observability (Phase B) ---------------------------------
+	var shared_design = DamageControlFixtureScript.build_design(false, shipbuilding)
+	var independent_design = DamageControlFixtureScript.build_design(true, shipbuilding)
+	var shared_blueprint_before := BlueprintSerializerScript.stringify(shared_design, false, shipbuilding)
+	var shared_audit: Dictionary = InteriorAuditScript.analyze(shared_design, components, shipbuilding)
+	var independent_audit: Dictionary = InteriorAuditScript.analyze(independent_design, components, shipbuilding)
+	var shared_blueprint_after := BlueprintSerializerScript.stringify(shared_design, false, shipbuilding)
+	var shared_trunk_findings: Array[Dictionary] = []
+	var independent_trunk_findings: Array[Dictionary] = []
+	for raw_finding in shared_audit.get("findings", []):
+		if raw_finding is Dictionary and str((raw_finding as Dictionary).get("rule", "")) == InteriorAuditScript.RULE_SHARED_FUEL_TRUNK:
+			shared_trunk_findings.append(raw_finding as Dictionary)
+	for raw_finding in independent_audit.get("findings", []):
+		if raw_finding is Dictionary and str((raw_finding as Dictionary).get("rule", "")) == InteriorAuditScript.RULE_SHARED_FUEL_TRUNK:
+			independent_trunk_findings.append(raw_finding as Dictionary)
+	var trunk_finding: Dictionary = shared_trunk_findings[0] if not shared_trunk_findings.is_empty() else {}
+	_check(not shared_trunk_findings.is_empty() and independent_trunk_findings.is_empty()
+		and str(trunk_finding.get("severity", "")) == InteriorAuditScript.SEVERITY_WARNING
+		and str(trunk_finding.get("title", "")) == "SHARED FUEL TRUNK"
+		and str(trunk_finding.get("object_type", "")) == "link"
+		and str(trunk_finding.get("related_type", "")) == "module"
+		and float(trunk_finding.get("shared_meters", 0.0)) > 0.0
+		and (trunk_finding.get("points", []) as Array).size() > 1
+		and str(trunk_finding.get("message", "")).contains("one rupture disables both feeds")
+		and shared_blueprint_before == shared_blueprint_after,
+		"Interior audit flags a shared fuel trunk in the shared-route layout, stays silent for the bypass layout, and never mutates the blueprint.")
+
+	var work_orders: Dictionary = InteriorWorkOrdersScript.build_for_source(shared_design, [], components, shipbuilding)
+	var trunk_order: Dictionary = {}
+	for raw_order in work_orders.get("orders", []):
+		if raw_order is Dictionary and str((raw_order as Dictionary).get("rule", "")) == InteriorAuditScript.RULE_SHARED_FUEL_TRUNK:
+			trunk_order = raw_order as Dictionary
+			break
+	var trunk_why := str(trunk_order.get("why", ""))
+	_check(not trunk_order.is_empty()
+		and str(trunk_order.get("title", "")) == "SHARED FUEL TRUNK"
+		and str(trunk_order.get("primary_action", "")) == "reroute_link"
+		and (trunk_order.get("actions", []) as Array).size() >= 2
+		and not trunk_why.contains("{") and trunk_why.contains("share")
+		and trunk_why.contains("routing"),
+		"The shared-trunk finding maps to a work order with a reroute action and a fully rendered explanation.")
+
+	var shared_stats: Dictionary = ShipCalculatorScript.calculate_design(hull, shared_design, components, combat, shipbuilding)
+	var independent_stats: Dictionary = ShipCalculatorScript.calculate_design(hull, independent_design, components, shipbuilding)
+	var shared_redundancy: Dictionary = shared_stats.get("fuel_feed_redundancy", {}) if shared_stats.get("fuel_feed_redundancy", {}) is Dictionary else {}
+	var independent_redundancy: Dictionary = independent_stats.get("fuel_feed_redundancy", {}) if independent_stats.get("fuel_feed_redundancy", {}) is Dictionary else {}
+	var shared_validation: Dictionary = ShipCalculatorScript.validate_graph(hull, shared_stats, shared_design, shipbuilding)
+	var independent_validation: Dictionary = ShipCalculatorScript.validate_graph(hull, independent_stats, independent_design, shipbuilding)
+	var shared_warning_present := false
+	var independent_warning_present := false
+	for raw_warning in shared_validation.get("warnings", []):
+		if str(raw_warning).contains("share") and str(raw_warning).contains("fuel trunk"):
+			shared_warning_present = true
+	for raw_warning in independent_validation.get("warnings", []):
+		if str(raw_warning).contains("fuel trunk"):
+			independent_warning_present = true
+	_check(str(shared_redundancy.get("mode", "")) == "shared"
+		and int(shared_redundancy.get("shared_trunk_count", 0)) > 0
+		and (shared_redundancy.get("shared_feeds", []) as Array).size() > 0
+		and str(independent_redundancy.get("mode", "")) == "independent"
+		and int(independent_redundancy.get("shared_trunk_count", -1)) == 0
+		and shared_warning_present and not independent_warning_present,
+		"Design stats and validation report shared versus independent engine feeds, warning only when several engines share a trunk.")
+
+	# Design-time advice and runtime isolation must use the same topology.
+	var runtime_state: Dictionary = DamageControlFixtureScript.build_state_with(hull, components, shipbuilding, cfg, false)["state"]
+	var runtime_trunks: Array[Dictionary] = FuelBranchGraphScript.shared_trunks(runtime_state)
+	var design_topology: Dictionary = FuelRouteTopologyScript.analyze_source(shared_design, shipbuilding)
+	var design_trunks: Array[Dictionary] = design_topology.get("shared_trunks", [])
+	_check(design_trunks.size() == runtime_trunks.size()
+		and (design_trunks[0].get("cells", []) as Array).size() == (runtime_trunks[0].get("cells", []) as Array).size(),
+		"Design-time trunk detection and runtime branch topology agree, so yard advice matches battle isolation.")
+
+	var independent_runtime_state: Dictionary = DamageControlFixtureScript.build_state_with(hull, components, shipbuilding, cfg, true)["state"]
+	_check(FuelBranchGraphScript.shared_trunks(independent_runtime_state).is_empty()
+		and str(FuelBranchGraphScript.redundancy_summary(independent_runtime_state).get("mode", "")) == "independent",
+		"The bypass layout has no shared trunk at runtime, matching its independent design-time classification.")
+
+	# Stock layouts: the twin-drive Kestrel really does share a fuel trunk, the
+	# Bastion does not, and the audit always agrees with the redundancy stat.
+	var stock_kestrel_blueprint: Dictionary = HullTemplateGeneratorScript.generate_blueprint("kestrel_corvette", components)
+	var stock_kestrel = ShipDesignScript.from_dict(stock_kestrel_blueprint, shipbuilding)
+	var stock_bastion_blueprint: Dictionary = HullTemplateGeneratorScript.generate_blueprint("bastion_frigate", components)
+	var stock_bastion = ShipDesignScript.from_dict(stock_bastion_blueprint, shipbuilding)
+	var kestrel_stats: Dictionary = ShipCalculatorScript.calculate_design(hull, stock_kestrel, components, combat, shipbuilding)
+	var bastion_stats: Dictionary = ShipCalculatorScript.calculate_design(hull, stock_bastion, components, combat, shipbuilding)
+	var kestrel_redundancy: Dictionary = kestrel_stats.get("fuel_feed_redundancy", {}) if kestrel_stats.get("fuel_feed_redundancy", {}) is Dictionary else {}
+	var bastion_redundancy: Dictionary = bastion_stats.get("fuel_feed_redundancy", {}) if bastion_stats.get("fuel_feed_redundancy", {}) is Dictionary else {}
+	var kestrel_audit: Dictionary = InteriorAuditScript.analyze(stock_kestrel, components, shipbuilding)
+	var bastion_audit: Dictionary = InteriorAuditScript.analyze(stock_bastion, components, shipbuilding)
+	var kestrel_trunk_findings := 0
+	var bastion_trunk_findings := 0
+	for raw_finding in kestrel_audit.get("findings", []):
+		if raw_finding is Dictionary and str((raw_finding as Dictionary).get("rule", "")) == InteriorAuditScript.RULE_SHARED_FUEL_TRUNK:
+			kestrel_trunk_findings += 1
+	for raw_finding in bastion_audit.get("findings", []):
+		if raw_finding is Dictionary and str((raw_finding as Dictionary).get("rule", "")) == InteriorAuditScript.RULE_SHARED_FUEL_TRUNK:
+			bastion_trunk_findings += 1
+	_check(str(kestrel_redundancy.get("mode", "")) == "shared" and kestrel_trunk_findings >= 1
+		and int(kestrel_redundancy.get("engine_feed_count", 0)) >= 2
+		and str(bastion_redundancy.get("mode", "")) == "independent" and bastion_trunk_findings == 0
+		and int(bastion_redundancy.get("engine_feed_count", 0)) >= 2,
+		"Stock layouts expose their real fuel redundancy: the Kestrel's twin drives share a trunk (one rupture kills both) while the Bastion's feeds are independent.")
+
+func _dc_step(state: Dictionary, tick: int) -> Dictionary:
+	var events: Array = []
+	PressureSystemScript.tick(state, 1.0 / 60.0, tick)
+	FuelSystemScript.tick(state, 1.0 / 60.0, tick)
+	var dc_tick: Dictionary = DamageControlSystemScript.tick(state, 1.0 / 60.0, tick)
+	events.append_array(dc_tick.get("events", []))
+	if not (dc_tick.get("damage_loads", []) as Array).is_empty():
+		var fire_result: Dictionary = StructuralCombatScript.apply_fire_heat_loads(state, dc_tick.get("damage_loads", []), {"tick": tick})
+		events.append_array(fire_result.get("events", []))
+	if not (dc_tick.get("valve_changes", []) as Array).is_empty():
+		var live_update: Dictionary = StructuralCombatScript.refresh_live_state(state, {"tick": tick}, "isolated")
+		events.append_array(live_update.get("system_events", []))
+	return {"events": events}
+
+func _run_dc_crew_probe(hull: Dictionary, components: Dictionary, shipbuilding: Dictionary, cfg: Dictionary, profile: String, local_team: bool) -> Dictionary:
+	var instance: Dictionary = DamageControlFixtureScript.build_state_with(hull, components, shipbuilding, cfg, true)
+	var state: Dictionary = instance["state"]
+	var dc_state: Dictionary = DamageControlSystemScript.get_dc_state(state)
+	var teams: Dictionary = dc_state.get("teams", {})
+	# Hold the available-team set constant: the local crew is committed
+	# elsewhere, so the damage-control team is the only responder.
+	for raw_team_id in teams.keys():
+		var team_id := str(raw_team_id)
+		if team_id != "m_dc":
+			DamageControlSystemScript.set_team_available(state, team_id, false)
+	if teams.has("m_dc"):
+		DamageControlSystemScript.set_team_profile(state, "m_dc", profile)
+		if local_team:
+			(teams["m_dc"] as Dictionary)["home_zone"] = DamageControlFixtureScript.hangar_compartment(state)
+	DamageControlFixtureScript.scripted_hangar_incident(state, 1)
+	var assigned_tick := -1
+	var started_tick := -1
+	var travel_seconds := 0.0
+	var setup_seconds := 0.0
+	var hops := 0
+	for tick in range(2, 400):
+		_dc_step(state, tick)
+		var snapshot: Dictionary = DamageControlSystemScript.response_job_snapshot(state)
+		for raw_job in snapshot.get("active_jobs", []):
+			var job: Dictionary = raw_job
+			if assigned_tick < 0 and int(job.get("assigned_tick", -1)) >= 0:
+				assigned_tick = int(job.get("assigned_tick", -1))
+				travel_seconds = float(job.get("travel_seconds", 0.0))
+				setup_seconds = float(job.get("setup_seconds", 0.0))
+				hops = int(job.get("hops", 0))
+			started_tick = int(job.get("started_tick", -1))
+		if assigned_tick >= 0 and started_tick >= 0:
+			break
+	return {
+		"assigned_tick": assigned_tick,
+		"started_tick": started_tick,
+		"travel_seconds": travel_seconds,
+		"setup_seconds": setup_seconds,
+		"hops": hops,
+		"team_count": teams.size(),
+		"module_count": (state.get("module_records", {}) as Dictionary).size()
+	}
+
+func _run_dc_repeat_probe(hull: Dictionary, components: Dictionary, shipbuilding: Dictionary, cfg: Dictionary) -> Dictionary:
+	var instance: Dictionary = DamageControlFixtureScript.build_state_with(hull, components, shipbuilding, cfg, false)
+	var state: Dictionary = instance["state"]
+	DamageControlFixtureScript.scripted_hangar_incident(state, 1)
+	var events: Array = []
+	for tick in range(2, 182):
+		events.append_array(_dc_step(state, tick).get("events", []))
+	return {
+		"events": JSON.stringify(events),
+		"compartments": JSON.stringify(DamageControlSystemScript.compartment_snapshot(state)),
+		"valves": JSON.stringify(DamageControlSystemScript.valve_snapshot(state)),
+		"jobs": JSON.stringify(DamageControlSystemScript.response_job_snapshot(state)),
+		"fuel": JSON.stringify(FuelSystemScript.get_snapshot(state)),
+		"engines": JSON.stringify(DamageControlFixtureScript.engine_states(state))
+	}
+
 func _run_impact_fx_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
 	var kestrel: Dictionary = _hull_by_id(hulls, "kestrel_corvette")
 	var fx: Dictionary = combat.get("impact_fx", {}) if combat.get("impact_fx", {}) is Dictionary else {}
@@ -5900,7 +6420,7 @@ func _run_workspace_formula_checks(hulls: Array, components: Dictionary, combat:
 		and str(layers_default.get("cutaway_beyond_mode", "")) == "ghost"
 		and (defaults.get("panel_collapsed", {}) as Dictionary).get("left", true) == false
 		and (defaults.get("panel_collapsed", {}) as Dictionary).get("right", true) == false
-		and (defaults.get("work_order_filter", []) as Array).size() == 4,
+		and (defaults.get("work_order_filter", []) as Array).size() == 5,
 		"Missing workspace keys normalize to defaults (build tab, solid shell, all layers on, default cutaway, open panels)."
 	)
 	var custom_state := {

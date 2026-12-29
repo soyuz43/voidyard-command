@@ -668,7 +668,20 @@ static func route_between_ports(
 	var extra_blocked := opposite_resource_cells(_extract(source, "links"), str(from_record.get("resource_type", "")), data)
 	return _route_records(from_record, to_record, cells, grid_unit, data, obstacle_map, [from_part, to_part], extra_blocked)
 
-static func auto_route_missing(source, components: Dictionary = {}, config: Dictionary = {}) -> Array[Dictionary]:
+## Auto-routes missing resource links.
+##
+## `forbidden_cells` are routing cells a new route may never cross (used by
+## damage control for branches the crew has deliberately isolated). `skip_consumers`
+## suppresses routing for specific "<module_id>|<resource_type>" consumers whose
+## loss was caused by an intentional isolation, so an automatic route can never
+## undo a crew decision.
+static func auto_route_missing(
+		source,
+		components: Dictionary = {},
+		config: Dictionary = {},
+		forbidden_cells: Dictionary = {},
+		skip_consumers: Dictionary = {}
+	) -> Array[Dictionary]:
 	var data := MaterialLibrary.load_config(config)
 	var component_map := components if not components.is_empty() else PartCatalogScript._load_components()
 	var graph := _graph_from_source(source, data)
@@ -736,6 +749,8 @@ static func auto_route_missing(source, components: Dictionary = {}, config: Dict
 		var consumer: Dictionary = raw_consumer
 		var consumer_part := str(consumer.get("module_id", ""))
 		var resource_type := str(consumer.get("resource_type", ""))
+		if bool(skip_consumers.get("%s|%s" % [consumer_part, resource_type], false)):
+			continue
 		var has_manual_override := false
 		for raw_link in graph.links:
 			var link: Dictionary = raw_link
@@ -762,7 +777,7 @@ static func auto_route_missing(source, components: Dictionary = {}, config: Dict
 		var opposite_type := "fuel" if resource_type == "power" else "power"
 		var opposite_cells: Dictionary = resource_cells.get(opposite_type, {})
 		for supplier in suppliers:
-			var route := _route_records(consumer, supplier, network.get("cells", {}), float(network.get("grid_unit", 0.0)), data, obstacle_map, [consumer_part, str(supplier.get("module_id", ""))], opposite_cells)
+			var route := _route_records(consumer, supplier, network.get("cells", {}), float(network.get("grid_unit", 0.0)), data, obstacle_map, [consumer_part, str(supplier.get("module_id", ""))], opposite_cells, forbidden_cells)
 			if not bool(route.get("ok", false)) or float(route.get("length", INF)) > max_length + EPSILON:
 				continue
 			if best_route.is_empty() or float(route.get("length", INF)) < float(best_route.get("length", INF)) - EPSILON:
@@ -900,7 +915,8 @@ static func _route_records(
 		data: Dictionary,
 		obstacle_cells_by_module: Dictionary = {},
 		exclude_module_ids: Array = [],
-		extra_blocked_cells: Dictionary = {}
+		extra_blocked_cells: Dictionary = {},
+		forbidden_cells: Dictionary = {}
 	) -> Dictionary:
 	var module_blocked := _route_blocked_cells(obstacle_cells_by_module, exclude_module_ids)
 	var combined: Dictionary = module_blocked.duplicate()
@@ -908,21 +924,40 @@ static func _route_records(
 		combined[cell] = true
 	if not combined.is_empty():
 		var clear_route := _route_records_with_blocked(from_record, to_record, cells, grid_unit, data, combined)
-		if bool(clear_route.get("ok", false)):
+		if bool(clear_route.get("ok", false)) and not _route_crosses_forbidden(clear_route, forbidden_cells):
 			clear_route["fallback_through_module"] = false
 			clear_route["fallback_shared_channel"] = false
 			return clear_route
 	if not module_blocked.is_empty():
 		var module_clear_route := _route_records_with_blocked(from_record, to_record, cells, grid_unit, data, module_blocked)
-		if bool(module_clear_route.get("ok", false)):
+		if bool(module_clear_route.get("ok", false)) and not _route_crosses_forbidden(module_clear_route, forbidden_cells):
 			module_clear_route["fallback_through_module"] = false
 			module_clear_route["fallback_shared_channel"] = not extra_blocked_cells.is_empty()
 			return module_clear_route
 	var fallback_route := _route_records_with_blocked(from_record, to_record, cells, grid_unit, data, {})
-	if bool(fallback_route.get("ok", false)):
+	if bool(fallback_route.get("ok", false)) and not _route_crosses_forbidden(fallback_route, forbidden_cells):
 		fallback_route["fallback_through_module"] = not module_blocked.is_empty()
 		fallback_route["fallback_shared_channel"] = not extra_blocked_cells.is_empty()
-	return fallback_route
+		return fallback_route
+	return {
+		"ok": false,
+		"error": "No route avoids the isolated branches." if not forbidden_cells.is_empty() else "No structural route connects the two ports.",
+		"path": [],
+		"length": 0.0,
+		"mass": 0.0,
+		"cost": 0.0,
+		"resource_type": str(from_record.get("resource_type", ""))
+	}
+
+## True when a candidate route crosses a cell the crew has isolated.
+static func _route_crosses_forbidden(route: Dictionary, forbidden_cells: Dictionary) -> bool:
+	if forbidden_cells.is_empty():
+		return false
+	var route_cells: Array = route.get("cells", []) if route.get("cells", []) is Array else []
+	for raw_cell in route_cells:
+		if forbidden_cells.has(raw_cell):
+			return true
+	return false
 
 ## Cells already used by links of the opposite resource type, used as a soft
 ## obstacle so power and fuel conduits prefer separate raceway channels.

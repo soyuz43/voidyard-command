@@ -148,6 +148,16 @@
         "action_labels": {
           "locate": "LOCATE"
         }
+      },
+      "shared_fuel_trunk": {
+        "title": "SHARED FUEL TRUNK",
+        "why": "Fuel feeds {first_consumer} and {related_id} share {shared_meters} m of routing (links {first_link} / {related_link}); one rupture disables both.",
+        "primary_action": "reroute_link",
+        "alternate_actions": ["relocate_module"],
+        "action_labels": {
+          "reroute_link": "REROUTE FEED",
+          "relocate_module": "RELOCATE MODULE"
+        }
       }
     },
     "marker_shapes": {
@@ -170,12 +180,18 @@
         "shape": "ring",
         "tone": "accent",
         "color": "palette:ui.accent"
+      },
+      "shared_fuel_trunk": {
+        "shape": "linked_bracket",
+        "tone": "warn",
+        "color": "palette:shipyard.preview.warning"
       }
     },
     "marker_pick_radius": 14.0
   },
   "interior": {
     "penetration_margin": 0.0,
+    "fuel_shared_trunk_min_cells": 2,
     "service_categories": ["reactor", "fuel_tank", "bridge", "crew"],
     "service_components": ["damage_control", "capacitor_bank"],
     "ghost_alpha": 0.16,

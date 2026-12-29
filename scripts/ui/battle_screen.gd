@@ -17,6 +17,7 @@ const StructuralGeometryScript = preload("res://scripts/combat/structural_geomet
 const PressureSystemScript = preload("res://scripts/combat/pressure_system.gd")
 const FuelSystemScript = preload("res://scripts/combat/fuel_system.gd")
 const CompartmentSystemScript = preload("res://scripts/combat/compartment_system.gd")
+const DamageControlSystemScript = preload("res://scripts/combat/damage_control_system.gd")
 const FormationGroupScript = preload("res://scripts/combat/components/formation_group.gd")
 const OrderQueueComponentScript = preload("res://scripts/combat/components/order_queue_component.gd")
 const CombatTelemetryScript = preload("res://scripts/combat/combat_telemetry.gd")
@@ -123,6 +124,10 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_combat_config = Catalog.get_combat_config().duplicate(true)
+	var combat_overrides = _battle_config.get("combat_overrides", {})
+	if combat_overrides is Dictionary:
+		for raw_key in (combat_overrides as Dictionary).keys():
+			_combat_config[str(raw_key)] = (combat_overrides as Dictionary)[raw_key]
 	_systems_config = _combat_config.get("systems", {}) if _combat_config.get("systems", {}) is Dictionary else {}
 	_simulation_config = _combat_config.get("simulation", {})
 	_tick_rate = maxi(int(_simulation_config.get("tick_rate", 0)), 1)
@@ -1678,7 +1683,36 @@ func _update_command_card() -> void:
 	var formation = selected[0].formation
 	if formation != null and formation.is_active():
 		lines.append("FORMATION: %s  |  SLOT %d" % [str(formation.group.template_id).capitalize(), formation.slot_index + 1])
+	var dc_line := _damage_control_status_line(selected)
+	if not dc_line.is_empty():
+		lines.append(dc_line)
 	_command_status_label.text = "\n".join(lines)
+
+## Damage-control readiness line for the command card (only when the
+## damage-control simulation is enabled for this battle).
+func _damage_control_status_line(selected: Array) -> String:
+	var ship = selected[0]
+	if ship == null or not is_instance_valid(ship):
+		return ""
+	if ship.structural_state.is_empty() or not DamageControlSystemScript.is_enabled(ship.structural_state):
+		return ""
+	var snapshot: Dictionary = DamageControlSystemScript.readiness_snapshot(ship.structural_state)
+	var team_count := int(snapshot.get("team_count", 0))
+	if team_count <= 0:
+		return "DC: no response teams"
+	var metrics: Dictionary = snapshot.get("metrics", {}) if snapshot.get("metrics", {}) is Dictionary else {}
+	var jobs_total := int(metrics.get("jobs_total", 0))
+	var jobs_local := int(metrics.get("jobs_local", 0))
+	var jobs_reassigned := int(metrics.get("jobs_reassigned", 0))
+	var parts := PackedStringArray()
+	parts.append("DC: %d team%s" % [team_count, "" if team_count == 1 else "s"])
+	parts.append("ready %d%%" % roundi(float(snapshot.get("readiness", 0.0)) * 100.0))
+	parts.append("%d/%d jobs" % [int(snapshot.get("active_jobs", 0)), int(snapshot.get("capacity", 0))])
+	if int(snapshot.get("pending_incidents", 0)) > 0:
+		parts.append("%d pending" % int(snapshot.get("pending_incidents", 0)))
+	if jobs_total > 0:
+		parts.append("%d local/%d reassigned" % [jobs_local, jobs_reassigned])
+	return "  |  ".join(parts)
 
 func _simulation_step(delta: float) -> void:
 	_simulation_tick += 1
