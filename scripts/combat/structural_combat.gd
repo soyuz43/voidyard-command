@@ -1214,6 +1214,40 @@ static func build_live_snapshot(state: Dictionary) -> ShipDesign:
 	design.links.sort_custom(func(first, second): return str(first.get("id", "")) < str(second.get("id", "")))
 	return design
 
+## Vented compartments cannot support powered modules: force online gating off
+## for every module located in a vented compartment (runtime-only, deterministic).
+static func _apply_vacuum_gating(state: Dictionary, evaluation: Dictionary) -> void:
+	var dc = state.get("damage_control_state", null)
+	if not (dc is Dictionary):
+		return
+	var vented: Dictionary = (dc as Dictionary).get("vented_compartments", {}) if (dc as Dictionary).get("vented_compartments", {}) is Dictionary else {}
+	if vented.is_empty():
+		return
+	var module_states: Dictionary = evaluation.get("module_states", {}) if evaluation.get("module_states", {}) is Dictionary else {}
+	var topology: Dictionary = state.get("compartments", {}) if state.get("compartments", {}) is Dictionary else {}
+	var compartments: Dictionary = topology.get("compartments", {}) if topology.get("compartments", {}) is Dictionary else {}
+	var module_compartment: Dictionary = {}
+	for raw_compartment_id in topology.get("order", []):
+		var compartment_id := str(raw_compartment_id)
+		var comp = compartments.get(compartment_id, null)
+		if not (comp is Dictionary):
+			continue
+		for raw_module_id in (comp as Dictionary).get("module_ids", []):
+			module_compartment[str(raw_module_id)] = compartment_id
+	var ids: Array[String] = []
+	for raw_id in module_states.keys():
+		ids.append(str(raw_id))
+	ids.sort()
+	for module_id in ids:
+		var live = module_states.get(module_id, null)
+		if not (live is Dictionary):
+			continue
+		var compartment_id := str(module_compartment.get(module_id, ""))
+		if compartment_id.is_empty() or not vented.has(compartment_id):
+			continue
+		(live as Dictionary)["online"] = false
+		(live as Dictionary)["vacuum"] = true
+
 ## Re-evaluates the live resource network on a structural mutation batch and
 ## emits deterministic offline/online transition events plus grouped log lines.
 static func refresh_live_state(state: Dictionary, context: Dictionary = {}, cause_hint: String = "", snapshot = null) -> Dictionary:
@@ -1235,6 +1269,7 @@ static func refresh_live_state(state: Dictionary, context: Dictionary = {}, caus
 	var runtime_fuel := FuelSystemScript.fuel_supply_map(state)
 	var runtime_blocked: Dictionary = DamageControlSystemScript.runtime_blocked_links(state)
 	var evaluation: Dictionary = ResourceNetworkScript.evaluate_live(live_design, eval_links, components, data, runtime_fuel, runtime_blocked)
+	_apply_vacuum_gating(state, evaluation)
 	var old_states: Dictionary = state.get("module_states", {}) if state.get("module_states", {}) is Dictionary else {}
 	var old_links: Dictionary = state.get("link_states", {}) if state.get("link_states", {}) is Dictionary else {}
 	var new_link_states: Dictionary = evaluation.get("link_states", {}) if evaluation.get("link_states", {}) is Dictionary else {}

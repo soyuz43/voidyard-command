@@ -66,6 +66,9 @@ static func evaluate_topology(state: Dictionary, context: Dictionary = {}) -> Di
 	var tick := int(context.get("tick", 0))
 	var compartments: Dictionary = topology.get("compartments", {})
 	var order: Array = topology.get("order", [])
+	var dc_state: Dictionary = state.get("damage_control_state", {}) if state.get("damage_control_state", {}) is Dictionary else {}
+	var sealed_panels: Dictionary = dc_state.get("sealed_panels", {}) if dc_state.get("sealed_panels", {}) is Dictionary else {}
+	var vented_compartments: Dictionary = dc_state.get("vented_compartments", {}) if dc_state.get("vented_compartments", {}) is Dictionary else {}
 	var events: Array = result["events"]
 	var log_lines: Array = result["log_lines"]
 	var explosives: Array = result["explosives"]
@@ -91,6 +94,9 @@ static func evaluate_topology(state: Dictionary, context: Dictionary = {}) -> Di
 			if area <= EPSILON:
 				continue
 			var neighbor := str(boundary.get("neighbor", ""))
+			# Sealed intact internal boundaries block gas exchange.
+			if not neighbor.is_empty() and sealed_panels.has(panel_id):
+				continue
 			var outward_normal: Vector3 = boundary.get("outward_normal", Vector3.UP)
 			if outward_normal.length_squared() <= EPSILON:
 				outward_normal = Vector3.UP
@@ -124,6 +130,31 @@ static func evaluate_topology(state: Dictionary, context: Dictionary = {}) -> Di
 				events.append(breach_event)
 				log_lines.append("Compartment %s breached \u2014 panel %s (opening %.2f m\u00b2)." % [
 					str(comp.get("label", compartment_id)), panel_id, area])
+		# Forced vent (seal & vent order) is applied on every topology evaluation so
+		# the external opening is sticky across topology re-evaluation.
+		var forced_area := 0.0
+		if bool(comp.get("forced_vent", false)) or vented_compartments.has(compartment_id):
+			forced_area = maxf(float(comp.get("forced_vent_area", config.get("forced_vent_area", 0.22))), 0.0)
+			comp["forced_vent"] = true
+			comp["forced_vent_area"] = forced_area
+		if forced_area > EPSILON:
+			external_open_area += forced_area
+			var forced_center: Vector3 = comp.get("forced_vent_center", comp.get("centroid", Vector3.ZERO))
+			var forced_normal: Vector3 = comp.get("forced_vent_normal", Vector3.UP)
+			if forced_normal.length_squared() <= EPSILON:
+				forced_normal = Vector3.UP
+			forced_normal = forced_normal.normalized()
+			openings.append({
+				"panel_id": "forced_vent_%s" % compartment_id,
+				"area": forced_area,
+				"full_area": forced_area,
+				"neighbor": "",
+				"center": forced_center,
+				"outward_normal": forced_normal,
+				"panel_normal": forced_normal,
+				"forced": true
+			})
+			vent_normal_sum += forced_normal * forced_area
 		comp["reported_breaches"] = reported
 		comp["openings"] = openings
 		comp["open_area"] = open_area

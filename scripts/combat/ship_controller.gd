@@ -681,6 +681,27 @@ func request_fuel_purge(target: String) -> Dictionary:
 		_emit_system_transitions(result.get("events", []), result.get("log_lines", []))
 	return result
 
+## Manual emergency vent of a compartment through an online vent_hatch.
+func request_vent_section(compartment_id: String) -> Dictionary:
+	if structural_state.is_empty() or not DamageControlSystemScript.is_enabled(structural_state):
+		return {"changed": false, "reason": "disabled", "events": [], "log_lines": []}
+	var result: Dictionary = DamageControlSystemScript.vent_section(structural_state, compartment_id, {"tick": _simulation_tick, "reason": "manual_command"})
+	if bool(result.get("changed", false)):
+		var live_update: Dictionary = _refresh_live_after_state_change({"tick": _simulation_tick}, "vented")
+		(result["events"] as Array).append_array(live_update.get("system_events", []))
+		(result["log_lines"] as Array).append_array(live_update.get("system_log_lines", []))
+		_emit_system_transitions(result.get("events", []), result.get("log_lines", []))
+	return result
+
+## Manual seal of a compartment's intact internal boundaries.
+func request_seal_section(compartment_id: String) -> Dictionary:
+	if structural_state.is_empty() or not DamageControlSystemScript.is_enabled(structural_state):
+		return {"changed": false, "reason": "disabled", "events": [], "log_lines": []}
+	var result: Dictionary = DamageControlSystemScript.seal_section(structural_state, compartment_id, {"tick": _simulation_tick, "reason": "manual_command"})
+	if bool(result.get("changed", false)):
+		_emit_system_transitions(result.get("events", []), result.get("log_lines", []))
+	return result
+
 func _is_damage_control_online(module_states: Dictionary) -> bool:
 	var module_records: Dictionary = structural_state.get("module_records", {}) if structural_state.get("module_records", {}) is Dictionary else {}
 	var ids: Array[String] = []

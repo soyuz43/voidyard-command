@@ -455,6 +455,12 @@
       "purge_requires_isolation": true,
       "purge_extinguishes_compartment_fire": true
     },
+    "seal_vent": {
+      "vent_requires_online_hatch": true,
+      "auto_vent_requires_coordinator": true,
+      "auto_vent_requires_empty_zone": true,
+      "seal_blocks_gas_and_transit": true
+    },
     "response": {
       "max_concurrent_jobs": 1,
       "priority_order": ["fire", "fuel_release", "link_rupture"],
@@ -717,6 +723,7 @@
     ],
     "initial_kpa": 101.3,
     "discharge_coefficient": 20,
+    "forced_vent_area": 0.22,
     "equalization_conductance": 6,
     "breach_area_fraction": 0.6,
     "breach_area_min_fraction": 0.05,

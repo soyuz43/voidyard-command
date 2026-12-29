@@ -14,6 +14,7 @@ const PressureSystemScript = preload("res://scripts/combat/pressure_system.gd")
 const FuelSystemScript = preload("res://scripts/combat/fuel_system.gd")
 const DamageControlSystemScript = preload("res://scripts/combat/damage_control_system.gd")
 const ShipCalculatorScript = preload("res://scripts/shipbuilding/ship_calculator.gd")
+const CompartmentSystemScript = preload("res://scripts/combat/compartment_system.gd")
 
 var _checks: int = 0
 var _failures: Array[String] = []
@@ -276,7 +277,170 @@ func _online_engine_count(state: Dictionary) -> int:
 			count += 1
 	return count
 
+func _install_vent_hatch(state: Dictionary, compartment_id: String) -> void:
+	var module_records: Dictionary = state.get("module_records", {})
+	var module_states: Dictionary = state.get("module_states", {})
+	var ids: Array[String] = []
+	for raw_id in module_records.keys():
+		ids.append(str(raw_id))
+	ids.sort()
+	for module_id in ids:
+		var metric = state.get("module_metrics", {}).get(module_id, null)
+		if not (metric is Dictionary):
+			continue
+		var center: Vector3 = (metric as Dictionary).get("center", Vector3.ZERO)
+		if CompartmentSystemScript.compartment_at_point(state, center) != compartment_id:
+			continue
+		(module_records[module_id] as Dictionary)["type"] = "vent_hatch"
+		if module_states.has(module_id) and module_states[module_id] is Dictionary:
+			(module_states[module_id] as Dictionary)["online"] = true
+		return
+
+func _run_seal_vent_checks() -> void:
+	# 1. Manual vent without hardware is rejected with an actionable message.
+	var no_hw: Dictionary = Fixture.build_state(false)
+	var no_hw_state: Dictionary = no_hw.get("state", {})
+	var hangar_comp := Fixture.hangar_compartment(no_hw_state)
+	Fixture.scripted_hangar_incident(no_hw_state, 1)
+	var rejected: Dictionary = DamageControlSystemScript.vent_section(no_hw_state, hangar_comp, {"tick": 2})
+	_check(not bool(rejected.get("changed", true)) and str(rejected.get("reason", "")) == "no_vent_hatch"
+		and str(rejected.get("log_lines", [])).contains("no online emergency vent hatch"),
+		"Manual vent without an online vent_hatch is rejected with an actionable message.")
+
+	# 2. Forced vent: pressure drops via existing math and survives topology re-eval.
+	var vented: Dictionary = Fixture.build_state(false)
+	var vstate: Dictionary = vented.get("state", {})
+	var vcfg: Dictionary = vented.get("config", {})
+	var vhangar := Fixture.hangar_compartment(vstate)
+	_install_vent_hatch(vstate, vhangar)
+	Fixture.scripted_hangar_incident(vstate, 1)
+	var before_pressure := float((vstate["compartments"]["compartments"][vhangar] as Dictionary).get("pressure", 0.0))
+	var vent_result: Dictionary = DamageControlSystemScript.vent_section(vstate, vhangar, {"tick": 2})
+	var vcomp: Dictionary = vstate["compartments"]["compartments"][vhangar]
+	var forced_area := float(vcomp.get("forced_vent_area", 0.0))
+	PressureSystemScript.evaluate_topology(vstate, {"tick": 3})
+	_check(bool(vent_result.get("changed", false)) and bool(vcomp.get("forced_vent", false))
+		and forced_area > 0.0 and float(vcomp.get("external_open_area", 0.0)) >= forced_area - 0.0001,
+		"Forced vent adds a sticky external opening that survives topology re-evaluation.")
+	for tick in range(3, 123):
+		_step_state(vstate, vcfg, tick, 1.0 / 60.0)
+	var after_pressure := float(vcomp.get("pressure", 0.0))
+	_check(after_pressure < before_pressure - 1.0,
+		"Venting crashes compartment pressure via the existing vent math (%.2f -> %.2f kPa)." % [before_pressure, after_pressure])
+
+	# 3. Vented compartment modules go offline (reuses online gating).
+	var live_update: Dictionary = StructuralCombatScript.refresh_live_state(vstate, {"tick": 130}, "vented")
+	var module_records: Dictionary = vstate.get("module_records", {})
+	var module_metrics: Dictionary = vstate.get("module_metrics", {})
+	var module_states: Dictionary = vstate.get("module_states", {})
+	var all_offline := true
+	for raw_id in module_records.keys():
+		var mid := str(raw_id)
+		var metric = module_metrics.get(mid, null)
+		if not (metric is Dictionary):
+			continue
+		if CompartmentSystemScript.compartment_at_point(vstate, (metric as Dictionary).get("center", Vector3.ZERO)) != vhangar:
+			continue
+		if not module_states.has(mid):
+			continue
+		var live: Dictionary = module_states.get(mid, {}) if module_states.get(mid, {}) is Dictionary else {}
+		if bool(live.get("online", false)):
+			all_offline = false
+	_check(all_offline,
+		"Modules inside the vented compartment are forced offline by vacuum gating.")
+
+	# 4. Vented compartment is impassable to DC transit.
+	var reach_after_vent := false
+	var topology_order: Array = vstate["compartments"].get("order", [])
+	for raw_id in topology_order:
+		if str(raw_id) == vhangar:
+			continue
+		if DamageControlSystemScript.is_zone_reachable(vstate, str(raw_id), vhangar):
+			reach_after_vent = true
+	_check(not reach_after_vent, "Vented compartment is impassable to crew/DC transit.")
+
+	# 5. Seal blocks gas exchange links and transit through intact boundaries.
+	var sealed_hw: Dictionary = Fixture.build_state(false)
+	var sstate: Dictionary = sealed_hw.get("state", {})
+	var s_topology: Dictionary = sstate["compartments"]
+	var sealed_count := 0
+	var seal_block_ok := true
+	for raw_id in s_topology.get("order", []):
+		var comp_id := str(raw_id)
+		var seal_result: Dictionary = DamageControlSystemScript.seal_section(sstate, comp_id, {"tick": 2})
+		if not bool(seal_result.get("changed", false)):
+			continue
+		sealed_count += 1
+		var sealed_panels: Dictionary = DamageControlSystemScript.get_dc_state(sstate).get("sealed_panels", {})
+		for link in s_topology.get("exchange_links", []):
+			if link is Dictionary and sealed_panels.has(str((link as Dictionary).get("panel_id", ""))):
+				seal_block_ok = false
+		var comp: Dictionary = s_topology["compartments"][comp_id]
+		for raw_boundary in comp.get("boundaries", []):
+			if not (raw_boundary is Dictionary):
+				continue
+			var neighbor := str((raw_boundary as Dictionary).get("neighbor", ""))
+			if neighbor.is_empty():
+				continue
+			if sealed_panels.has(str((raw_boundary as Dictionary).get("panel_id", ""))):
+				if DamageControlSystemScript.zone_distance(sstate, comp_id, neighbor) == 1:
+					seal_block_ok = false
+		break
+	_check(sealed_count > 0 and seal_block_ok,
+		"Seal closes intact internal boundaries and removes them from gas exchange/transit.")
+
+	# 6. Auto vent gating: requires online hatch + coordinator + no crew pool in zone.
+	var auto_state_wrap: Dictionary = Fixture.build_state(false)
+	var astate: Dictionary = auto_state_wrap.get("state", {})
+	var acfg: Dictionary = auto_state_wrap.get("config", {})
+	var ahangar := Fixture.hangar_compartment(astate)
+	_install_vent_hatch(astate, ahangar)
+	Fixture.scripted_hangar_incident(astate, 1)
+	var ateams: Dictionary = DamageControlSystemScript.get_dc_state(astate).get("teams", {})
+	for raw_team in ateams.keys():
+		if str((ateams[raw_team] as Dictionary).get("home_zone", "")) == ahangar:
+			(ateams[raw_team] as Dictionary)["home_zone"] = ""
+	var auto_tick: Dictionary = DamageControlSystemScript.tick(astate, 1.0 / 60.0, 2)
+	var auto_vented := bool(DamageControlSystemScript.get_dc_state(astate).get("vented_compartments", {}).has(ahangar))
+	_check(auto_vented, "Automatic DC vent fires with online hatch, powered coordinator and no crew in the zone.")
+
+	var crew_state_wrap: Dictionary = Fixture.build_state(false)
+	var cstate: Dictionary = crew_state_wrap.get("state", {})
+	var changar := Fixture.hangar_compartment(cstate)
+	_install_vent_hatch(cstate, changar)
+	var cteams: Dictionary = DamageControlSystemScript.get_dc_state(cstate).get("teams", {})
+	for raw_team in cteams.keys():
+		(cteams[raw_team] as Dictionary)["home_zone"] = changar
+		break
+	Fixture.scripted_hangar_incident(cstate, 1)
+	DamageControlSystemScript.tick(cstate, 1.0 / 60.0, 2)
+	_check(not DamageControlSystemScript.get_dc_state(cstate).get("vented_compartments", {}).has(changar),
+		"Automatic DC vent is blocked while a crew response pool is present in the zone.")
+
+	# 7. Determinism: no RNG, replay-identical vents.
+	var sig_a := _vent_signature()
+	var sig_b := _vent_signature()
+	_check(sig_a == sig_b and not sig_a.is_empty(),
+		"Seal/vent sequence is deterministic and replay-identical (no RNG).")
+
+func _vent_signature() -> String:
+	var wrap: Dictionary = Fixture.build_state(false)
+	var state: Dictionary = wrap.get("state", {})
+	var cfg: Dictionary = wrap.get("config", {})
+	var hangar := Fixture.hangar_compartment(state)
+	_install_vent_hatch(state, hangar)
+	Fixture.scripted_hangar_incident(state, 1)
+	var logs: Array = []
+	DamageControlSystemScript.seal_section(state, hangar, {"tick": 2})
+	DamageControlSystemScript.vent_section(state, hangar, {"tick": 3})
+	for tick in range(4, 64):
+		var step := _step_state(state, cfg, tick, 1.0 / 60.0)
+		logs.append_array(step.get("log_lines", []))
+	return JSON.stringify(logs)
+
 func _run_overlay_check() -> void:
+	_run_seal_vent_checks()
+
 	RosterStore.configure_storage("res://.userdata/dc_test_designs.json", "res://.userdata/dc_test_fleets.json", "res://.userdata/dc_test_legacy.json", "res://.userdata/dc_test_session.json")
 	GameState.save_path = "res://.userdata/dc_test_game_designs.json"
 	var main = MainScene.instantiate()
