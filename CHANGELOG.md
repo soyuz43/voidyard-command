@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.22.0] - 2026-12-30
+
+### Added
+
+- **Thin gameplay loop — Hold the Line**. Main menu **HOLD THE LINE** stages the stock Argus carrier with damage control enabled against three scheduled raider waves (stock Bastion frigates at 0 s / 18 s / 38 s) and a 60 s relief timer.
+- **Objective + pressure HUD**: live strip showing scenario title, relief countdown, waves spawned/total, and command link online/lost; wave arrivals are announced in the battle log.
+- **Engineering consequence**: the objective requires the flagship's `command_bridge` module to be online. Venting the bridge compartment takes its modules offline and fails the run with `COMMAND LINK LOST`; flagship destruction fails with `FLAGSHIP LOST`; reaching relief wins with `OBJECTIVE HELD`.
+- **Data-driven scenario config** in `data/combat.json` → `gameplay_loop.scenarios.hold_the_line` (hold seconds, command module type, wave schedule).
+- **Tests**: new `tests/gameplay_loop_scenario.tscn` (6 checks: staging, timed waves, wave log, OBJECTIVE HELD, command-link-loss defeat, byte-identical replay), wired into `run.ps1 -Mode test`.
+
+### Notes
+
+- Inspirations: Empire at War fleet pressure + Kerbal-style vessel-systems consequences; no economy/campaign layer yet.
+- Deferred: D2 crew evacuation/deaths, bulkhead patching, carrier/strike craft, balance retune (Argus 2v2 still ~268 s; recommendation recorded in PR #8, not applied).
+
 ## [0.21.0] - 2026-12-29
 
 ### Added

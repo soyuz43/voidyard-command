@@ -1615,6 +1615,36 @@ func build_battle_config(player_fleet_id: String, enemy_fleet_id: String, arena_
 		"enemy_summary": get_fleet_summary(enemy_fleet)
 	}
 
+func build_scenario_battle_config(scenario_id: String) -> Dictionary:
+	var player_record := get_design_record("stock_argus_carrier")
+	var enemy_record := get_design_record("stock_bastion_frigate")
+	if player_record.is_empty() or enemy_record.is_empty():
+		return {"ok": false, "error": "Scenario stock designs are unavailable."}
+	var arena: Dictionary = get_arena("default_arena")
+	var combat: Dictionary = Catalog.get_combat_config()
+	var dc = combat.get("damage_control_sim", null)
+	if not (dc is Dictionary):
+		return {"ok": false, "error": "Damage-control config is unavailable."}
+	var dc_override: Dictionary = (dc as Dictionary).duplicate(true)
+	dc_override["enabled"] = true
+	return {
+		"ok": true,
+		"mode_size": 1,
+		"arena_id": "default_arena",
+		"arena": arena,
+		"player_fleet_id": "",
+		"enemy_fleet_id": "",
+		"player_fleet_name": "Relief Command",
+		"enemy_fleet_name": "Raider Clans",
+		"player_slots": [player_record],
+		"enemy_slots": [enemy_record],
+		"player_summary": {},
+		"enemy_summary": {},
+		"scenario_id": scenario_id,
+		"return_target": "menu",
+		"combat_overrides": {"damage_control_sim": dc_override}
+	}
+
 func get_quick_battle_config() -> Dictionary:
 	var player_id := str(_quick_battle_config.get("player_fleet_id", ""))
 	var enemy_id := str(_quick_battle_config.get("enemy_fleet_id", ""))

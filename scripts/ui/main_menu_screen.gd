@@ -7,6 +7,7 @@ signal fleets_requested
 signal deploy_requested
 signal quick_battle_requested
 signal test_sortie_requested
+signal scenario_requested
 signal quit_requested
 
 var _session_label: Label
@@ -40,6 +41,7 @@ func _ready() -> void:
 	_add_menu_button(vbox, "SHIPYARD", "Design, compare, and save capital ships. Stock designs open as read-only previews.", "shipyard")
 	_add_menu_button(vbox, "DESIGN LIBRARY", "Browse, filter, sort, compare, and manage every saved design.", "library")
 	_add_menu_button(vbox, "TEST SORTIE", "Pit one saved design against a stock opponent in a one-click 1v1 feedback loop.", "test_sortie")
+	_add_menu_button(vbox, "HOLD THE LINE", "Thin gameplay loop: hold the flagship against raider waves until relief arrives. Venting the bridge compartment cuts the command link.", "scenario")
 	var mode_size_list := RosterStore.supported_mode_list_label()
 	var fleet_description := "Compose fleets from saved designs and validate them."
 	if not mode_size_list.is_empty():
@@ -180,6 +182,8 @@ func _on_action_pressed(action: String) -> void:
 			quick_battle_requested.emit()
 		"test_sortie":
 			test_sortie_requested.emit()
+		"scenario":
+			scenario_requested.emit()
 		"quit":
 			quit_requested.emit()
 

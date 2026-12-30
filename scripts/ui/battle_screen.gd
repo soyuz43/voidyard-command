@@ -101,6 +101,17 @@ var _hover_panel: PanelContainer
 var _battle_log: Array[String] = []
 var _hover_text: String = ""
 var _battle_config: Dictionary = {}
+var _scenario_id: String = ""
+var _scenario_config: Dictionary = {}
+var _scenario_elapsed: float = 0.0
+var _scenario_next_wave: int = 0
+var _scenario_waves_total: int = 0
+var _scenario_command_type: String = "command_bridge"
+var _scenario_enemy_templates: Array[Dictionary] = []
+var _scenario_red_positions: Array[Vector3] = []
+var _scenario_red_yaw: float = 0.0
+var _scenario_status_label: Label
+var _scenario_result_reason: String = ""
 var _mode_size: int = 0
 var _arena_data: Dictionary = {}
 var _player_fleet_name: String = "Player Fleet"
@@ -143,6 +154,7 @@ func _ready() -> void:
 	var formations_config: Dictionary = _combat_config.get("formations", {})
 	_formation_template_id = str(formations_config.get("default_template", ""))
 	_resolve_battle_config()
+	_init_scenario()
 	_prepare_lead_designs()
 	_build_world()
 	_spawn_fleets()
@@ -169,6 +181,60 @@ func _resolve_battle_config() -> void:
 		_arena_data = RosterStore.get_arena(str(_battle_config.get("arena_id", "")))
 	_player_slot_records = _collect_slot_records(_battle_config.get("player_slots", []))
 	_enemy_slot_records = _collect_slot_records(_battle_config.get("enemy_slots", []))
+	_scenario_id = str(_battle_config.get("scenario_id", ""))
+
+func _init_scenario() -> void:
+	if _scenario_id.is_empty():
+		return
+	var loop_cfg = _combat_config.get("gameplay_loop", {})
+	var scenarios = (loop_cfg as Dictionary).get("scenarios", {}) if loop_cfg is Dictionary else {}
+	var cfg = (scenarios as Dictionary).get(_scenario_id, null) if scenarios is Dictionary else null
+	if not (cfg is Dictionary) or (cfg as Dictionary).is_empty():
+		_scenario_id = ""
+		return
+	_scenario_config = (cfg as Dictionary).duplicate(true)
+	_scenario_command_type = str(_scenario_config.get("command_module_type", "command_bridge"))
+	_scenario_waves_total = (_scenario_config.get("waves", []) as Array).size() if _scenario_config.get("waves", []) is Array else 0
+	_scenario_enemy_templates = _enemy_slot_records.duplicate(true)
+	var layout: Dictionary = {}
+	var configured_layout = _battle_config.get("spawn_layout", {})
+	if configured_layout is Dictionary and not (configured_layout as Dictionary).is_empty():
+		layout = configured_layout
+	else:
+		layout = RosterStore.extract_spawn_layout(_arena_data, _mode_size)
+	_scenario_red_positions.clear()
+	if layout.get("red", []) is Array:
+		_scenario_red_positions.assign(layout.get("red", []))
+	if _scenario_red_positions.is_empty():
+		var fallback = _combat_config.get("simulation", {}).get("scenario", {}).get("enemy_spawns", [])
+		if fallback is Array:
+			for raw in fallback:
+				if raw is Array and (raw as Array).size() >= 2:
+					_scenario_red_positions.append(Vector3(float(raw[0]), 0.0, float(raw[1])))
+	if _scenario_red_positions.is_empty():
+		_scenario_red_positions.append(Vector3(0.0, 0.0, -34.0))
+	_scenario_red_yaw = deg_to_rad(float(layout.get("red_yaw_deg", 180.0)))
+
+func _scenario_active() -> bool:
+	return not _scenario_id.is_empty() and not _scenario_config.is_empty()
+
+func _scenario_command_online() -> bool:
+	var found := false
+	for ship in _player_ships:
+		if ship == null or not is_instance_valid(ship) or not ship.alive:
+			continue
+		var module_records: Dictionary = ship.structural_state.get("module_records", {}) if not ship.structural_state.is_empty() else {}
+		var module_states: Dictionary = ship.structural_state.get("module_states", {}) if not ship.structural_state.is_empty() else {}
+		for raw_id in module_records.keys():
+			var mid := str(raw_id)
+			var record: Dictionary = module_records.get(mid, {}) if module_records.get(mid, {}) is Dictionary else {}
+			if str(record.get("type", "")) != _scenario_command_type:
+				continue
+			found = true
+			var live: Dictionary = module_states.get(mid, {}) if module_states.get(mid, {}) is Dictionary else {}
+			if bool(live.get("online", false)):
+				return true
+	return not found
 
 func _collect_slot_records(raw_slots) -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
@@ -396,7 +462,7 @@ func _spawn_fleets() -> void:
 		var enemy_position: Vector3 = enemy_positions[index] if index < enemy_positions.size() else Vector3.ZERO
 		if index < _player_slot_records.size():
 			_spawn_ship_from_record(TEAM_PLAYER, _player_slot_records[index], player_position, player_yaw, index)
-		if index < _enemy_slot_records.size():
+		if index < _enemy_slot_records.size() and not _scenario_active():
 			_spawn_ship_from_record(TEAM_ENEMY, _enemy_slot_records[index], enemy_position, enemy_yaw, index)
 
 func _spawn_ship_from_record(team: int, record: Dictionary, spawn_position: Vector3, yaw: float, index: int) -> void:
@@ -443,6 +509,7 @@ func _build_hud() -> void:
 	_hud_root.add_child(_selection_box)
 	_selection_box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_build_top_bar()
+	_build_scenario_hud()
 	_build_bottom_bar()
 	_build_command_card()
 	_build_battle_log_panel()
@@ -523,6 +590,37 @@ func _build_top_bar() -> void:
 	reset_button.text = "RESET"
 	reset_button.pressed.connect(_on_restart_pressed)
 	row.add_child(reset_button)
+
+func _build_scenario_hud() -> void:
+	if not _scenario_active():
+		return
+	var margin := MarginContainer.new()
+	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud_root.add_child(margin)
+	margin.anchor_left = 0.0
+	margin.anchor_top = 0.0
+	margin.anchor_right = 0.0
+	margin.anchor_bottom = 0.0
+	margin.offset_left = 16.0
+	margin.offset_top = 82.0
+	margin.offset_right = 620.0
+	margin.offset_bottom = 118.0
+	var panel := PanelContainer.new()
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	margin.add_child(panel)
+	_scenario_status_label = _make_wrapped_label("", 12, UiKit.COL_ACCENT)
+	panel.add_child(_scenario_status_label)
+	_update_scenario_status()
+
+func _update_scenario_status() -> void:
+	if _scenario_status_label == null or not _scenario_active():
+		return
+	var hold := maxf(float(_scenario_config.get("hold_seconds", 60.0)), 0.0)
+	var remaining := maxf(hold - _scenario_elapsed, 0.0)
+	var title := str(_scenario_config.get("title", _scenario_id.to_upper()))
+	_scenario_status_label.text = "%s  |  RELIEF %0.1fs  |  WAVES %d/%d  |  COMMAND %s" % [
+		title, remaining, _scenario_next_wave, _scenario_waves_total,
+		"ONLINE" if _scenario_command_online() else "LOST"]
 
 func _build_bottom_bar() -> void:
 	var margin := MarginContainer.new()
@@ -1497,6 +1595,10 @@ func _on_ship_destroyed(ship: ShipController) -> void:
 	_refresh_hud()
 	if _finished:
 		return
+	if _scenario_active():
+		if _player_ships.is_empty():
+			_finish_scenario(false, "FLAGSHIP LOST")
+		return
 	if _enemy_ships.is_empty() and _player_ships.is_empty():
 		_finish_battle(false, true)
 	elif _enemy_ships.is_empty():
@@ -1539,6 +1641,16 @@ func _finish_battle(victory: bool, draw: bool = false) -> void:
 		_result_title.text = "DEFEAT"
 		_result_title.add_theme_color_override("font_color", UiKit.COL_DANGER)
 		_result_summary.text = ("Enemy design '%s' defeated '%s'.\n\n%s" if test_sortie else "Enemy fleet '%s' defeated '%s'.\n\n%s") % [_enemy_fleet_name, _player_fleet_name, loss_lines]
+	if _scenario_active():
+		var scenario_title := str(_scenario_config.get("title", _scenario_id.to_upper()))
+		if victory:
+			_result_title.text = "OBJECTIVE HELD"
+			_result_title.add_theme_color_override("font_color", UiKit.COL_GOOD)
+			_result_summary.text = "Scenario '%s' complete — %s.\n\n%s" % [scenario_title, _scenario_result_reason, loss_lines]
+		else:
+			_result_title.text = "OBJECTIVE FAILED"
+			_result_title.add_theme_color_override("font_color", UiKit.COL_DANGER)
+			_result_summary.text = "Scenario '%s' failed — %s.\n\n%s" % [scenario_title, _scenario_result_reason, loss_lines]
 	if _result_log_label != null:
 		_result_log_label.text = "\n".join(_battle_log) if not _battle_log.is_empty() else "NO STRUCTURAL LOSSES RECORDED"
 	if _result_log_scroll != null:
@@ -1578,6 +1690,7 @@ func _refresh_hud() -> void:
 	if _allies_label == null or _hostiles_label == null:
 		return
 	_update_fuel_remaining_label()
+	_update_scenario_status()
 	if _telemetry_label != null and _debug_enabled:
 		_telemetry_label.text = _telemetry_hud_text()
 	var player_alive := 0
@@ -1829,6 +1942,49 @@ func _simulation_step(delta: float) -> void:
 				live_bolts.append(bolt)
 	_bolts = live_bolts
 	_sync_impact_telemetry()
+	_update_scenario(delta)
+
+func _spawn_scenario_wave(wave_index: int, wave: Dictionary) -> void:
+	if _scenario_enemy_templates.is_empty():
+		return
+	var count := maxi(int(wave.get("count", 1)), 1)
+	var label := str(wave.get("label", "Wave %d" % (wave_index + 1)))
+	for index in range(count):
+		var template: Dictionary = _scenario_enemy_templates[index % _scenario_enemy_templates.size()]
+		var base: Vector3 = _scenario_red_positions[(index + wave_index) % _scenario_red_positions.size()]
+		var offset := Vector3((float(index) - float(count - 1) * 0.5) * 4.0, 0.0, -float(wave_index) * 3.0)
+		_spawn_ship_from_record(TEAM_ENEMY, template, base + offset, _scenario_red_yaw, 100 + wave_index * 10 + index)
+	add_battle_log_lines(["WAVE %d/%d INBOUND — %s (x%d)" % [wave_index + 1, _scenario_waves_total, label, count]])
+
+func _update_scenario(delta: float) -> void:
+	if not _scenario_active() or _finished:
+		return
+	_scenario_elapsed += delta
+	var waves: Array = _scenario_config.get("waves", []) if _scenario_config.get("waves", []) is Array else []
+	while _scenario_next_wave < waves.size():
+		var raw_wave = waves[_scenario_next_wave]
+		if not (raw_wave is Dictionary):
+			_scenario_next_wave += 1
+			continue
+		var wave: Dictionary = raw_wave
+		if _scenario_elapsed < float(wave.get("at_seconds", 0.0)):
+			break
+		_spawn_scenario_wave(_scenario_next_wave, wave)
+		_scenario_next_wave += 1
+	if _player_ships.is_empty():
+		_finish_scenario(false, "FLAGSHIP LOST")
+		return
+	if not _scenario_command_online():
+		_finish_scenario(false, "COMMAND LINK LOST")
+		return
+	if _scenario_elapsed >= maxf(float(_scenario_config.get("hold_seconds", 60.0)), 0.0):
+		_finish_scenario(true, "RELIEF FLEET ARRIVED")
+		return
+	_update_scenario_status()
+
+func _finish_scenario(victory: bool, reason: String) -> void:
+	_scenario_result_reason = reason
+	_finish_battle(victory)
 
 func _emit_pressure_vapor(ship, delta: float) -> void:
 	if _impact_effects == null or not is_instance_valid(_impact_effects):

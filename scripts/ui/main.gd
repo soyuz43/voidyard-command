@@ -36,6 +36,7 @@ func _build_menu() -> void:
 	_menu_screen.deploy_requested.connect(_on_menu_deploy)
 	_menu_screen.quick_battle_requested.connect(_on_menu_quick_battle)
 	_menu_screen.test_sortie_requested.connect(_on_menu_test_sortie)
+	_menu_screen.scenario_requested.connect(_on_menu_scenario)
 	_menu_screen.quit_requested.connect(_on_menu_quit)
 
 func _hide_menu() -> void:
@@ -69,6 +70,11 @@ func _on_menu_deploy() -> void:
 
 func _on_menu_quick_battle() -> void:
 	var config := RosterStore.get_quick_battle_config()
+	if bool(config.get("ok", false)):
+		_show_battle_config(config)
+
+func _on_menu_scenario() -> void:
+	var config: Dictionary = RosterStore.build_scenario_battle_config("hold_the_line")
 	if bool(config.get("ok", false)):
 		_show_battle_config(config)
 
