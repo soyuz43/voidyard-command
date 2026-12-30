@@ -20,6 +20,8 @@ const FuelSystemScript = preload("res://scripts/combat/fuel_system.gd")
 const CompartmentSystemScript = preload("res://scripts/combat/compartment_system.gd")
 const ShipyardBindingsScript = preload("res://scripts/shipbuilding/binding_table.gd")
 const WorkspaceStateScript = preload("res://scripts/shipbuilding/workspace_state.gd")
+const DamageControlFixtureScript = preload("res://tests/damage_control_fixture.gd")
+const DamageControlSystemScript = preload("res://scripts/combat/damage_control_system.gd")
 
 var _checks: int = 0
 var _failures: Array[String] = []
@@ -561,6 +563,7 @@ func _run() -> void:
 	await _run_view_mode_runtime_checks(main)
 	await _run_picking_and_subsystem_runtime_checks(main)
 	_run_hull_generator_runtime_checks()
+	_run_seal_unseal_runtime_checks()
 	await _run_test_loop_runtime_checks(main)
 	await _run_workspace_runtime_checks(main)
 
@@ -3666,6 +3669,42 @@ func _run_starter_template_runtime_checks(main, player_id: String) -> void:
 		library_modal._on_cancel_pressed()
 		await get_tree().process_frame
 		_check(library_modal_ok and not library_modal.is_open(), "Library New Design opens the Start From modal on the default tab and CANCEL dismisses it.")
+
+
+func _run_seal_unseal_runtime_checks() -> void:
+	var wrap: Dictionary = DamageControlFixtureScript.build_state(false)
+	var state: Dictionary = wrap.get("state", {})
+	var topology: Dictionary = state.get("compartments", {})
+	var target := ""
+	for raw_id in topology.get("order", []):
+		var comp_id := str(raw_id)
+		var seal: Dictionary = DamageControlSystemScript.seal_section(state, comp_id, {"tick": 1})
+		if bool(seal.get("changed", false)):
+			target = comp_id
+			break
+	var dc: Dictionary = DamageControlSystemScript.get_dc_state(state)
+	var sealed_panels: Dictionary = dc.get("sealed_panels", {})
+	var sealed_blocked := not sealed_panels.is_empty()
+	var sealed_panel_ids: Array = sealed_panels.keys()
+	var unseal: Dictionary = DamageControlSystemScript.unseal_section(state, target, {"tick": 2})
+	var links_restored := true
+	for raw_panel in sealed_panel_ids:
+		for link in state["compartments"].get("exchange_links", []):
+			if link is Dictionary and str((link as Dictionary).get("panel_id", "")) == str(raw_panel):
+				links_restored = false
+	# Transit through the target's boundaries is reachable again after unseal.
+	var transit_restored := true
+	for raw_boundary in state["compartments"]["compartments"][target].get("boundaries", []):
+		if not (raw_boundary is Dictionary):
+			continue
+		var neighbor := str((raw_boundary as Dictionary).get("neighbor", ""))
+		if neighbor.is_empty() or not state["compartments"]["compartments"].has(neighbor):
+			continue
+		if DamageControlSystemScript.zone_distance(state, target, neighbor) < 0:
+			transit_restored = false
+	_check(bool(unseal.get("changed", false)) and sealed_blocked and links_restored and transit_restored
+		and DamageControlSystemScript.get_dc_state(state).get("sealed_panels", {}).is_empty(),
+		"Seal then unseal restores gas exchange links and crew/DC transit routing through the section.")
 
 func _run_hull_generator_runtime_checks() -> void:
 	var hull_ids := ["kestrel_corvette", "bastion_frigate", "leviathan_destroyer", "argus_dreadnought"]

@@ -277,7 +277,7 @@ func _online_engine_count(state: Dictionary) -> int:
 			count += 1
 	return count
 
-func _install_vent_hatch(state: Dictionary, compartment_id: String) -> void:
+func _install_vent_hatch(state: Dictionary, compartment_id: String) -> String:
 	var module_records: Dictionary = state.get("module_records", {})
 	var module_states: Dictionary = state.get("module_states", {})
 	var ids: Array[String] = []
@@ -294,7 +294,28 @@ func _install_vent_hatch(state: Dictionary, compartment_id: String) -> void:
 		(module_records[module_id] as Dictionary)["type"] = "vent_hatch"
 		if module_states.has(module_id) and module_states[module_id] is Dictionary:
 			(module_states[module_id] as Dictionary)["online"] = true
-		return
+		return module_id
+	return ""
+
+func _has_withheld_reason(tick_result: Dictionary, compartment_id: String, reason: String) -> bool:
+	for raw_event in tick_result.get("events", []):
+		if raw_event is Dictionary and str((raw_event as Dictionary).get("kind", "")) == "auto_vent_withheld" \
+				and str((raw_event as Dictionary).get("compartment_id", "")) == compartment_id \
+				and str((raw_event as Dictionary).get("reason", "")) == reason:
+			return true
+	for raw_line in tick_result.get("log_lines", []):
+		if str(raw_line).contains("Auto-vent withheld") and str(raw_line).contains("fire"):
+			return true
+	return false
+
+func _count_withheld(tick_result: Dictionary, compartment_id: String, reason: String) -> int:
+	var count := 0
+	for raw_event in tick_result.get("events", []):
+		if raw_event is Dictionary and str((raw_event as Dictionary).get("kind", "")) == "auto_vent_withheld" \
+				and str((raw_event as Dictionary).get("compartment_id", "")) == compartment_id \
+				and str((raw_event as Dictionary).get("reason", "")) == reason:
+			count += 1
+	return count
 
 func _run_seal_vent_checks() -> void:
 	# 1. Manual vent without hardware is rejected with an actionable message.
@@ -413,9 +434,42 @@ func _run_seal_vent_checks() -> void:
 		(cteams[raw_team] as Dictionary)["home_zone"] = changar
 		break
 	Fixture.scripted_hangar_incident(cstate, 1)
-	DamageControlSystemScript.tick(cstate, 1.0 / 60.0, 2)
-	_check(not DamageControlSystemScript.get_dc_state(cstate).get("vented_compartments", {}).has(changar),
-		"Automatic DC vent is blocked while a crew response pool is present in the zone.")
+	var crew_tick: Dictionary = DamageControlSystemScript.tick(cstate, 1.0 / 60.0, 2)
+	var crew_withheld := _has_withheld_reason(crew_tick, changar, "crew_pool_present")
+	_check(not DamageControlSystemScript.get_dc_state(cstate).get("vented_compartments", {}).has(changar) and crew_withheld,
+		"Automatic DC vent is blocked while a crew response pool is present in the zone and logs the withheld reason.")
+
+	# 6b. Auto vent withheld: offline hatch logs reason and stays throttled.
+	var hatch_off_wrap: Dictionary = Fixture.build_state(false)
+	var hstate: Dictionary = hatch_off_wrap.get("state", {})
+	var hhangar := Fixture.hangar_compartment(hstate)
+	var hatch_id := _install_vent_hatch(hstate, hhangar)
+	if not hatch_id.is_empty() and hstate.get("module_states", {}).has(hatch_id):
+		(hstate["module_states"][hatch_id] as Dictionary)["online"] = false
+	Fixture.scripted_hangar_incident(hstate, 1)
+	var hatch_tick_a: Dictionary = DamageControlSystemScript.tick(hstate, 1.0 / 60.0, 2)
+	var hatch_tick_b: Dictionary = DamageControlSystemScript.tick(hstate, 1.0 / 60.0, 3)
+	var hatch_withheld := _has_withheld_reason(hatch_tick_a, hhangar, "no_online_vent_hatch")
+	var hatch_throttled := _count_withheld(hatch_tick_b, hhangar, "no_online_vent_hatch") == 0
+	_check(hatch_withheld and hatch_throttled and not DamageControlSystemScript.get_dc_state(hstate).get("vented_compartments", {}).has(hhangar),
+		"Automatic DC vent withheld on offline vent hatch logs the reason once (throttled).")
+
+	# 6c. Auto vent withheld: offline coordinator logs reason.
+	var coord_off_wrap: Dictionary = Fixture.build_state(false)
+	var xstate: Dictionary = coord_off_wrap.get("state", {})
+	var xhangar := Fixture.hangar_compartment(xstate)
+	_install_vent_hatch(xstate, xhangar)
+	var x_records: Dictionary = xstate.get("module_records", {})
+	var x_states: Dictionary = xstate.get("module_states", {})
+	for raw_id in x_records.keys():
+		var mid := str(raw_id)
+		if str((x_records[mid] as Dictionary).get("type", "")) == "damage_control" and x_states.has(mid):
+			(x_states[mid] as Dictionary)["online"] = false
+	Fixture.scripted_hangar_incident(xstate, 1)
+	var coord_tick: Dictionary = DamageControlSystemScript.tick(xstate, 1.0 / 60.0, 2)
+	var coord_withheld := _has_withheld_reason(coord_tick, xhangar, "no_online_coordinator")
+	_check(coord_withheld and not DamageControlSystemScript.get_dc_state(xstate).get("vented_compartments", {}).has(xhangar),
+		"Automatic DC vent withheld on offline coordinator logs the reason.")
 
 	# 7. Determinism: no RNG, replay-identical vents.
 	var sig_a := _vent_signature()

@@ -49,6 +49,7 @@ static func empty_state() -> Dictionary:
 		"vented_compartments": {},
 		"sealed_panels": {},
 		"sealed_compartments": {},
+		"auto_vent_withheld": {},
 		"job_serial": 0,
 		"causal_log": [],
 		"stats": {
@@ -963,10 +964,13 @@ static func unseal_section(state: Dictionary, compartment_id: String, context: D
 
 ## Automatic DC vent: online vent_hatch + powered coordinator + no crew pool in zone.
 static func _auto_vent_fires(state: Dictionary, result: Dictionary, tick_index: int) -> void:
-	if online_coordinator_count(state) <= 0:
-		return
+	var coordinator_count := online_coordinator_count(state)
 	var topology: Dictionary = state.get("compartments", {}) if state.get("compartments", {}) is Dictionary else {}
 	var compartments: Dictionary = topology.get("compartments", {}) if topology.get("compartments", {}) is Dictionary else {}
+	var dc := get_dc_state(state)
+	if not (dc.get("auto_vent_withheld", {}) is Dictionary):
+		dc["auto_vent_withheld"] = {}
+	var withheld: Dictionary = dc["auto_vent_withheld"]
 	var ids: Array[String] = []
 	for raw_id in topology.get("order", []):
 		ids.append(str(raw_id))
@@ -976,15 +980,45 @@ static func _auto_vent_fires(state: Dictionary, result: Dictionary, tick_index: 
 		if not (comp is Dictionary):
 			continue
 		if not bool((comp as Dictionary).get("fire_active", false)):
+			withheld.erase(comp_id)
 			continue
-		var dc := get_dc_state(state)
 		var vented: Dictionary = dc.get("vented_compartments", {}) if dc.get("vented_compartments", {}) is Dictionary else {}
 		if vented.has(comp_id):
+			withheld.erase(comp_id)
 			continue
-		if not compartment_has_online_vent_hatch(state, comp_id):
+		var reason := ""
+		if coordinator_count <= 0:
+			reason = "no_online_coordinator"
+		elif not compartment_has_online_vent_hatch(state, comp_id):
+			reason = "no_online_vent_hatch"
+		elif compartment_crew_present(state, comp_id):
+			reason = "crew_pool_present"
+		if not reason.is_empty():
+			# Throttled: one line per compartment per reason until the reason changes.
+			if str(withheld.get(comp_id, "")) != reason:
+				withheld[comp_id] = reason
+				var label := zone_display_label(state, comp_id)
+				var detail := ""
+				match reason:
+					"no_online_coordinator":
+						detail = "no online damage-control coordinator"
+					"no_online_vent_hatch":
+						detail = "no online vent hatch in the zone"
+					"crew_pool_present":
+						detail = "crew pool present in the zone"
+					_:
+						detail = reason
+				var withheld_event := {
+					"kind": "auto_vent_withheld",
+					"compartment_id": comp_id,
+					"label": label,
+					"reason": reason,
+					"tick": tick_index
+				}
+				(result["events"] as Array).append(withheld_event)
+				(result["log_lines"] as Array).append("Auto-vent withheld \u2014 %s fire: %s." % [label, detail])
 			continue
-		if compartment_crew_present(state, comp_id):
-			continue
+		withheld.erase(comp_id)
 		var vent := vent_section(state, comp_id, {"tick": tick_index, "reason": "auto_fire_suppression"})
 		if bool(vent.get("changed", false)):
 			(result["events"] as Array).append_array(vent.get("events", []))

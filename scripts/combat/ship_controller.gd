@@ -702,6 +702,15 @@ func request_seal_section(compartment_id: String) -> Dictionary:
 		_emit_system_transitions(result.get("events", []), result.get("log_lines", []))
 	return result
 
+## Manual reopen of a compartment's sealed internal boundaries.
+func request_unseal_section(compartment_id: String) -> Dictionary:
+	if structural_state.is_empty() or not DamageControlSystemScript.is_enabled(structural_state):
+		return {"changed": false, "reason": "disabled", "events": [], "log_lines": []}
+	var result: Dictionary = DamageControlSystemScript.unseal_section(structural_state, compartment_id, {"tick": _simulation_tick, "reason": "manual_command"})
+	if bool(result.get("changed", false)):
+		_emit_system_transitions(result.get("events", []), result.get("log_lines", []))
+	return result
+
 func _is_damage_control_online(module_states: Dictionary) -> bool:
 	var module_records: Dictionary = structural_state.get("module_records", {}) if structural_state.get("module_records", {}) is Dictionary else {}
 	var ids: Array[String] = []

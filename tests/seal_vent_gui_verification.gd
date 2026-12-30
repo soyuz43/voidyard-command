@@ -143,6 +143,46 @@ func _run() -> void:
 		"Seal order closes intact internal boundaries of the target compartment.")
 	await _capture("seal_vent_03_sealed.png")
 
+	# SEAL is a toggle: it flips to UNSEAL on a sealed section and pressing it
+	# restores gas exchange and transit via the existing unseal API.
+	battle._selected_ships.clear()
+	battle._selected_ships.append(ship)
+	var toggle_comp: String = battle._dc_target_compartment(ship)
+	ship.request_seal_section(toggle_comp)
+	battle._update_command_card()
+	var sealed_panels_before: Dictionary = DamageControlSystemScript.get_dc_state(ship.structural_state).get("sealed_panels", {})
+	var target_panel_ids: Array[String] = []
+	if not sealed_panels_before.is_empty():
+		var comp_entry = ship.structural_state["compartments"]["compartments"].get(toggle_comp, {})
+		for raw_boundary in (comp_entry as Dictionary).get("boundaries", []):
+			if raw_boundary is Dictionary:
+				var pid := str((raw_boundary as Dictionary).get("panel_id", ""))
+				if sealed_panels_before.has(pid):
+					target_panel_ids.append(pid)
+	var label_sealed := str(battle._dc_seal_button.text) if battle._dc_seal_button != null else ""
+	_record_check(label_sealed == "UNSEAL" and not target_panel_ids.is_empty(),
+		"SEAL control flips to UNSEAL when the target section is sealed.")
+	battle._on_dc_seal_pressed()
+	var label_unsealed := str(battle._dc_seal_button.text) if battle._dc_seal_button != null else ""
+	var sealed_panels_after: Dictionary = DamageControlSystemScript.get_dc_state(ship.structural_state).get("sealed_panels", {})
+	var restored_seal_flags := true
+	for pid in target_panel_ids:
+		if sealed_panels_after.has(pid):
+			restored_seal_flags = false
+	var transit_restored := true
+	var comp_after = ship.structural_state["compartments"]["compartments"].get(toggle_comp, {})
+	for raw_boundary in (comp_after as Dictionary).get("boundaries", []):
+		if not (raw_boundary is Dictionary):
+			continue
+		var neighbor := str((raw_boundary as Dictionary).get("neighbor", ""))
+		if neighbor.is_empty() or not ship.structural_state["compartments"]["compartments"].has(neighbor):
+			continue
+		if DamageControlSystemScript.zone_distance(ship.structural_state, toggle_comp, neighbor) < 0:
+			transit_restored = false
+	_record_check(label_unsealed == "SEAL" and restored_seal_flags and transit_restored,
+		"Pressing UNSEAL reopens the section: seal flags clear and DC routing resumes.")
+	await _capture("seal_vent_04_unsealed.png")
+
 	# Command-card state exposes SEAL/VENT controls and the DC status line.
 	var button_labels: Array[String] = []
 	if battle._command_panel != null:
@@ -150,7 +190,7 @@ func _run() -> void:
 			button_labels.append(str((node as Button).text))
 	_metrics["command_card_buttons"] = button_labels
 	_record_check(button_labels.has("SEAL") and button_labels.has("VENT"),
-		"Command card exposes SEAL and VENT controls.")
+		"Command card exposes the SEAL toggle and VENT controls.")
 	_audit_theme_styleboxes()
 	await _finish(0)
 

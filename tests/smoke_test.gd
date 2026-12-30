@@ -7204,6 +7204,18 @@ func _run_seal_vent_checks(hulls: Array, components: Dictionary, combat: Diction
 		"Seal/vent smoke: vent without hatch rejected, forced vent survives topology re-eval, seal closes intact boundaries.")
 	_check(not DamageControlSystemScript.get_dc_state(state).get("sealed_panels", {}).is_empty(),
 		"Seal/vent smoke: sealed boundaries are recorded as runtime-only damage-control state.")
+	var unsealed: Dictionary = DamageControlSystemScript.unseal_section(state, hangar_id, {"tick": 5})
+	var transit_restored := true
+	for raw_boundary in comp.get("boundaries", []):
+		if not (raw_boundary is Dictionary):
+			continue
+		var neighbor := str((raw_boundary as Dictionary).get("neighbor", ""))
+		if neighbor.is_empty() or not state["compartments"]["compartments"].has(neighbor):
+			continue
+		if DamageControlSystemScript.zone_distance(state, hangar_id, neighbor) < 0:
+			transit_restored = false
+	_check(bool(unsealed.get("changed", false)) and DamageControlSystemScript.get_dc_state(state).get("sealed_panels", {}).is_empty() and transit_restored,
+		"Seal/vent smoke: unseal restores gas exchange and crew/DC transit through the section.")
 
 func _run_argus_hull_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
 	# --- Capital / carrier-ready hull (data + generated layout) -------------
