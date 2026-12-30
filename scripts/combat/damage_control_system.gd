@@ -8,6 +8,7 @@ extends RefCounted
 
 const EPSILON := 0.000001
 const CompartmentSystemScript = preload("res://scripts/combat/compartment_system.gd")
+const PressureSystemScript = preload("res://scripts/combat/pressure_system.gd")
 const FuelBranchGraphScript = preload("res://scripts/combat/fuel_branch_graph.gd")
 const ResourceNetworkScript = preload("res://scripts/shipbuilding/resource_network.gd")
 const MaterialLibraryScript = preload("res://scripts/shipbuilding/material_library.gd")
@@ -45,6 +46,10 @@ static func empty_state() -> Dictionary:
 		"jobs": {},
 		"zone_labels": {},
 		"isolated_link_ids": {},
+		"vented_compartments": {},
+		"sealed_panels": {},
+		"sealed_compartments": {},
+		"auto_vent_withheld": {},
 		"job_serial": 0,
 		"causal_log": [],
 		"stats": {
@@ -748,6 +753,13 @@ static func zone_distance(state: Dictionary, from_zone: String, to_zone: String)
 			var panel_id := str(boundary.get("panel_id", ""))
 			if destroy_blocks and str(panel_state.get(panel_id, "intact")) == "destroyed":
 				continue
+			var transit_dc: Dictionary = state.get("damage_control_state", {}) if state.get("damage_control_state", {}) is Dictionary else {}
+			var transit_sealed: Dictionary = transit_dc.get("sealed_panels", {}) if transit_dc.get("sealed_panels", {}) is Dictionary else {}
+			var transit_vented: Dictionary = transit_dc.get("vented_compartments", {}) if transit_dc.get("vented_compartments", {}) is Dictionary else {}
+			if transit_sealed.has(panel_id):
+				continue
+			if transit_vented.has(current) or transit_vented.has(neighbor):
+				continue
 			distances[neighbor] = current_distance + 1
 			queue.append(neighbor)
 	if not distances.has(to_zone):
@@ -762,6 +774,259 @@ static func travel_seconds(state: Dictionary, from_zone: String, to_zone: String
 	var per_hop := maxf(float(teams_config(state).get("travel_seconds_per_hop", 1.5)), 0.0)
 	return float(hops) * per_hop
 
+# --- Seal & vent --------------------------------------------------------------
+
+## True when the compartment contains at least one online vent_hatch module.
+static func compartment_has_online_vent_hatch(state: Dictionary, compartment_id: String) -> bool:
+	var comp := _compartment(state, compartment_id)
+	if comp.is_empty():
+		return false
+	var module_records: Dictionary = state.get("module_records", {}) if state.get("module_records", {}) is Dictionary else {}
+	var module_states: Dictionary = state.get("module_states", {}) if state.get("module_states", {}) is Dictionary else {}
+	var module_state: Dictionary = state.get("module_state", {}) if state.get("module_state", {}) is Dictionary else {}
+	var ids: Array[String] = []
+	for raw_id in comp.get("module_ids", []):
+		ids.append(str(raw_id))
+	ids.sort()
+	for module_id in ids:
+		var record: Dictionary = module_records.get(module_id, {}) if module_records.get(module_id, {}) is Dictionary else {}
+		if str(record.get("type", "")) != "vent_hatch":
+			continue
+		if str(module_state.get(module_id, "intact")) == "destroyed":
+			continue
+		if module_states.is_empty():
+			return true
+		var live: Dictionary = module_states.get(module_id, {}) if module_states.get(module_id, {}) is Dictionary else {}
+		if bool(live.get("online", false)):
+			return true
+	return false
+
+## True when a crew/response team is stationed in the compartment (evacuation race is D2).
+static func compartment_crew_present(state: Dictionary, compartment_id: String) -> bool:
+	var dc := get_dc_state(state)
+	var teams: Dictionary = dc.get("teams", {}) if dc.get("teams", {}) is Dictionary else {}
+	var ids: Array[String] = []
+	for raw_id in teams.keys():
+		ids.append(str(raw_id))
+	ids.sort()
+	for team_id in ids:
+		var team: Dictionary = teams.get(team_id, {}) if teams.get(team_id, {}) is Dictionary else {}
+		if str(team.get("home_zone", "")) == compartment_id:
+			return true
+	return false
+
+## Manual/automatic emergency vent. Requires an online vent_hatch in the zone.
+## Irreversible; runtime-only state, no RNG.
+static func vent_section(state: Dictionary, compartment_id: String, context: Dictionary = {}) -> Dictionary:
+	var result := {"changed": false, "reason": "", "events": [], "log_lines": [], "compartment_id": compartment_id}
+	if state.is_empty() or not is_enabled(state):
+		result["reason"] = "disabled"
+		return result
+	var comp := _compartment(state, compartment_id)
+	if comp.is_empty():
+		result["reason"] = "unknown_compartment"
+		return result
+	var dc := get_dc_state(state)
+	var vented: Dictionary = dc.get("vented_compartments", {}) if dc.get("vented_compartments", {}) is Dictionary else {}
+	if vented.has(compartment_id) or bool(comp.get("forced_vent", false)):
+		result["reason"] = "already_vented"
+		return result
+	if not compartment_has_online_vent_hatch(state, compartment_id):
+		result["reason"] = "no_vent_hatch"
+		var label := zone_display_label(state, compartment_id)
+		(result["log_lines"] as Array).append("Cannot vent %s — no online emergency vent hatch in that compartment." % label)
+		return result
+	var tick := int(context.get("tick", 0))
+	var pressure_cfg := PressureSystemScript.pressure_config(state)
+	var forced_area := maxf(float(pressure_cfg.get("forced_vent_area", 0.22)), 0.0)
+	var centroid: Vector3 = comp.get("centroid", Vector3.ZERO)
+	comp["forced_vent"] = true
+	comp["forced_vent_area"] = forced_area
+	comp["forced_vent_center"] = centroid
+	comp["forced_vent_normal"] = Vector3.UP
+	if not (dc.get("vented_compartments", {}) is Dictionary):
+		dc["vented_compartments"] = {}
+	(dc["vented_compartments"] as Dictionary)[compartment_id] = true
+	var label := zone_display_label(state, compartment_id)
+	var event := {
+		"kind": "section_vented",
+		"compartment_id": compartment_id,
+		"label": label,
+		"reason": str(context.get("reason", "manual_command")),
+		"opening_area": forced_area,
+		"tick": tick
+	}
+	(result["events"] as Array).append(event)
+	(result["log_lines"] as Array).append("EMERGENCY VENT — %s opened to vacuum via vent hatch (%.2f m²). Irreversible." % [label, forced_area])
+	var pressure_eval := PressureSystemScript.evaluate_topology(state, context)
+	for raw_event in pressure_eval.get("events", []):
+		if raw_event is Dictionary and str((raw_event as Dictionary).get("compartment_id", "")) == compartment_id:
+			(result["events"] as Array).append((raw_event as Dictionary).duplicate(true))
+	for raw_line in pressure_eval.get("log_lines", []):
+		if str(raw_line).contains(label):
+			(result["log_lines"] as Array).append(str(raw_line))
+	result["changed"] = true
+	return result
+
+## Seals the compartment's intact internal boundaries: blocks gas exchange and
+## crew transit. Breached boundaries cannot be door-sealed (patch deferred).
+static func seal_section(state: Dictionary, compartment_id: String, context: Dictionary = {}) -> Dictionary:
+	var result := {"changed": false, "reason": "", "events": [], "log_lines": [], "sealed_panels": [], "compartment_id": compartment_id}
+	if state.is_empty() or not is_enabled(state):
+		result["reason"] = "disabled"
+		return result
+	var comp := _compartment(state, compartment_id)
+	if comp.is_empty():
+		result["reason"] = "unknown_compartment"
+		return result
+	var dc := get_dc_state(state)
+	if not (dc.get("sealed_panels", {}) is Dictionary):
+		dc["sealed_panels"] = {}
+	if not (dc.get("sealed_compartments", {}) is Dictionary):
+		dc["sealed_compartments"] = {}
+	var sealed_panels: Dictionary = dc["sealed_panels"]
+	var panel_state: Dictionary = state.get("panel_state", {}) if state.get("panel_state", {}) is Dictionary else {}
+	var boundaries: Array = comp.get("boundaries", [])
+	var sealed_ids: Array[String] = []
+	var breached := 0
+	var panel_ids: Array[String] = []
+	for raw_boundary in boundaries:
+		if not (raw_boundary is Dictionary):
+			continue
+		var boundary: Dictionary = raw_boundary
+		if str(boundary.get("neighbor", "")).is_empty():
+			continue
+		panel_ids.append(str(boundary.get("panel_id", "")))
+	panel_ids.sort()
+	for panel_id in panel_ids:
+		if panel_id.is_empty():
+			continue
+		var pstate := str(panel_state.get(panel_id, "intact"))
+		if pstate == "breached" or pstate == "destroyed":
+			breached += 1
+			continue
+		if not sealed_panels.has(panel_id):
+			sealed_panels[panel_id] = true
+			sealed_ids.append(panel_id)
+	var label := zone_display_label(state, compartment_id)
+	if sealed_ids.is_empty():
+		result["reason"] = "breached_boundary" if breached > 0 else "no_boundaries"
+		(result["log_lines"] as Array).append("Cannot seal %s — no intact internal bulkhead can be closed (breached bulkheads need patching)." % label)
+		return result
+	(dc["sealed_compartments"] as Dictionary)[compartment_id] = true
+	var tick := int(context.get("tick", 0))
+	var event := {
+		"kind": "section_sealed",
+		"compartment_id": compartment_id,
+		"label": label,
+		"panels": sealed_ids,
+		"breached_skipped": breached,
+		"tick": tick
+	}
+	(result["events"] as Array).append(event)
+	(result["log_lines"] as Array).append("SEALED — %s bulkheads closed; gas exchange and crew transit blocked." % label)
+	if breached > 0:
+		(result["log_lines"] as Array).append("Breached bulkhead in %s cannot be door-sealed — patch job deferred." % label)
+	result["sealed_panels"] = sealed_ids
+	PressureSystemScript.evaluate_topology(state, context)
+	result["changed"] = true
+	return result
+
+static func unseal_section(state: Dictionary, compartment_id: String, context: Dictionary = {}) -> Dictionary:
+	var result := {"changed": false, "reason": "", "events": [], "log_lines": [], "compartment_id": compartment_id}
+	if state.is_empty() or not is_enabled(state):
+		result["reason"] = "disabled"
+		return result
+	var comp := _compartment(state, compartment_id)
+	if comp.is_empty():
+		result["reason"] = "unknown_compartment"
+		return result
+	var dc := get_dc_state(state)
+	var sealed_panels: Dictionary = dc.get("sealed_panels", {}) if dc.get("sealed_panels", {}) is Dictionary else {}
+	var removed := 0
+	for raw_boundary in comp.get("boundaries", []):
+		if raw_boundary is Dictionary:
+			var panel_id := str((raw_boundary as Dictionary).get("panel_id", ""))
+			if sealed_panels.has(panel_id):
+				sealed_panels.erase(panel_id)
+				removed += 1
+	if removed <= 0:
+		result["reason"] = "not_sealed"
+		return result
+	if dc.get("sealed_compartments", {}) is Dictionary:
+		(dc["sealed_compartments"] as Dictionary).erase(compartment_id)
+	result["changed"] = true
+	var tick := int(context.get("tick", 0))
+	(result["events"] as Array).append({"kind": "section_unsealed", "compartment_id": compartment_id, "label": zone_display_label(state, compartment_id), "tick": tick})
+	(result["log_lines"] as Array).append("Unsealed — %s bulkheads reopened." % zone_display_label(state, compartment_id))
+	PressureSystemScript.evaluate_topology(state, context)
+	return result
+
+## Automatic DC vent: online vent_hatch + powered coordinator + no crew pool in zone.
+static func _auto_vent_fires(state: Dictionary, result: Dictionary, tick_index: int) -> void:
+	var coordinator_count := online_coordinator_count(state)
+	var topology: Dictionary = state.get("compartments", {}) if state.get("compartments", {}) is Dictionary else {}
+	var compartments: Dictionary = topology.get("compartments", {}) if topology.get("compartments", {}) is Dictionary else {}
+	var dc := get_dc_state(state)
+	if not (dc.get("auto_vent_withheld", {}) is Dictionary):
+		dc["auto_vent_withheld"] = {}
+	var withheld: Dictionary = dc["auto_vent_withheld"]
+	var ids: Array[String] = []
+	for raw_id in topology.get("order", []):
+		ids.append(str(raw_id))
+	ids.sort()
+	for comp_id in ids:
+		var comp = compartments.get(comp_id, null)
+		if not (comp is Dictionary):
+			continue
+		if not bool((comp as Dictionary).get("fire_active", false)):
+			withheld.erase(comp_id)
+			continue
+		var vented: Dictionary = dc.get("vented_compartments", {}) if dc.get("vented_compartments", {}) is Dictionary else {}
+		if vented.has(comp_id):
+			withheld.erase(comp_id)
+			continue
+		var reason := ""
+		if coordinator_count <= 0:
+			reason = "no_online_coordinator"
+		elif not compartment_has_online_vent_hatch(state, comp_id):
+			reason = "no_online_vent_hatch"
+		elif compartment_crew_present(state, comp_id):
+			reason = "crew_pool_present"
+		if not reason.is_empty():
+			# Throttled: one line per compartment per reason until the reason changes.
+			if str(withheld.get(comp_id, "")) != reason:
+				withheld[comp_id] = reason
+				var label := zone_display_label(state, comp_id)
+				var detail := ""
+				match reason:
+					"no_online_coordinator":
+						detail = "no online damage-control coordinator"
+					"no_online_vent_hatch":
+						detail = "no online vent hatch in the zone"
+					"crew_pool_present":
+						detail = "crew pool present in the zone"
+					_:
+						detail = reason
+				var withheld_event := {
+					"kind": "auto_vent_withheld",
+					"compartment_id": comp_id,
+					"label": label,
+					"reason": reason,
+					"tick": tick_index
+				}
+				(result["events"] as Array).append(withheld_event)
+				(result["log_lines"] as Array).append("Auto-vent withheld \u2014 %s fire: %s." % [label, detail])
+			continue
+		withheld.erase(comp_id)
+		var vent := vent_section(state, comp_id, {"tick": tick_index, "reason": "auto_fire_suppression"})
+		if bool(vent.get("changed", false)):
+			(result["events"] as Array).append_array(vent.get("events", []))
+			(result["log_lines"] as Array).append_array(vent.get("log_lines", []))
+			if not result.has("vent_changes"):
+				result["vent_changes"] = []
+			(result["vent_changes"] as Array).append(comp_id)
+
 # --- Tick --------------------------------------------------------------------
 
 static func tick(state: Dictionary, delta: float, tick_index: int = 0) -> Dictionary:
@@ -769,7 +1034,8 @@ static func tick(state: Dictionary, delta: float, tick_index: int = 0) -> Dictio
 		"events": [],
 		"log_lines": [],
 		"damage_loads": [],
-		"valve_changes": []
+		"valve_changes": [],
+		"vent_changes": []
 	}
 	if state.is_empty() or delta <= 0.0 or not is_enabled(state):
 		return result
@@ -778,6 +1044,7 @@ static func tick(state: Dictionary, delta: float, tick_index: int = 0) -> Dictio
 		return result
 	var dc := get_dc_state(state)
 	_consume_vent_losses(state, result, tick_index)
+	_auto_vent_fires(state, result, tick_index)
 	_transfer_and_vent(state, delta, result, tick_index)
 	_update_fires(state, delta, result, tick_index)
 	_generate_fire_damage(state, delta, result, tick_index)

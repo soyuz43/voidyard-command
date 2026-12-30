@@ -85,6 +85,7 @@ var _roe_option: OptionButton
 var _formation_option: OptionButton
 var _attack_move_button: Button
 var _debug_button: Button
+var _dc_seal_button: Button
 var _battle_log_label: Label
 var _telemetry_panel: PanelContainer
 var _telemetry_label: Label
@@ -612,6 +613,19 @@ func _build_command_card() -> void:
 	cancel_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	cancel_button.pressed.connect(_cancel_last_queued_order)
 	button_row.add_child(cancel_button)
+	_dc_seal_button = Button.new()
+	_dc_seal_button.text = "SEAL"
+	_dc_seal_button.tooltip_text = "Seal the selected ship's at-risk compartment bulkheads (blocks gas exchange and crew transit)."
+	_dc_seal_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_dc_seal_button.pressed.connect(_on_dc_seal_pressed)
+	button_row.add_child(_dc_seal_button)
+	var vent_button := Button.new()
+	vent_button.text = "VENT"
+	vent_button.tooltip_text = "Hold to confirm: emergency vent the selected ship's at-risk compartment to vacuum (irreversible)."
+	vent_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vent_button.button_down.connect(_on_dc_vent_hold_started.bind(vent_button))
+	vent_button.button_up.connect(_on_dc_vent_hold_released.bind(vent_button))
+	button_row.add_child(vent_button)
 
 	_command_status_label = _make_wrapped_label("", 12, UiKit.COL_TEXT)
 	_command_status_label.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -1683,10 +1697,85 @@ func _update_command_card() -> void:
 	var formation = selected[0].formation
 	if formation != null and formation.is_active():
 		lines.append("FORMATION: %s  |  SLOT %d" % [str(formation.group.template_id).capitalize(), formation.slot_index + 1])
+	_update_dc_toggle_state(selected)
 	var dc_line := _damage_control_status_line(selected)
 	if not dc_line.is_empty():
 		lines.append(dc_line)
 	_command_status_label.text = "\n".join(lines)
+
+func _dc_target_compartment(ship) -> String:
+	if ship == null or not is_instance_valid(ship) or ship.structural_state.is_empty():
+		return ""
+	var topology = ship.structural_state.get("compartments", {})
+	if not (topology is Dictionary):
+		return ""
+	var compartments: Dictionary = (topology as Dictionary).get("compartments", {})
+	var ids: Array[String] = []
+	for raw_id in (topology as Dictionary).get("order", []):
+		ids.append(str(raw_id))
+	ids.sort()
+	for comp_id in ids:
+		var comp = compartments.get(comp_id, null)
+		if comp is Dictionary and bool((comp as Dictionary).get("fire_active", false)):
+			return comp_id
+	for comp_id in ids:
+		var comp = compartments.get(comp_id, null)
+		if comp is Dictionary and float((comp as Dictionary).get("pressure", 0.0)) > 0.0:
+			return comp_id
+	return ids[0] if not ids.is_empty() else ""
+
+func _is_dc_compartment_sealed(ship, compartment_id: String) -> bool:
+	if ship == null or not is_instance_valid(ship) or ship.structural_state.is_empty() or compartment_id.is_empty():
+		return false
+	var dc: Dictionary = DamageControlSystemScript.get_dc_state(ship.structural_state)
+	var sealed_panels: Dictionary = dc.get("sealed_panels", {}) if dc.get("sealed_panels", {}) is Dictionary else {}
+	if sealed_panels.is_empty():
+		return false
+	var topology = ship.structural_state.get("compartments", {})
+	if not (topology is Dictionary):
+		return false
+	var compartments: Dictionary = (topology as Dictionary).get("compartments", {})
+	var comp = compartments.get(compartment_id, null)
+	if not (comp is Dictionary):
+		return false
+	for raw_boundary in (comp as Dictionary).get("boundaries", []):
+		if raw_boundary is Dictionary and sealed_panels.has(str((raw_boundary as Dictionary).get("panel_id", ""))):
+			return true
+	return false
+
+func _update_dc_toggle_state(selected: Array) -> void:
+	if _dc_seal_button == null:
+		return
+	var sealed := false
+	if not selected.is_empty():
+		sealed = _is_dc_compartment_sealed(selected[0], _dc_target_compartment(selected[0]))
+	_dc_seal_button.text = "UNSEAL" if sealed else "SEAL"
+	_dc_seal_button.tooltip_text = ("Reopen the selected ship's sealed compartment bulkheads (restores gas exchange and crew transit)." if sealed else "Seal the selected ship's at-risk compartment bulkheads (blocks gas exchange and crew transit).")
+
+func _on_dc_seal_pressed() -> void:
+	var selected: Array = _valid_selected_ships()
+	if selected.is_empty():
+		return
+	var comp_id := _dc_target_compartment(selected[0])
+	if comp_id.is_empty():
+		return
+	if _is_dc_compartment_sealed(selected[0], comp_id):
+		selected[0].request_unseal_section(comp_id)
+	else:
+		selected[0].request_seal_section(comp_id)
+	_update_dc_toggle_state(selected)
+
+func _on_dc_vent_hold_started(button: Button) -> void:
+	var selected: Array = _valid_selected_ships()
+	if selected.is_empty():
+		return
+	var comp_id := _dc_target_compartment(selected[0])
+	if comp_id.is_empty():
+		return
+	selected[0].request_vent_section(comp_id)
+
+func _on_dc_vent_hold_released(_button: Button) -> void:
+	pass
 
 ## Damage-control readiness line for the command card (only when the
 ## damage-control simulation is enabled for this battle).

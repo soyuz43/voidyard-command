@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.21.0] - 2026-12-29
+
+### Added
+
+- **Seal & Vent (D1)**: `vent_hatch` is now functional. `vent_section` adds a sticky `forced_vent_area` to the compartment's external opening (re-applied on every topology re-evaluation), drains pressure via existing vent math, forces the compartment's modules offline through vacuum gating, and makes the zone impassable to crew/DC transit (existing responses reroute or cancel with `access_lost`). Manual vent requires an online `vent_hatch` and is irreversible with a loud log line.
+- **`seal_section` / `unseal_section`**: runtime damage-control orders that seal a compartment's intact internal boundaries, removing them from gas exchange links and crew transit, and reopen them again. The command-card `SEAL` control is a toggle that flips to `UNSEAL` on a sealed section and reopens it with a log line. Breached boundaries cannot be door-sealed (patching deferred).
+- **Automatic DC vent**: fires only with an online `vent_hatch`, an online coordinator, and no crew response pool in the zone. Withheld attempts log one throttled line per compartment/reason (crew pool present, offline hatch, offline coordinator).
+- **Data/config**: `data/combat.json` `damage_control_sim.seal_vent` block and `pressure.forced_vent_area` (0.22 m2); `data/components.json` `vent_hatch.behavior = "emergency_vent_hatch"`.
+- **Command card**: SEAL/UNSEAL toggle and VENT controls for the selected ship's at-risk compartment.
+- **Tests**: smoke suite now 599 checks, runtime suite 521 checks, damage-control scenario 26 checks (forced-vent math + topology re-apply, seal gas/transit block + unseal restore, vacuum impassability + module offline, hardware gating, auto-vent gating + withheld-reason feedback, no-RNG determinism); new windowed `tests/seal_vent_gui_verification.tscn` (12 checks, 4 captures: vent plume, sealed, unsealed toggle, squared-theme audit).
+- **Docs**: README Seal & Vent section, Known Limits note, updated Tests/Architecture references.
+
+### Deferred
+
+- Crew deaths, evacuation race, and per-zone crew pools (D2).
+- Bulkhead patching for breached boundaries.
+- Balance retune: Argus 2v2 still measures ~268 s (target 180-240 s); recommendations recorded, nothing applied.
+
 ## [0.20.0] - 2026-12-28
 
 ### Added

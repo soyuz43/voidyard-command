@@ -364,6 +364,7 @@ func _initialize() -> void:
 	_run_pressure_checks(hulls, components, combat, shipbuilding)
 	_run_module_fuel_checks(hulls, components, combat, shipbuilding)
 	_run_damage_control_checks(hulls, components, combat, shipbuilding)
+	_run_seal_vent_checks(hulls, components, combat, shipbuilding)
 	_run_argus_hull_checks(hulls, components, combat, shipbuilding)
 	_run_interior_audit_checks(hulls, components, combat, shipbuilding)
 	_run_layout_tradeoff_checks(hulls, components, combat, shipbuilding)
@@ -7182,6 +7183,39 @@ func _run_test_loop_formula_checks(hulls: Array, components: Dictionary, combat:
 	store.set_ui_sound_volume_db(99.0)
 	var clamped_high := is_equal_approx(store.get_ui_sound_volume_db(), 0.0)
 	_check(clamped_low and clamped_high, "UI sound volume settings clamp to the supported -40 dB to 0 dB range.")
+
+
+func _run_seal_vent_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
+	var cfg: Dictionary = DamageControlFixtureScript.combat_config_from(combat)
+	var hull: Dictionary = _hull_by_id(hulls, "bastion_frigate")
+	var inst: Dictionary = DamageControlFixtureScript.build_state_with(hull, components, shipbuilding, cfg, false)
+	var state: Dictionary = inst["state"]
+	var hangar_id: String = DamageControlFixtureScript.hangar_compartment(state)
+	DamageControlFixtureScript.scripted_hangar_incident(state, 1)
+	var rejected: Dictionary = DamageControlSystemScript.vent_section(state, hangar_id, {"tick": 2})
+	var comp: Dictionary = state["compartments"]["compartments"][hangar_id]
+	comp["forced_vent"] = true
+	comp["forced_vent_area"] = 0.22
+	PressureSystemScript.evaluate_topology(state, {"tick": 3})
+	var sticky_ok := float(comp.get("external_open_area", 0.0)) >= 0.22 - 0.0001
+	var sealed := DamageControlSystemScript.seal_section(state, hangar_id, {"tick": 4})
+	_check(not bool(rejected.get("changed", true)) and str(rejected.get("reason", "")) == "no_vent_hatch"
+		and sticky_ok and bool(sealed.get("changed", false)),
+		"Seal/vent smoke: vent without hatch rejected, forced vent survives topology re-eval, seal closes intact boundaries.")
+	_check(not DamageControlSystemScript.get_dc_state(state).get("sealed_panels", {}).is_empty(),
+		"Seal/vent smoke: sealed boundaries are recorded as runtime-only damage-control state.")
+	var unsealed: Dictionary = DamageControlSystemScript.unseal_section(state, hangar_id, {"tick": 5})
+	var transit_restored := true
+	for raw_boundary in comp.get("boundaries", []):
+		if not (raw_boundary is Dictionary):
+			continue
+		var neighbor := str((raw_boundary as Dictionary).get("neighbor", ""))
+		if neighbor.is_empty() or not state["compartments"]["compartments"].has(neighbor):
+			continue
+		if DamageControlSystemScript.zone_distance(state, hangar_id, neighbor) < 0:
+			transit_restored = false
+	_check(bool(unsealed.get("changed", false)) and DamageControlSystemScript.get_dc_state(state).get("sealed_panels", {}).is_empty() and transit_restored,
+		"Seal/vent smoke: unseal restores gas exchange and crew/DC transit through the section.")
 
 func _run_argus_hull_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
 	# --- Capital / carrier-ready hull (data + generated layout) -------------

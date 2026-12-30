@@ -79,6 +79,8 @@ Selecting a part exposes a selection bar with context actions (`ADD GIRDER`, `MO
 | `G` / `H` / `X` / `Backspace` | Guard / Hold / Stop / cancel last queued order |
 | `1`–`5` | ROE: Aggressive / Defensive / Stand Ground / Hold Fire / Return Fire |
 | `P` / `F3` / `Esc` | Pause / debug + telemetry overlay / clear selection |
+| Command card `SEAL`/`UNSEAL` (toggle) | Seal the selected ship's at-risk compartment bulkheads, or reopen them when already sealed (restores gas exchange and crew/DC transit; logs each step) |
+| Command card `VENT` (hold-to-confirm) | Emergency vent the selected ship's at-risk compartment to vacuum through an online `vent_hatch` (irreversible; logs the vent and pressure drop) |
 | WASD or arrows / Q E / wheel / middle-drag | Pan / rotate / zoom / drag-pan |
 
 Command card supports header drag, edge/corner resize, collapse (`-`/`+`), reset, and `C` hide/show.
@@ -212,10 +214,9 @@ launch mechanics, pilot AI, or flight-deck systems.
 - **Regeneration**: `tests/argus_stock_builder.gd` regenerates both stock
   designs from the template (re-runnable; it replaces only Argus entries).
 
-`vent_hatch` is a **placement seam, not a mechanic**: it has no ports and no
-stats, and no seal/vent *action* or crew evacuation exists yet. Compartments
-do seal and vent naturally through the pressure model, but the deliberate
-damage-control vent action and the evacuate-before-vent race are deferred.
+`vent_hatch` is now a functional seal/vent action (see **Seal & Vent (0.21.0)**);
+crew evacuation before a vent (the evacuation race and crew deaths) remains
+deferred.
 
 ```powershell
 # Headless capital battle (balance + determinism)
@@ -224,15 +225,30 @@ damage-control vent action and the evacuate-before-vent race are deferred.
 & "E:\Video_Games\Godot_4.7.2\Godot_v4.7.2-stable_win64.exe" --path . res://tests/argus_gui_verification.tscn
 ```
 
+## Seal & Vent (0.21.0)
+
+`vent_hatch` is now a working mechanic instead of a placement seam.
+
+- **Forced vent (`vent_section`)**: adds `forced_vent_area` to the target compartment's external opening. The pressure tick uses the existing vent math; the opening is re-applied on every topology re-evaluation so it stays sticky across damage. Requires an online `vent_hatch` in that compartment; without hardware the order is rejected with an actionable log line. Manual vent is deliberate and irreversible.
+- **Vacuum consequences**: modules in a vented compartment go offline through the existing online gating (vacuum gating in `refresh_live_state`); the compartment becomes impassable to crew/DC transit, so response jobs reroute or cancel with `access_lost`. The vent plume is emitted through `ImpactEffects` vapor openings; a loud log line and pressure-gauge drop mark the event.
+- **Seal (`seal_section` / `unseal_section`)**: sets a runtime `sealed` flag on the compartment's intact internal boundaries, removing them from gas exchange (`exchange_links`) and crew transit. The command-card `SEAL` button is a toggle: on an already-sealed section its label flips to `UNSEAL`, and pressing it reopens the section (restoring gas exchange and DC routing) with a log line. Breached boundaries cannot be door-sealed (patching is deferred).
+- **Automatic DC vent**: only fires when the zone has an online `vent_hatch`, an online coordinator, and no crew response pool in that zone (evacuation race is D2, deferred). When withheld, one throttled log line per compartment/reason names the cause (crew pool present, offline hatch, or offline coordinator) — no silent no-ops.
+- **Determinism / state**: all seal/vent state is runtime-only (no schema bump), uses no RNG, and the original three hulls remain byte-identical.
+
+```powershell
+# Windowed seal/vent verification (requires a display)
+& "E:\Video_Games\Godot_4.7.2\Godot_v4.7.2-stable_win64.exe" --path . res://tests/seal_vent_gui_verification.tscn
+```
+
 ## Tests
 
 ```powershell
 .\run.ps1 -Mode test
 ```
 
-- `tests/smoke_test.gd` — **596** formula/data checks (validation, ports/routing, module-footprint/opposite-resource routing avoidance + fallback, fuel/delta-v, live `evaluate_live` graph cases, online-vs-installed aggregation, stock-stat regression guard, structural combat, impact event/debris math, compartment derivation determinism/seeded-vs-void, breach-area scaling, exponential decay, equalization conservation, small-leak vs blowout classification, double-hull vacuum buffer, pressure-load cause/cascade cap, module integrity derivation/ratios, module OBB ray ordering/destroyed exclusion, tank vent to zero/dump burst, link rupture → blocked → reroute, structure-loss rupture, interior audit determinism/read-only rules/service-access/blocked-link coverage, work-order rule-table coverage/uniqueness/ack-key determinism+staleness/trial-copy plan purity, unified Change Preview section visibility/gauges/direction verdicts, additive `acknowledged_findings` normalization, layout tradeoff read-only snapshots/deltas/verdicts, marker-shape table coverage/palette tones, cheap link dispositions on hand-built graphs, trial-copy link-change evaluation purity/deltas, Change Preview interior link list, runtime-state never serialized/installed totals unchanged, binding-table collision/lookup audit, workspace state defaults/round-trip/filter consistency, cutaway plane/partition math, bulk reroute trial-copy purity/summary equality, palette guardrail (210 tokens), visuals, dry dock, roster, preview, templates).
-- `tests/runtime_smoke.gd` — **510** end-to-end checks (shipyard, save/load, Test Sortie routing, network links, tactical orders/formations/steering, structural severing/detachment, live systems cascade/mount slump/HUD/F3/telemetry/FX, pressure small-breach venting/vapor/blowout kick/shock/load cascade/bounded depth/telemetry/log/F3/replay determinism/victory, module reactor kill cascade, tank drain to engine fuel-offline, only-fuel-trunk rupture drift hulk, fuel-link reroute after rupture, HUD fuel readout, F3 module bars/tank readouts, wreck snapshot one-time vent FX, damage-control reroute/manual links/no-DC permanence, engines-out drift, replay + fx-on/off determinism, impact debris spawn/pause/TTL/caps/determinism, F3 reports, unified Change Preview rows/gauges, work-order apply/undo/ack/restore flows, acknowledgment save/load persistence, revision-cache invalidation, fleet/roster/deploy open-vs-acknowledged summaries, drag-to-relocate input path/threshold/cancel/deny, drag–guided commit parity, preview purity + zero pointer-move compile/audit/route counters, snap-signature cache hit/miss/invalidation, module+link undo/redo, ack staleness on moved modules, tint lifecycle, marker shapes/click-to-card/hover/empty-clear, view-triad faces/ring-roll/HERO reset, CAD nav + aliases, RMB+wheel/bracket depth, Q/E roll removal, layers strip/cutaway hide-vs-ghost picking/cache recompute, marker filter consistency, bulk reroute modal/cancel/apply/undo parity, workspace persistence round-trip and defaults).
-- `tests/damage_control_scenario.tscn` — **15** damage-control checks (shared-route drift, independent-route thrust preservation, feed-redundancy classification, ignition gating, vacuum venting, split/merge preservation, shared-trunk vs private-run isolation, alternate-route survival, reopen-versus-rupture, CO2 purge rules, reroute-respects-isolation, crew standardization timing with travel, shipyard stat/audit agreement, deterministic replay) plus the windowed sandbox demo.
+- `tests/smoke_test.gd` — **599** formula/data checks (validation, ports/routing, module-footprint/opposite-resource routing avoidance + fallback, fuel/delta-v, live `evaluate_live` graph cases, online-vs-installed aggregation, stock-stat regression guard, structural combat, impact event/debris math, compartment derivation determinism/seeded-vs-void, breach-area scaling, exponential decay, equalization conservation, small-leak vs blowout classification, double-hull vacuum buffer, pressure-load cause/cascade cap, module integrity derivation/ratios, module OBB ray ordering/destroyed exclusion, tank vent to zero/dump burst, link rupture → blocked → reroute, structure-loss rupture, interior audit determinism/read-only rules/service-access/blocked-link coverage, work-order rule-table coverage/uniqueness/ack-key determinism+staleness/trial-copy plan purity, unified Change Preview section visibility/gauges/direction verdicts, additive `acknowledged_findings` normalization, layout tradeoff read-only snapshots/deltas/verdicts, marker-shape table coverage/palette tones, cheap link dispositions on hand-built graphs, trial-copy link-change evaluation purity/deltas, Change Preview interior link list, runtime-state never serialized/installed totals unchanged, binding-table collision/lookup audit, workspace state defaults/round-trip/filter consistency, cutaway plane/partition math, bulk reroute trial-copy purity/summary equality, palette guardrail (210 tokens), visuals, dry dock, roster, preview, templates).
+- `tests/runtime_smoke.gd` — **521** end-to-end checks (shipyard, save/load, Test Sortie routing, network links, tactical orders/formations/steering, structural severing/detachment, live systems cascade/mount slump/HUD/F3/telemetry/FX, pressure small-breach venting/vapor/blowout kick/shock/load cascade/bounded depth/telemetry/log/F3/replay determinism/victory, module reactor kill cascade, tank drain to engine fuel-offline, only-fuel-trunk rupture drift hulk, fuel-link reroute after rupture, HUD fuel readout, F3 module bars/tank readouts, wreck snapshot one-time vent FX, damage-control reroute/manual links/no-DC permanence, engines-out drift, replay + fx-on/off determinism, impact debris spawn/pause/TTL/caps/determinism, F3 reports, unified Change Preview rows/gauges, work-order apply/undo/ack/restore flows, acknowledgment save/load persistence, revision-cache invalidation, fleet/roster/deploy open-vs-acknowledged summaries, drag-to-relocate input path/threshold/cancel/deny, drag–guided commit parity, preview purity + zero pointer-move compile/audit/route counters, snap-signature cache hit/miss/invalidation, module+link undo/redo, ack staleness on moved modules, tint lifecycle, marker shapes/click-to-card/hover/empty-clear, view-triad faces/ring-roll/HERO reset, CAD nav + aliases, RMB+wheel/bracket depth, Q/E roll removal, layers strip/cutaway hide-vs-ghost picking/cache recompute, marker filter consistency, bulk reroute modal/cancel/apply/undo parity, workspace persistence round-trip and defaults).
+- `tests/damage_control_scenario.tscn` — **26** damage-control checks (shared-route drift, independent-route thrust preservation, feed-redundancy classification, ignition gating, vacuum venting, split/merge preservation, shared-trunk vs private-run isolation, alternate-route survival, reopen-versus-rupture, CO2 purge rules, reroute-respects-isolation, crew standardization timing with travel, shipyard stat/audit agreement, deterministic replay) plus seal/vent gating, forced vent stickiness, vacuum module offline/impassability, seal gas/transit blocking, seal→unseal restore, auto-vent gating + withheld-reason throttled feedback (crew pool, offline hatch, offline coordinator), no-RNG determinism, plus the windowed sandbox demo.
 - `tests/argus_battle_scenario.tscn` — 4 headless capital-hull checks: a 2v2 Argus engagement stages, resolves inside the simulation cap, derives sealed compartments in battle, and replays byte-identically. Runs as part of `.\run.ps1 -Mode test`.
 - `tests/argus_gui_verification.gd/.tscn` — windowed harness for the Argus shipyard/battle/F3 view and squared-theme audit (requires the GUI executable; it refuses to run headless).
 - `tests/argus_stock_builder.gd` — re-runnable generator for the two Argus stock designs.
@@ -257,6 +273,8 @@ No hull HP or structural constants were retuned in 0.14.0. Re-measured with modu
 The heavy focus-fire keel window remains unchanged (21.22 s steel / 13.25 s aluminum; the aim line misses module OBBs). Stock 2v2 durations drifted longer with module HP/runtime fuel/fuel-link rupture behavior; hull HP and structural constants were deliberately not retuned this session.
 
 ## Known Prototype Limits
+
+- Seal & vent (D1) has no crew deaths or evacuation race yet; zones with a crew pool block automatic venting. No carriers, strike craft, or pilot AI exist; Argus remains carrier-ready by layout only. Balance was not retuned (Argus 2v2 still measures ~268 s).
 
 - No campaign, economy, strategic map, production queue, multiplayer, or fleet-level AI commander; fleet cost is displayed but not enforced.
 - Enemy ships all use per-ship Aggressive ROE and do not issue queued orders or coordinate at fleet level.
