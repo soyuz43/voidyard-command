@@ -14,6 +14,11 @@ var ortho_size: float = 8.0
 var preset: String = "hero"
 
 var _settings: Dictionary = {}
+## The shared dock camera settings, exactly as configured. Per-hull overrides
+## (apply_overrides) are layered on top of these for the current hull only and
+## never write back here, so leaving a hull with wide limits cannot leak them
+## into the next one.
+var _base_settings: Dictionary = {}
 var _ship_min: Vector3 = Vector3.ZERO
 var _ship_max: Vector3 = Vector3.ZERO
 var _dock_min: Vector3 = Vector3.ZERO
@@ -29,29 +34,45 @@ func _ready() -> void:
 	if _settings.is_empty():
 		configure(DryDockBuilderScript.config_dictionary(DryDockBuilderScript.load_config(), "camera", "dry_dock"))
 
+## Configures the shared dock camera. This also resets the hull overrides: the
+## given settings become the new base every override is layered on.
 func configure(settings: Dictionary) -> void:
 	if settings.is_empty():
 		settings = DryDockBuilderScript.config_dictionary(DryDockBuilderScript.load_config(), "camera", "dry_dock")
-	_settings = settings.duplicate(true)
-	var path := "dry_dock.camera"
-	fov = DryDockBuilderScript.config_float(_settings, "fov", path)
-	near = DryDockBuilderScript.config_float(_settings, "near", path)
-	far = DryDockBuilderScript.config_float(_settings, "far", path)
-	distance = clampf(distance, _min_distance(), _max_distance())
-	ortho_size = clampf(ortho_size, _min_ortho_size(), _max_ortho_size())
+	_base_settings = settings.duplicate(true)
+	_settings = _base_settings.duplicate(true)
+	_apply_settings()
 	set_preset("hero")
 	_connect_viewport()
 
 ## Merges per-hull camera limits (max distance, ortho size, far plane) over the
 ## shared dock camera settings, so a hull that is too large for the dock camera
 ## can still be framed without touching the other hulls.
+##
+## Every call starts again from the shared settings, so an empty dictionary
+## restores them, and the view is left alone: preset, yaw/pitch/roll, and any
+## active fit survive because only the limits are re-applied.
 func apply_overrides(overrides: Dictionary) -> void:
-	if overrides.is_empty():
-		return
-	var settings := _settings.duplicate(true)
+	if _base_settings.is_empty():
+		_base_settings = _settings.duplicate(true)
+	var settings := _base_settings.duplicate(true)
 	for raw_key in overrides.keys():
 		settings[str(raw_key)] = overrides[raw_key]
-	configure(settings)
+	_settings = settings
+	_apply_settings()
+
+## Applies `_settings` to the camera without disturbing the view: field of view
+## and clip planes are re-read and the distance / ortho size are only pulled
+## back inside the (possibly changed) limits.
+func _apply_settings() -> void:
+	var path := "dry_dock.camera"
+	fov = DryDockBuilderScript.config_float(_settings, "fov", path)
+	near = DryDockBuilderScript.config_float(_settings, "near", path)
+	far = DryDockBuilderScript.config_float(_settings, "far", path)
+	distance = clampf(distance, _min_distance(), _max_distance())
+	ortho_size = clampf(ortho_size, _min_ortho_size(), _max_ortho_size())
+	size = ortho_size
+	update_camera_transform()
 
 func _connect_viewport() -> void:
 	if _viewport_connected or not is_inside_tree() or get_viewport() == null:

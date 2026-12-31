@@ -46,6 +46,7 @@ func _run() -> void:
 		bool(first.get("hull_consumed", false)),
 		"Vista of sustained focus fire reaches the carrier structure (hits recorded)."
 	)
+	_check_capital_staging(first.get("staging", {}), argus.get("staging", {}))
 	if _failures.is_empty():
 		print("CARRIER BATTLE SCENARIO OK: %d checks passed." % _checks)
 	else:
@@ -53,6 +54,40 @@ func _run() -> void:
 			print("FAIL: %s" % failure)
 		print("CARRIER BATTLE SCENARIO FAILED: %d of %d checks failed." % [_failures.size(), _checks])
 	get_tree().quit(0 if _failures.is_empty() else 1)
+
+## The Trial path has to resolve the capital spawn rules itself, and the arena's
+## half extents have to reach the ships, not only the screen: a ship reads its
+## bounds from the shared simulation config and clamps itself every tick, so a
+## hull staged at point-blank would otherwise snap back into the small-hull box.
+func _check_capital_staging(carrier_staging: Dictionary, argus_staging: Dictionary) -> void:
+	var rules: Dictionary = RosterStore.get_arena("default_arena").get("capital_spawn_rules", {})
+	var expected_half_x := float(rules.get("half_x", 0.0))
+	var expected_half_z := float(rules.get("half_z", 0.0))
+	_check(
+		bool(carrier_staging.get("capital", false))
+		and absf(float(carrier_staging.get("screen_half_x", 0.0)) - expected_half_x) < 0.001
+		and absf(float(carrier_staging.get("screen_half_z", 0.0)) - expected_half_z) < 0.001,
+		"Carrier Trial battle resolves the arena capital spawn rules (%.0f x %.0f m)." % [
+			float(carrier_staging.get("screen_half_x", 0.0)), float(carrier_staging.get("screen_half_z", 0.0))]
+	)
+	_check(
+		absf(float(carrier_staging.get("ship_half_x", 0.0)) - expected_half_x) < 0.001
+		and absf(float(carrier_staging.get("ship_half_z", 0.0)) - expected_half_z) < 0.001,
+		"Capital arena half extents reach the carrier's own movement clamp."
+	)
+	var default_half_z := float(Catalog.get_combat_config().get("simulation", {}).get("arena_half_z", 0.0))
+	_check(
+		absf(float(carrier_staging.get("player_z", 0.0))) > default_half_z
+		and absf(float(carrier_staging.get("enemy_z", 0.0))) > default_half_z,
+		"Carrier fleets hold their point-blank staging (player z=%.1f, enemy z=%.1f) instead of being clamped into the default box." % [
+			float(carrier_staging.get("player_z", 0.0)), float(carrier_staging.get("enemy_z", 0.0))]
+	)
+	_check(
+		not bool(argus_staging.get("capital", false))
+		and absf(float(argus_staging.get("screen_half_z", 0.0)) - default_half_z) < 0.001
+		and absf(float(argus_staging.get("ship_half_z", 0.0)) - default_half_z) < 0.001,
+		"Argus carrier trial keeps the standard arena and simulation extents."
+	)
 
 func _check_spawn_separation() -> void:
 	var record: Dictionary = RosterStore.get_design_record("stock_pennant_carrier")
@@ -75,6 +110,9 @@ func _check_spawn_separation() -> void:
 			for second_index in range(first_index + 1, points.size()):
 				var a: Vector3 = points[first_index]
 				var b: Vector3 = points[second_index]
+				# The graph's length axis (X) maps to combat -Z, so the hull's long
+				# axis is Z and its beam is X: spawn x separates side by side,
+				# spawn z separates bow to bow.
 				var gap_x := absf(a.x - b.x) - (half_beam * 2.0)
 				var gap_z := absf(a.z - b.z) - (half_length * 2.0)
 				# Two boxes are clear when they are separated on at least one axis.
@@ -94,6 +132,9 @@ func _focus_fire(design_id: String) -> Dictionary:
 	var battle = _main._current_screen
 	if battle == null:
 		return {"ok": false}
+	# Captured before anything is teleported: this is the staging the real battle
+	# screen produced for the Trial path, after its own first ticks.
+	var staging: Dictionary = _staging_snapshot(battle)
 	if not get_tree().paused:
 		battle._toggle_pause()
 	var target: ShipController = battle._player_ships[0]
@@ -158,6 +199,7 @@ func _focus_fire(design_id: String) -> Dictionary:
 		hits, severed.size(), int(engagement.get("offline_count", 0)), str(module_kills), int(engagement.get("compartments_breached", 0))]
 	return {
 		"ok": true,
+		"staging": staging,
 		"compartments": compartment_count,
 		"hull_consumed": hits > 0,
 		"summary": summary,
@@ -177,6 +219,28 @@ func _focus_fire(design_id: String) -> Dictionary:
 			"loss": battle.get_loss_report()
 		}, "", true, true)
 	}
+
+## What the battle screen staged for this design: arena extents as the screen
+## resolved them, the same extents as the ships read them, and where the fleets
+## actually ended up.
+func _staging_snapshot(battle) -> Dictionary:
+	var snapshot := {
+		"capital": bool(battle._arena_data.get("capital", false)),
+		"screen_half_x": float(battle._arena_half_x),
+		"screen_half_z": float(battle._arena_half_z),
+		"ship_half_x": 0.0,
+		"ship_half_z": 0.0,
+		"player_z": 0.0,
+		"enemy_z": 0.0
+	}
+	var player = battle._player_ships[0] if not battle._player_ships.is_empty() else null
+	if player != null and is_instance_valid(player):
+		snapshot["ship_half_x"] = float(player._arena_half_x)
+		snapshot["ship_half_z"] = float(player._arena_half_z)
+		snapshot["player_z"] = float(player.global_position.z)
+	if not battle._enemy_ships.is_empty() and is_instance_valid(battle._enemy_ships[0]):
+		snapshot["enemy_z"] = float((battle._enemy_ships[0] as Node3D).global_position.z)
+	return snapshot
 
 func _describe_first_sever(engagement: Dictionary, target) -> String:
 	var severed: Array = engagement.get("severed_edges", [])

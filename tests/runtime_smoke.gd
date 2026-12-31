@@ -566,8 +566,69 @@ func _run() -> void:
 	_run_seal_unseal_runtime_checks()
 	await _run_test_loop_runtime_checks(main)
 	await _run_workspace_runtime_checks(main)
+	await _run_hull_presentation_runtime_checks(main)
 
 	_finish()
+
+## Per-hull presentation must be scoped to the hull that declares it: camera
+## limits revert to the shared dock settings on the next hull, applying them
+## leaves the current view alone, and a hull without a dock must not consume the
+## user's dock preference.
+func _run_hull_presentation_runtime_checks(main) -> void:
+	get_tree().paused = false
+	main._show_shipyard()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var shipyard = main._current_screen
+	var editor: ShipyardEditor = shipyard._editor
+	if editor == null or editor._camera == null:
+		_check(false, "Shipyard exposes an editor and camera for hull presentation checks.")
+		return
+	var camera = editor._camera
+	var dock_camera: Dictionary = DryDockBuilderScript.config_dictionary(DryDockBuilderScript.load_config(), "camera", "dry_dock")
+	var dock_max_distance := float(dock_camera.get("max_distance", 0.0))
+	var dock_max_ortho := float(dock_camera.get("max_ortho_size", 0.0))
+	var carrier: Dictionary = Catalog.get_hull("pennant_carrier")
+	var carrier_presentation: Dictionary = carrier.get("presentation", {}) if carrier.get("presentation", {}) is Dictionary else {}
+	var carrier_camera: Dictionary = carrier_presentation.get("camera", {}) if carrier_presentation.get("camera", {}) is Dictionary else {}
+	var previous_preset: String = str(camera.preset)
+	var previous_roll: float = float(camera.roll)
+	var previous_dock: bool = editor.dry_dock_enabled
+
+	# A dock hull first, with the dock on, so the preference is observable.
+	editor.apply_hull_presentation({})
+	editor.set_dry_dock_enabled(true)
+	editor.set_camera_preset("side")
+	editor.apply_hull_presentation(carrier)
+	_check(
+		absf(float(camera._max_distance()) - float(carrier_camera.get("max_distance", 0.0))) < 0.001
+		and absf(float(camera._max_ortho_size()) - float(carrier_camera.get("max_ortho_size", 0.0))) < 0.001,
+		"Carrier presentation widens the shipyard camera limits."
+	)
+	_check(str(camera.preset) == "side", "Applying hull presentation keeps the active camera preset.")
+	_check(
+		not editor.is_dry_dock_available() and not editor.is_dry_dock_enabled()
+		and editor._dry_dock_host != null and not editor._dry_dock_host.visible,
+		"Carrier hull stages without a dry dock rig."
+	)
+	_check(editor.dry_dock_enabled, "Dry dock preference is kept while the hull has no dock.")
+
+	editor.apply_hull_presentation({})
+	_check(
+		editor.is_dry_dock_available() and editor.is_dry_dock_enabled()
+		and editor._dry_dock_host != null and editor._dry_dock_host.visible,
+		"Returning to a dock hull restores the dock the user had enabled."
+	)
+	_check(
+		absf(float(camera._max_distance()) - dock_max_distance) < 0.001
+		and absf(float(camera._max_ortho_size()) - dock_max_ortho) < 0.001,
+		"Carrier camera overrides do not leak into the next hull."
+	)
+
+	editor.set_dry_dock_enabled(previous_dock)
+	editor.set_camera_preset(previous_preset)
+	camera.set_roll(previous_roll)
+	shipyard._sync_dry_dock_button()
 
 func _rt_mouse_button(editor: ShipyardEditor, button_index: int, pressed: bool, position: Vector2, shift: bool = false, alt: bool = false, ctrl: bool = false) -> void:
 	var event := InputEventMouseButton.new()

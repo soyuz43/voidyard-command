@@ -11,6 +11,13 @@
 - **Arena capital spawn rules**: point-blank capital spawn layouts plus arena half-extent overrides, engaged only when a participating hull exceeds the length threshold.
 - **Tests**: carrier checks in `tests/smoke_test.gd` (frame budget, determinism, silhouette, pod sizing, command separation, routing, budget) and a new `tests/carrier_battle_scenario.tscn` (capital spawn separation, focus-fire telemetry, replay determinism) wired into `run.ps1 -Mode test`; `tests/carrier_stock_builder.gd` regenerates the stock design.
 
+### Fixed
+
+- **Capital arena half extents reach the simulation**: arena `half_x` / `half_z` overrides were applied to the battle screen's floor, border, and click clamps only. Ships read their bounds from the shared `combat.json` simulation block and clamp themselves every tick, so a hull staged at point-blank snapped back into the default 70 x 55 m box. `BattleScreen._apply_arena_bounds()` now writes the resolved extents into the simulation config before the world is built, which also covers wreckage and formation groups.
+- **Trial and scenario battles resolve the capital spawn rules**: `build_legacy_trial_config()` (shipyard Trial, `carrier_battle_scenario`) and `build_scenario_battle_config()` returned the raw arena, so a super-capital hull spawned on the small-hull layout. Both now pass their participating designs through `arena_for_records()` like fleet battles and Test Sortie already did.
+- **Per-hull camera limits no longer leak or reset the view**: `ShipyardCamera.apply_overrides()` used to mutate the shared settings, so a carrier's wide limits stayed for every later hull, and it re-ran `configure()`, which reset the preset to `hero`. Overrides are now layered on a stored base each time (an empty block restores it) and only re-apply limits, keeping preset, yaw/pitch/roll, and any active fit.
+- **Dry dock preference survives a hull without a dock**: `set_dry_dock_available(false)` cleared `dry_dock_enabled`, so returning to a dock hull left the rig hidden until the user toggled it, and `set_layer_state()` could re-show it on a hull that has none. The preference is now left alone while unavailable, the rig visibility and layer toggle report the effective state, and the dock is rebuilt when a hull that has one comes back.
+
 ### Notes
 
 - No strike craft, launch, docking, pilot, or command-authority handoff mechanics. No balance retune. No RNG added to sim code. No palette/stylebox changes.

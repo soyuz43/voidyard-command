@@ -1664,7 +1664,7 @@ func build_scenario_battle_config(scenario_id: String) -> Dictionary:
 	var enemy_record := get_design_record("stock_bastion_frigate")
 	if player_record.is_empty() or enemy_record.is_empty():
 		return {"ok": false, "error": "Scenario stock designs are unavailable."}
-	var arena: Dictionary = get_arena("default_arena")
+	var arena: Dictionary = arena_for_records(get_arena("default_arena"), [player_record, enemy_record])
 	var combat: Dictionary = Catalog.get_combat_config()
 	var dc = combat.get("damage_control_sim", null)
 	if not (dc is Dictionary):
@@ -1737,11 +1737,17 @@ func build_legacy_trial_config(design: ShipDesign) -> Dictionary:
 		player_slots.append(player_record.duplicate(true))
 		enemy_slots.append(stock_enemy.duplicate(true))
 	var arena_id := get_default_arena_id()
+	# A trial stages the submitted design against stock designs, so it resolves
+	# the arena's capital spawn rules exactly like a fleet battle does; otherwise
+	# a super-capital hull spawns inside the small-hull layout.
+	var trial_designs: Array = []
+	trial_designs.append_array(player_slots)
+	trial_designs.append_array(enemy_slots)
 	return {
 		"ok": true,
 		"mode_size": mode_size,
 		"arena_id": arena_id,
-		"arena": get_arena(arena_id),
+		"arena": arena_for_records(get_arena(arena_id), trial_designs),
 		"player_fleet_id": "",
 		"player_fleet_name": "%s Trial" % design.name,
 		"enemy_fleet_id": "",

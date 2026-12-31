@@ -112,6 +112,9 @@ var cutaway_depth: float = 0.0
 var cutaway_beyond_mode: String = "ghost"
 var network_overlay_enabled: bool = true
 var port_overlay_enabled: bool = true
+## The user's dry dock preference. It is kept as-is while the dock is
+## unavailable so a hull change restores the dock the user asked for; use
+## is_dry_dock_enabled() for the effective state.
 var dry_dock_enabled: bool = true
 ## A hull may declare that it has no orbital dry dock (presentation data). The
 ## dock rig, its adaptive fixture solver, and placement retraction are then
@@ -582,7 +585,9 @@ func _sync_layer_controls() -> void:
 		"markers": markers_visible,
 		"stress": stress_overlay_enabled,
 		"grid": grid_visible,
-		"dock": dry_dock_enabled
+		# The dock toggle shows the effective state: a hull without a dock keeps
+		# the preference (get_layer_state) but must not read as dock-on.
+		"dock": dry_dock_enabled and dry_dock_available
 	}
 	for key in toggle_values.keys():
 		if _layer_toggles.has(key):
@@ -1147,7 +1152,7 @@ func set_layer_state(state: Dictionary) -> void:
 	cutaway_depth = float(normalized.get("cutaway_depth", 0.0))
 	cutaway_beyond_mode = str(normalized.get("cutaway_beyond_mode", "ghost"))
 	if _dry_dock_host != null:
-		_dry_dock_host.visible = dry_dock_enabled
+		_dry_dock_host.visible = dry_dock_enabled and dry_dock_available
 	if _grid_root != null:
 		_grid_root.visible = grid_visible
 	_rebuild_visuals()
@@ -3847,13 +3852,17 @@ func set_dry_dock_available(value: bool) -> void:
 		return
 	dry_dock_available = value
 	if not value:
-		dry_dock_enabled = false
+		# Hide the rig and drop its solved state, but keep dry_dock_enabled: it
+		# is the user's preference, not this hull's state, so the dock comes
+		# back on a hull that has one.
 		_dry_dock_work_active = false
 		_dry_dock_result = {}
 		_dry_dock_plan_signature = ""
 		_has_dry_dock_bounds = false
 	if _dry_dock_host != null:
 		_dry_dock_host.visible = dry_dock_enabled and dry_dock_available
+	if dry_dock_available:
+		_rebuild_dry_dock_if_needed()
 	_sync_layer_controls()
 	_fit_camera_to_design()
 	_emit_layer_state_changed()
@@ -3862,17 +3871,20 @@ func is_dry_dock_available() -> bool:
 	return dry_dock_available
 
 ## Applies the hull record's `presentation` block: dock availability and
-## per-hull camera limits.
+## per-hull camera limits. Applied unconditionally so a hull without a
+## `presentation` block restores the shared dock camera settings.
 func apply_hull_presentation(hull: Dictionary) -> void:
 	var presentation: Dictionary = hull.get("presentation", {}) if hull.get("presentation", {}) is Dictionary else {}
 	var camera_overrides: Dictionary = presentation.get("camera", {}) if presentation.get("camera", {}) is Dictionary else {}
-	if _camera != null and not camera_overrides.is_empty():
+	if _camera != null:
 		_camera.apply_overrides(camera_overrides)
 	set_dry_dock_available(bool(presentation.get("dry_dock", true)))
+	_fit_camera_to_design()
 
 func set_dry_dock_enabled(value: bool) -> void:
 	if not dry_dock_available:
-		dry_dock_enabled = false
+		# This hull has no dock, so the toggle is a no-op; the preference stays
+		# as the user last set it for hulls that do.
 		if _dry_dock_host != null:
 			_dry_dock_host.visible = false
 		_sync_layer_controls()
