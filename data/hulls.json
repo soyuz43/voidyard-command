@@ -15,8 +15,19 @@
       "base_turn_rate": 52.0,
       "max_speed_cap": 30.0,
       "build_time": 16.0,
-      "dimensions": { "width": 3.0, "height": 0.9, "length": 6.2 },
-      "slots": { "reactor": 1, "engine": 2, "shield": 1, "weapon": 2, "armor": 1, "utility": 1 },
+      "dimensions": {
+        "width": 3.0,
+        "height": 0.9,
+        "length": 6.2
+      },
+      "slots": {
+        "reactor": 1,
+        "engine": 2,
+        "shield": 1,
+        "weapon": 2,
+        "armor": 1,
+        "utility": 1
+      },
       "default_loadout": {
         "reactor_0": "fusion_core",
         "engine_0": "ion_drive",
@@ -43,8 +54,19 @@
       "base_turn_rate": 34.0,
       "max_speed_cap": 24.0,
       "build_time": 40.0,
-      "dimensions": { "width": 5.6, "height": 1.6, "length": 11.2 },
-      "slots": { "reactor": 2, "engine": 2, "shield": 2, "weapon": 4, "armor": 2, "utility": 2 },
+      "dimensions": {
+        "width": 5.6,
+        "height": 1.6,
+        "length": 11.2
+      },
+      "slots": {
+        "reactor": 2,
+        "engine": 2,
+        "shield": 2,
+        "weapon": 4,
+        "armor": 2,
+        "utility": 2
+      },
       "default_loadout": {
         "reactor_0": "fusion_core",
         "reactor_1": "fusion_core",
@@ -77,8 +99,19 @@
       "base_turn_rate": 22.0,
       "max_speed_cap": 18.0,
       "build_time": 85.0,
-      "dimensions": { "width": 8.8, "height": 2.5, "length": 17.8 },
-      "slots": { "reactor": 3, "engine": 3, "shield": 3, "weapon": 6, "armor": 4, "utility": 3 },
+      "dimensions": {
+        "width": 8.8,
+        "height": 2.5,
+        "length": 17.8
+      },
+      "slots": {
+        "reactor": 3,
+        "engine": 3,
+        "shield": 3,
+        "weapon": 6,
+        "armor": 4,
+        "utility": 3
+      },
       "default_loadout": {
         "reactor_0": "fusion_core",
         "reactor_1": "fusion_core",
@@ -119,8 +152,19 @@
       "base_turn_rate": 14.0,
       "max_speed_cap": 14.0,
       "build_time": 140.0,
-      "dimensions": { "width": 20.0, "height": 6.0, "length": 40.0 },
-      "slots": { "reactor": 4, "engine": 3, "shield": 3, "weapon": 8, "armor": 6, "utility": 8 },
+      "dimensions": {
+        "width": 20.0,
+        "height": 6.0,
+        "length": 40.0
+      },
+      "slots": {
+        "reactor": 4,
+        "engine": 3,
+        "shield": 3,
+        "weapon": 8,
+        "armor": 6,
+        "utility": 8
+      },
       "default_loadout": {
         "reactor_0": "fusion_core",
         "reactor_1": "fusion_core",
@@ -154,6 +198,64 @@
         "utility_5": "vector_thrusters",
         "utility_6": "vent_hatch",
         "utility_7": "vent_hatch"
+      }
+    },
+    {
+      "id": "pennant_carrier",
+      "name": "Pennant-class Super-Carrier",
+      "default_name": "Pennant Fleet Carrier",
+      "role": "Super-capital carrier (layout only)",
+      "description": "A twin-flight-pod super-capital carrier: armored sensor prow, widened midbody citadel, port and starboard hangar pods, and a flat transom carrying the engine block. Carrier by layout only: no strike craft, docking, launch, or command-authority handoff systems exist.",
+      "base_cost": 40000,
+      "base_mass": 200,
+      "base_hull": 42000,
+      "base_armor": 48,
+      "crew_base": 140,
+      "crew_capacity": 900,
+      "base_turn_rate": 6.0,
+      "max_speed_cap": 9.0,
+      "build_time": 420.0,
+      "dimensions": {
+        "width": 74.0,
+        "height": 25.0,
+        "length": 198.0
+      },
+      "slots": {
+        "reactor": 3,
+        "engine": 4,
+        "shield": 2,
+        "weapon": 4,
+        "armor": 2,
+        "utility": 4
+      },
+      "default_loadout": {
+        "reactor_0": "fusion_core",
+        "reactor_1": "fusion_core",
+        "reactor_2": "antimatter_core",
+        "engine_0": "plasma_drive",
+        "engine_1": "plasma_drive",
+        "engine_2": "plasma_drive",
+        "engine_3": "plasma_drive",
+        "shield_0": "deflector_mk2",
+        "shield_1": "deflector_mk2",
+        "weapon_0": "rail_cannon",
+        "weapon_1": "rail_cannon",
+        "weapon_2": "plasma_battery",
+        "weapon_3": "plasma_battery",
+        "armor_0": "composite_plating",
+        "armor_1": "reactive_plating",
+        "utility_0": "targeting_uplink",
+        "utility_1": "sensor_array",
+        "utility_2": "damage_control",
+        "utility_3": "capacitor_bank"
+      },
+      "presentation": {
+        "dry_dock": false,
+        "camera": {
+          "max_distance": 560.0,
+          "max_ortho_size": 340.0,
+          "far": 1600.0
+        }
       }
     }
   ]

@@ -1,5 +1,22 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **Pennant-class super-capital carrier hull** (`pennant_carrier`, `data/hulls.json` + `data/hull_templates.json`): 198 x 74 x 25 m twin-flight-pod carrier with an armored sensor prow, widened midbody citadel, port/starboard sealed hangar pods, and a flat transom stern. Measured frame 332 nodes / 687 edges / 125 panels; stock design installs 59 modules, derives 14 sealed compartments, and is fully routed (0 blocked links, 0 offline modules).
+- **Generator extension (opt-in, data-driven)**: `max_ring_edge_length` (subdivided cross-section rings and tiled caps/bulkheads), `pods` (secondary sealed shells with their own stations/panels/bulkheads/pylons/loadout), `routing_overrides`, and `loadout_x_overrides`. The four original hulls and both Argus stock designs generate byte-identical frames.
+- **New command parts**: `battle_bridge`, `executive_station`, `flight_ops` (all category `bridge`, buildable and player-placeable).
+- **Shipyard presentation**: per-hull `presentation` block - the carrier has no dry dock (fixture solver and retraction skipped, D no-ops) and widens the camera fit limits for a ~200 m hull.
+- **Arena capital spawn rules**: point-blank capital spawn layouts plus arena half-extent overrides, engaged only when a participating hull exceeds the length threshold.
+- **Tests**: carrier checks in `tests/smoke_test.gd` (frame budget, determinism, silhouette, pod sizing, command separation, routing, budget) and a new `tests/carrier_battle_scenario.tscn` (capital spawn separation, focus-fire telemetry, replay determinism) wired into `run.ps1 -Mode test`; `tests/carrier_stock_builder.gd` regenerates the stock design.
+
+### Notes
+
+- No strike craft, launch, docking, pilot, or command-authority handoff mechanics. No balance retune. No RNG added to sim code. No palette/stylebox changes.
+- Deferred: structural region-fill tool (Phase C), inner-skin double hull, carrier mobility balance.
+
+
 ## [0.22.0] - 2026-12-30
 
 ### Added

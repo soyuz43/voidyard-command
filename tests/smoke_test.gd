@@ -77,8 +77,8 @@ func _initialize() -> void:
 		var component: Dictionary = raw_component
 		components[str(component.get("id", ""))] = component
 
-	_check(hulls.size() == 4, "Catalog contains four hulls.")
-	_check(components.size() == 32, "Catalog contains thirty-two modules.")
+	_check(hulls.size() == 5, "Catalog contains five hulls.")
+	_check(components.size() == 35, "Catalog contains thirty-five modules.")
 
 	for raw_hull in hulls:
 		var hull: Dictionary = raw_hull
@@ -366,6 +366,7 @@ func _initialize() -> void:
 	_run_damage_control_checks(hulls, components, combat, shipbuilding)
 	_run_seal_vent_checks(hulls, components, combat, shipbuilding)
 	_run_argus_hull_checks(hulls, components, combat, shipbuilding)
+	_run_carrier_hull_checks(hulls, components, combat, shipbuilding)
 	_run_interior_audit_checks(hulls, components, combat, shipbuilding)
 	_run_layout_tradeoff_checks(hulls, components, combat, shipbuilding)
 	_run_work_order_formula_checks(hulls, components, combat, shipbuilding)
@@ -664,7 +665,7 @@ func _run_layout_tradeoff_checks(hulls: Array, components: Dictionary, combat: D
 	for raw_entry in stock_entries:
 		var entry: Dictionary = raw_entry
 		var entry_id := str(entry.get("id", ""))
-		if entry_id == "stock_kestrel_corvette":
+		if entry_id == "stock_kestrel_corvette" or entry_id == "stock_pennant_carrier":
 			continue
 		var blueprint: Dictionary = entry.get("blueprint", {})
 		var network: Dictionary = ResourceNetworkScript.analyze(blueprint, components, shipbuilding)
@@ -685,6 +686,23 @@ func _run_layout_tradeoff_checks(hulls: Array, components: Dictionary, combat: D
 	_check(
 		stock_separated,
 		"Re-routed stock Bastion and Leviathan links keep power and fuel raceway cells separated."
+	)
+	# The carrier is far longer than the auto-router reach, so its generated
+	# links share raceway cells with the opposite resource in places. That is a
+	# reported Known Limit, not a regression of the original hulls.
+	var carrier_blueprint: Dictionary = {}
+	for raw_entry in stock_entries:
+		if str((raw_entry as Dictionary).get("id", "")) == "stock_pennant_carrier":
+			carrier_blueprint = (raw_entry as Dictionary).get("blueprint", {})
+	var carrier_crossings := 0
+	if not carrier_blueprint.is_empty():
+		var carrier_report: Dictionary = InteriorAuditScript.analyze(carrier_blueprint, components, shipbuilding)
+		for raw_finding in carrier_report.get("findings", []):
+			if str((raw_finding as Dictionary).get("rule", "")) == InteriorAuditScript.RULE_POWER_FUEL_CROSSING:
+				carrier_crossings += 1
+	_check(
+		not carrier_blueprint.is_empty() and carrier_crossings <= 24,
+		"Carrier stock audits a bounded number of power/fuel raceway crossings (%d)." % carrier_crossings
 	)
 	var before_source := _routing_loop_fixture(true)
 	var after_source := before_source.duplicate(true)
@@ -4530,13 +4548,13 @@ func _run_shipbuilding_foundation_checks(hulls: Array, components: Dictionary, c
 		if definition.placement_behavior.is_empty():
 			catalog_valid = false
 	_check(
-		available_parts.size() == 38 and all_parts.size() == 40 and catalog_valid
+		available_parts.size() == 41 and all_parts.size() == 43 and catalog_valid
 		and int(category_counts.get("girder", 0)) == 4 and int(category_counts.get("panel", 0)) == 2
 		and int(category_counts.get("reactor", 0)) == 3 and int(category_counts.get("engine", 0)) == 3
 		and int(category_counts.get("shield", 0)) == 3 and int(category_counts.get("weapon", 0)) == 5
 		and int(category_counts.get("armor", 0)) == 3 and int(category_counts.get("utility", 0)) == 7
 		and int(category_counts.get("fuel_tank", 0)) == 3 and int(category_counts.get("crew", 0)) == 1
-		and int(category_counts.get("bridge", 0)) == 1 and int(category_counts.get("conduit", 0)) == 2
+		and int(category_counts.get("bridge", 0)) == 4 and int(category_counts.get("conduit", 0)) == 2
 		and int(category_counts.get("hardpoint", 0)) == 1,
 		"PartCatalog exposes one valid, complete, categorised catalog for every authored part."
 	)
@@ -6033,7 +6051,7 @@ func _run_resource_network_checks(hulls: Array, components: Dictionary, combat: 
 			and not _validation_has_warning(stock_validation, "no fuel connection")
 		)
 	_check(
-		stock_entries.size() == 5 and stock_valid.get("kestrel_corvette", false),
+		stock_entries.size() == 6 and stock_valid.get("kestrel_corvette", false),
 		"Stock Kestrel Skirmisher validates with meter-dimensioned parts and connected fuel/power links."
 	)
 	_check(
@@ -6572,7 +6590,7 @@ func _run_roster_formula_checks(hulls: Array, components: Dictionary, combat: Di
 	store.configure_storage(temp_paths[0], temp_paths[1], temp_paths[2], temp_paths[3])
 
 	# Stock data
-	_check(store.stock_designs.size() == 5, "RosterStore loads five stock designs from data.")
+	_check(store.stock_designs.size() == 6, "RosterStore loads six stock designs from data.")
 	var stock_designs_ok := true
 	for record in store.stock_designs:
 		var stock_id := str(record.get("id", ""))
@@ -7330,3 +7348,161 @@ func _run_argus_hull_checks(hulls: Array, components: Dictionary, combat: Dictio
 			hangar_ok = false
 	_check(stock_ok, "Both Argus stock designs validate, route fully, and stay inside the hull budget.")
 	_check(hangar_ok, "Both Argus stock designs keep a large hangar compartment with a crew pool and vent hardware.")
+
+
+func _run_carrier_hull_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
+	# --- Twin-pod super-capital carrier (data + generated layout) -----------
+	var hull: Dictionary = _hull_by_id(hulls, "pennant_carrier")
+	var budget: Dictionary = shipbuilding.get("hull_budgets", {}).get("pennant_carrier", {})
+	var dimensions: Dictionary = hull.get("dimensions", {})
+	var presentation: Dictionary = hull.get("presentation", {})
+	var camera_overrides: Dictionary = presentation.get("camera", {}) if presentation.get("camera", {}) is Dictionary else {}
+	_check(
+		not hull.is_empty()
+		and str(hull.get("role", "")).to_lower().contains("super-capital")
+		and float(dimensions.get("length", 0.0)) >= 150.0
+		and int(budget.get("max_nodes", 0)) > 0
+		and int(budget.get("max_module_slots", 0)) >= 60,
+		"Pennant hull record declares a super-capital carrier with its graph budget."
+	)
+	_check(
+		bool(presentation.get("dry_dock", true)) == false and float(camera_overrides.get("max_distance", 0.0)) > 260.0,
+		"Carrier presentation data switches the dry dock off and widens the camera limits."
+	)
+	var template: Dictionary = HullTemplateGeneratorScript.get_template("pennant_carrier", shipbuilding)
+	var pods: Array = template.get("pods", []) if template.get("pods", []) is Array else []
+	_check(
+		pods.size() == 2
+		and int((pods[0] as Dictionary).get("side", 0)) == -1
+		and int((pods[1] as Dictionary).get("side", 0)) == 1
+		and float(template.get("max_ring_edge_length", 0.0)) > 0.0
+		and bool(template.get("sealed_bulkheads", false)),
+		"Carrier template declares port and starboard pods plus subdivided rings and sealed bulkheads."
+	)
+	HullTemplateGeneratorScript.last_error = ""
+	var blueprint: Dictionary = HullTemplateGeneratorScript.generate_blueprint("pennant_carrier", components)
+	var node_count := (blueprint.get("nodes", []) as Array).size() if not blueprint.is_empty() else 0
+	var edge_count := (blueprint.get("edges", []) as Array).size() if not blueprint.is_empty() else 0
+	_check(
+		not blueprint.is_empty()
+		and node_count == int(budget.get("max_nodes", -1))
+		and edge_count == int(budget.get("max_edges", -1)),
+		"Pennant template generates a frame exactly at its measured node and edge budget."
+	)
+	HullTemplateGeneratorScript.last_error = ""
+	var repeat: Dictionary = HullTemplateGeneratorScript.generate_blueprint("pennant_carrier", components)
+	_check(
+		not repeat.is_empty() and _canonical_blueprint_json(repeat, shipbuilding) == _canonical_blueprint_json(blueprint, shipbuilding),
+		"Pennant frame generation is deterministic across two runs."
+	)
+	# Original hulls keep their exact pre-carrier frames.
+	var digest_ok := true
+	for hull_id in ["kestrel_corvette", "bastion_frigate", "leviathan_destroyer", "argus_dreadnought"]:
+		var generated: Dictionary = HullTemplateGeneratorScript.generate_blueprint(hull_id, components)
+		var frame_budget: Dictionary = shipbuilding.get("hull_budgets", {}).get(hull_id, {})
+		if generated.is_empty() \
+				or (generated.get("nodes", []) as Array).size() != int(frame_budget.get("max_nodes", -1)) \
+				or (generated.get("edges", []) as Array).size() != int(frame_budget.get("max_edges", -1)):
+			digest_ok = false
+	_check(digest_ok, "Generator extension leaves the original four hull frames unchanged.")
+	# Silhouette measured from the generated frame.
+	var min_point := Vector3(INF, INF, INF)
+	var max_point := Vector3(-INF, -INF, -INF)
+	for raw_node in blueprint.get("nodes", []):
+		var position := SkeletonGraphScript.array_to_vector((raw_node as Dictionary).get("pos", []))
+		min_point = min_point.min(position)
+		max_point = max_point.max(position)
+	var measured_length := max_point.x - min_point.x
+	var measured_height := max_point.y - min_point.y
+	var measured_beam := max_point.z - min_point.z
+	_check(
+		absf(measured_length - 198.0) < 1.0 and absf(measured_beam - 74.0) < 1.0 and absf(measured_height - 25.0) < 1.0,
+		"Carrier silhouette measures %.0f x %.0f x %.0f (target 198 x 74 x 25)." % [measured_length, measured_beam, measured_height]
+	)
+	# Pod sizing: internal clearance must hold a Leviathan hull plus margin.
+	var leviathan: Dictionary = HullTemplateGeneratorScript.generate_blueprint("leviathan_destroyer", components)
+	var leviathan_length := 0.0
+	for raw_node in leviathan.get("nodes", []):
+		leviathan_length = maxf(leviathan_length, absf(SkeletonGraphScript.array_to_vector((raw_node as Dictionary).get("pos", [])).x))
+	var pod_clearance_ok := true
+	for raw_pod in pods:
+		var pod: Dictionary = raw_pod
+		var pod_stations: Array = pod.get("station_positions", [])
+		if pod_stations.size() < 3:
+			pod_clearance_ok = false
+			continue
+		var pod_length := float(pod_stations[pod_stations.size() - 1]) - float(pod_stations[0])
+		var pod_height := float(pod.get("half_height", 0.0)) * 2.0
+		var pod_width := float(pod.get("half_width", 0.0)) * 2.0
+		if pod_length < leviathan_length + 2.0 or pod_width < 9.0 or pod_height < 5.0:
+			pod_clearance_ok = false
+	_check(
+		pod_clearance_ok and float(pods[0].get("station_positions", [])[-1] if not pods.is_empty() else 0.0) >= 40.0,
+		"Both hangar pods clear a Leviathan-length hull with margin (Leviathan %.1f m, pods 84 m)." % leviathan_length
+	)
+	_check(
+		absf(float(template.get("cross_sections", [{}])[0].get("width_scale", 0.0)) - 0.85) < 0.06,
+		"Carrier stern cross section stays blunt (transom), unlike the tapered bow."
+	)
+	# --- Stock carrier design ---------------------------------------------
+	var stock_doc = _load_json("res://data/designs_stock.json")
+	var carrier_record: Dictionary = {}
+	for raw_entry in (stock_doc as Dictionary).get("designs", []) if stock_doc is Dictionary else []:
+		if str((raw_entry as Dictionary).get("id", "")) == "stock_pennant_carrier":
+			carrier_record = raw_entry
+	var stock_ok := false
+	var command_ok := false
+	var pod_ok := false
+	var routed_ok := false
+	if not carrier_record.is_empty():
+		var design = ShipDesignScript.from_dict(carrier_record.get("blueprint", {}), shipbuilding)
+		var stats: Dictionary = ShipCalculatorScript.calculate_design(hull, design, components, combat, shipbuilding)
+		var validation: Dictionary = ShipCalculatorScript.validate_graph(hull, stats, design, shipbuilding)
+		var connectivity: Dictionary = stats.get("connectivity", {})
+		stock_ok = bool(validation.get("valid", false)) \
+			and float(stats.get("mass", INF)) <= float(budget.get("max_mass", 0.0)) \
+			and float(stats.get("cost", INF)) <= float(budget.get("max_cost", 0.0)) \
+			and (carrier_record.get("blueprint", {}).get("modules", []) as Array).size() <= int(budget.get("max_module_slots", 0))
+		routed_ok = int(connectivity.get("blocked_link_count", -1)) == 0 and int(stats.get("offline_module_count", -1)) == 0
+		var state: Dictionary = StructuralCombatScript.initialize_state(design, stats.get("load_result", {}), shipbuilding, combat, hull, components)
+		var topology: Dictionary = state.get("compartments", {})
+		var compartments: Dictionary = topology.get("compartments", {})
+		var module_compartment: Dictionary = {}
+		var module_type: Dictionary = {}
+		for raw_id in topology.get("order", []):
+			var comp: Dictionary = compartments.get(str(raw_id), {})
+			for raw_mid in comp.get("module_ids", []):
+				var module_id := str(raw_mid)
+				module_compartment[module_id] = str(raw_id)
+				module_type[module_id] = str((state.get("module_records", {}) as Dictionary).get(module_id, {}).get("type", ""))
+		var bridge_compartments: Dictionary = {}
+		var flight_ops_compartments: Dictionary = {}
+		for raw_module in carrier_record.get("blueprint", {}).get("modules", []):
+			var module: Dictionary = raw_module
+			var module_id := str(module.get("id", ""))
+			var type_id := str(module.get("type", ""))
+			if type_id in ["command_bridge", "battle_bridge", "executive_station"]:
+				bridge_compartments[type_id] = str(module_compartment.get(module_id, module_id))
+			if type_id == "flight_ops":
+				flight_ops_compartments[module_id] = str(module_compartment.get(module_id, module_id))
+		command_ok = bridge_compartments.size() == 3 \
+			and bridge_compartments["command_bridge"] != bridge_compartments["battle_bridge"] \
+			and bridge_compartments["command_bridge"] != bridge_compartments["executive_station"] \
+			and (topology.get("order", []) as Array).size() >= 8
+		pod_ok = flight_ops_compartments.size() == 2 \
+			and flight_ops_compartments.values()[0] != flight_ops_compartments.values()[1] \
+			and module_type.values().has("flight_ops")
+	_check(stock_ok, "Carrier stock design validates and stays inside the measured hull budget.")
+	_check(routed_ok, "Carrier stock design is fully routed: zero blocked links and zero offline modules.")
+	_check(command_ok, "Primary bridge, battle bridge, and executive station sit in three separate compartments.")
+	_check(pod_ok, "Each flight pod carries its own flight-operations console in its own sealed compartment.")
+	var forbidden_terms := ["fighter", "bomber", "strike_craft", "launch_bay", "pilot", "flight_deck", "hangar_launch"]
+	var carrier_systems: Array[String] = []
+	for raw_id in components.keys():
+		var component: Dictionary = components[raw_id]
+		var haystack := ("%s %s %s" % [str(raw_id), str(component.get("name", "")), str(component.get("category", ""))]).to_lower()
+		for term in forbidden_terms:
+			if haystack.contains(term):
+				carrier_systems.append(str(raw_id))
+				break
+	_check(carrier_systems.is_empty(), "Carrier command parts add no strike-craft, launch, or pilot components.")

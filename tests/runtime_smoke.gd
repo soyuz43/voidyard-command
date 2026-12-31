@@ -50,8 +50,8 @@ func _run() -> void:
 	await get_tree().process_frame
 	await get_tree().process_frame
 	_check(main._current_screen != null and main._current_screen.has_method("_on_battle_pressed"), "Main opens the shipyard.")
-	_check(Catalog.hull_order.size() == 4, "Catalog autoload loaded four hulls.")
-	_check(Catalog.components.size() == 32, "Catalog autoload loaded thirty-two modules.")
+	_check(Catalog.hull_order.size() == 5, "Catalog autoload loaded five hulls.")
+	_check(Catalog.components.size() == 35, "Catalog autoload loaded thirty-five modules.")
 	var shipyard = main._current_screen
 	_check(shipyard._design != null, "Shipyard selects a starting design.")
 	shipyard._select_hull("bastion_frigate")
@@ -2168,8 +2168,8 @@ func _run_test_sortie_routing_checks(main, player_id: String, enemy_id: String, 
 	_check(
 		enemy_ids.has("stock_kestrel_corvette") and enemy_ids.has("stock_bastion_frigate")
 		and enemy_ids.has("stock_leviathan_destroyer") and enemy_ids.has("stock_argus_carrier")
-		and enemy_ids.has("stock_argus_siege") and enemy_ids.has("dummy")
-		and enemy_options.size() == 6 and stock_options_ok,
+		and enemy_ids.has("stock_argus_siege") and enemy_ids.has("stock_pennant_carrier") and enemy_ids.has("dummy")
+		and enemy_options.size() == 7 and stock_options_ok,
 		"Test Sortie enemy list offers every stock design plus a passive Dummy Target."
 	)
 	var rejected_user_enemy: Dictionary = RosterStore.build_test_sortie_config(player_id, player_id)
@@ -3707,14 +3707,14 @@ func _run_seal_unseal_runtime_checks() -> void:
 		"Seal then unseal restores gas exchange links and crew/DC transit routing through the section.")
 
 func _run_hull_generator_runtime_checks() -> void:
-	var hull_ids := ["kestrel_corvette", "bastion_frigate", "leviathan_destroyer", "argus_dreadnought"]
+	var hull_ids := ["kestrel_corvette", "bastion_frigate", "leviathan_destroyer", "argus_dreadnought", "pennant_carrier"]
 	var templates: Dictionary = HullTemplateGeneratorScript.load_templates(Catalog.shipbuilding)
 	var parsed_file = JSON.parse_string(FileAccess.get_file_as_string(HullTemplateGeneratorScript.TEMPLATES_PATH))
 	_check(
 		typeof(parsed_file) == TYPE_DICTIONARY
 		and int((parsed_file as Dictionary).get("schema_version", 0)) == HullTemplateGeneratorScript.SCHEMA_VERSION
 		and templates.size() == hull_ids.size(),
-		"Hull templates load at the supported schema version with all four stock hulls."
+		"Hull templates load at the supported schema version with all five stock hulls."
 	)
 	var required_fields: Array[String] = []
 	for raw_required in HullTemplateGeneratorScript.TEMPLATE_FIELDS:
@@ -3793,10 +3793,12 @@ func _run_hull_generator_runtime_checks() -> void:
 		var geometry_validation: Dictionary = HullTemplateGeneratorScript.validate_blueprint_geometry(first, template, Catalog.components, Catalog.shipbuilding)
 		var shell_validation: Dictionary = geometry_validation.get("shell", {})
 		var module_validation: Dictionary = geometry_validation.get("modules", {})
+		var template_pods: Array = template.get("pods", []) if template.get("pods", []) is Array else []
 		_check(
 			bool(geometry_validation.get("valid", false))
-			and actual_shell_panels == expected_shell_panels
-			and int(shell_validation.get("covered_intervals", 0)) == expected_shell_panels
+			and actual_shell_panels == int(shell_validation.get("shell_panels", -1))
+			and (not template_pods.is_empty() or actual_shell_panels == expected_shell_panels)
+			and int(shell_validation.get("covered_intervals", 0)) >= expected_shell_panels
 			and int(shell_validation.get("closed_sections", 0)) >= 3
 			and int(shell_validation.get("internal_rails", 0)) >= maxi(station_count - 1, 2)
 			and int(shell_validation.get("rack_rails", 0)) >= 2,
@@ -3817,13 +3819,35 @@ func _run_hull_generator_runtime_checks() -> void:
 		var hull_center_x := (float(station_positions[0]) + float(station_positions[station_positions.size() - 1])) * 0.5
 		var combat_hull_center := PanelSystemScript.graph_to_combat_vector(Vector3(hull_center_x, 0.0, 0.0))
 		var compiled_normals_outward := not panel_metrics.is_empty()
+		# A hull with pods is several closed shells, so outwardness is measured
+		# against the centre of the shell the panel belongs to.
+		var max_width_scale := 0.0
+		for raw_section in template.get("cross_sections", []):
+			max_width_scale = maxf(max_width_scale, float((raw_section as Dictionary).get("width_scale", 1.0)))
+		var main_half_width := float(template.get("shell_half_width", 0.0)) * max_width_scale
+		var shell_centers: Array[Vector3] = [combat_hull_center]
+		var shell_extents: Array[float] = [main_half_width + 0.5]
+		for raw_pod in template_pods:
+			var pod: Dictionary = raw_pod
+			var pod_half_width := float(pod.get("half_width", 0.0))
+			var pod_z := float(int(pod.get("side", 1))) * (main_half_width + float(pod.get("gap", 0.0)) + pod_half_width)
+			shell_centers.append(PanelSystemScript.graph_to_combat_vector(Vector3(hull_center_x, 0.0, pod_z)))
+			shell_extents.append(pod_half_width + 0.5)
 		for raw_panel in first.get("panels", []):
 			if not (raw_panel is Dictionary) or not bool((raw_panel as Dictionary).get("shell", false)):
 				continue
 			var metric: Dictionary = panel_metrics.get(str((raw_panel as Dictionary).get("id", "")), {})
 			var normal: Vector3 = metric.get("normal", Vector3.ZERO)
 			var center: Vector3 = metric.get("center", Vector3.ZERO)
-			if metric.is_empty() or normal.length_squared() <= 0.000001 or normal.dot(center - combat_hull_center) <= 0.0:
+			if metric.is_empty() or normal.length_squared() <= 0.000001:
+				compiled_normals_outward = false
+				continue
+			var shell_center := combat_hull_center
+			for shell_index in range(shell_centers.size()):
+				if absf(center.x - (shell_centers[shell_index] as Vector3).x) <= float(shell_extents[shell_index]):
+					shell_center = shell_centers[shell_index]
+					break
+			if normal.dot(center - shell_center) <= 0.0:
 				compiled_normals_outward = false
 		_check(
 			compiled_normals_outward,
@@ -4382,7 +4406,7 @@ func _run_shipyard_foundation_runtime_checks(shipyard, editor: ShipyardEditor) -
 	var undo_before := editor._command_stack.undo_depth()
 
 	var catalog_entries: Array[PartDefinition] = Catalog.get_part_definitions(false)
-	var tray_keys_ok: bool = shipyard._parts_tray_buttons.size() == catalog_entries.size() and catalog_entries.size() == 38
+	var tray_keys_ok: bool = shipyard._parts_tray_buttons.size() == catalog_entries.size() and catalog_entries.size() == 41
 	var catalog_selection_ok := true
 	var selection_cancel_ok := true
 	var catalog_errors: Array[String] = []

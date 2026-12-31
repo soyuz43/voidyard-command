@@ -254,6 +254,88 @@ The first playable objective loop, blending the fleet-command pressure of an Emp
 & "E:\Video_Games\Godot_4.7.2\Godot_v4.7.2-stable_win64.exe" --path . res://tests/seal_vent_gui_verification.tscn
 ```
 
+## Super-Capital Carrier Hull (Pennant class)
+
+`pennant_carrier` is a new **twin-flight-pod super-capital carrier** class. It is
+original IP: function-first geometry only, no named or inscribed reference, no
+alligator-head bow, no bone/ribbed surface treatment, no new palette tokens, no
+meshes.
+
+### Silhouette (measured from the generated frame)
+
+| Feature | Detail |
+| --- | --- |
+| Length | 198 m (13 stations at 16.5 m) |
+| Beam | 74 m (midbody 34 m + 6 m pylons + two 14 m pods) |
+| Height | 25 m |
+| Bow | Narrowed, windowless armored sensor prow (`width_scale 0.50`) |
+| Midbody | Widened beam around the vitals (citadel) |
+| Stern | Flat transom (`width_scale 0.85`), not a tapered point; engines on the transom, thrust axis on the hull centreline |
+| Flight pods | Port + starboard, 84 m x 14 m x 10 m each, sealed hangar compartments on pylon edges |
+| Flight ops | One `flight_ops` console, a crew pool, and two emergency vent hatches per pod |
+
+**Scale rationale.** The carrier is ~200 m in the game's compressed units. That
+is ~5x the Argus hull record's advertised length and ~6.6x the Argus generated
+frame, and ~14x a Leviathan. It is *not* a true-scale capital: proportions are
+translated, meters are not. The pods clear a Leviathan-length hull (14.3 m
+generated) with a large margin; that is a sizing constraint only - docking is
+not implemented.
+
+### Generator extension (data-driven, opt-in)
+
+`HullTemplateGenerator` gained two additive, opt-in blocks. Hulls without them
+generate byte-identical frames (verified by digest against the pre-change
+baseline for all four original hulls and both Argus stock designs).
+
+- `max_ring_edge_length` - subdivides each cross-section side so no ring edge
+  exceeds the construction limit. The crown and side mids always land exactly on
+  a chain node; caps and bulkheads are split into one transverse panel per
+  segment so they still tile the whole cross section.
+- `pods` - a secondary sealed shell with its own stations, panels, bulkheads,
+  decks, pylon edges, and module loadout, built by the same ring/rail/panel
+  code as the main hull.
+- `routing_overrides` - per-hull auto-route reach and channel search radius
+  (generation only) so a 198 m hull can be fully routed.
+- `loadout_x_overrides` - per-loadout-entry preferred station, used to split
+  reactors and damage-control coordinators across separate compartments.
+
+### Hull budget (measured)
+
+| Budget | Value |
+| --- | --- |
+| `max_nodes` / `max_edges` | 332 / 687 (exact frame) |
+| `max_module_slots` | 80 (stock design installs 59) |
+| `max_mass` / `max_cost` | 130,000 t / 300,000 (stock 96,840 t / 233,094) |
+| Structure cells | ~28,400 (routing cap 120,000) |
+| Compartments | 14 derived in battle |
+
+### Command and survivability
+
+All command parts are ordinary catalog parts and are player-placeable; nothing
+is hardcoded. `command_bridge`, the new `battle_bridge` (secondary conn), and
+the new `executive_station` (XO) are steered by template data into **three
+physically separate compartments**; each pod carries a `flight_ops` console.
+Reactors are split across five compartments, the two damage-control
+coordinators are separated, and sealed bulkheads seal every bay. Command-authority
+handoff is explicitly **deferred** - the parts exist so the redundancy is
+buildable, not because a handoff mechanic exists.
+
+### Shipyard presentation
+
+The carrier declares `presentation.dry_dock = false` in `data/hulls.json`. The
+dock rig, its adaptive fixture solver, and placement retraction are skipped for
+it and the D toggle no-ops; the orbital environment and planet stay. Its
+`presentation.camera` block widens `max_distance`, `max_ortho_size`, and `far`
+so the ship-only fit can frame ~200 m. Other hulls keep the dock unchanged.
+
+### Arena
+
+Weapon ranges (68-128 m) are shorter than the hull, so `data/arenas.json`
+carries `capital_spawn_rules`: when any participating hull is longer than the
+threshold, the arena swaps to capital spawn layouts that stage the hulls at a
+point-blank standoff with no spawn overlap at 1v1 to 4v4, and widens the arena
+half extents. Every other hull is unaffected.
+
 ## Tests
 
 ```powershell
@@ -310,6 +392,14 @@ The heavy focus-fire keel window remains unchanged (21.22 s steel / 13.25 s alum
 - Balance/pacing values and the dry dock fixture rig are initial approximations for iteration. One arena (`Derelict Reach`) with data-driven spawn layouts exists.
 - The dry dock is a fixed deterministic primitive rig with kinematic fixtures; poses are solver outputs, not physics bodies, and never alter blueprints/stats/combat.
 - Windowed harnesses are scripted verification passes; human playtesting is still needed for feel.
+
+- **Pennant super-capital carrier**: layout only. No strike craft, launch, docking, pilot, or command-authority handoff mechanics exist. Career construction presentation for a hull this size is deferred.
+- **Carrier mobility**: the existing thrust-to-mass speed model scales with hull mass (skin area grows with the square of length) while thrust scales with engine count, so the stock carrier measures ~0.21 u/s and reports "Low thrust-to-mass ratio". This needs a balance pass (mass-independent or hull-class speed term); no balance value was retuned here.
+- **Carrier build warnings** (measured, non-blocking): off-axis thrust torque ~225 (engines sit on the transom centreline; the residual comes from module placement), 4 overstressed i-beam girders, shared fuel trunks, and bounded power/fuel raceway crossings in the auto-routed links.
+- **Carrier auto-routing** uses a per-hull `routing_overrides` block at generation time only. Manual/auto routing of edited carrier designs in the shipyard still uses the global routing limits.
+- **Double hull**: the citadel is expressed as widening, armored plating modules, and sealed bulkhead isolation plus redundancy - a second inner skin is not generated.
+- **Structural region-fill tool**: deferred to a later session; not implemented.
+- **Compartment resolution** for a 198 m hull falls back to a coarse cell size inside the 4096-cell cap; the grid margin now scales with the resolved cell size so at least one exterior layer always exists.
 
 ## Changelog
 

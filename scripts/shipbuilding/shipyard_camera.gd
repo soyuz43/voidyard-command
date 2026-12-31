@@ -42,6 +42,17 @@ func configure(settings: Dictionary) -> void:
 	set_preset("hero")
 	_connect_viewport()
 
+## Merges per-hull camera limits (max distance, ortho size, far plane) over the
+## shared dock camera settings, so a hull that is too large for the dock camera
+## can still be framed without touching the other hulls.
+func apply_overrides(overrides: Dictionary) -> void:
+	if overrides.is_empty():
+		return
+	var settings := _settings.duplicate(true)
+	for raw_key in overrides.keys():
+		settings[str(raw_key)] = overrides[raw_key]
+	configure(settings)
+
 func _connect_viewport() -> void:
 	if _viewport_connected or not is_inside_tree() or get_viewport() == null:
 		return

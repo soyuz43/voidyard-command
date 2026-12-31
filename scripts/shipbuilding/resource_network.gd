@@ -1230,6 +1230,11 @@ static func _nearest_channel_cell(point: Vector3, cells: Dictionary, grid_unit: 
 	var best_distance := INF
 	var found := false
 	for radius in range(max_radius_cells + 1):
+		# A cell on Chebyshev shell r sits at least (r - 0.5) * grid_unit from the
+		# query point, so once that lower bound exceeds the best distance already
+		# found no later shell can hold a closer cell.
+		if found and (float(radius) - 0.5) * grid_unit > best_distance + EPSILON:
+			break
 		for x in range(-radius, radius + 1):
 			for y in range(-radius, radius + 1):
 				for z in range(-radius, radius + 1):

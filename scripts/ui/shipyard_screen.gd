@@ -1197,6 +1197,7 @@ func _apply_design_model(model: ShipDesign, is_stock: bool, design_id: String, h
 	_name_edit.text = _design.name
 	_syncing_ui = false
 	_editor.set_read_only(is_stock)
+	_editor.apply_hull_presentation(Catalog.get_hull(str(_design.hull_class)) if _design != null else {})
 	_editor.set_design(_design)
 	_apply_view_preferences(_design != null and bool(_design.volumetric))
 	_editor.mark_saved()
@@ -2623,6 +2624,9 @@ func _on_fit_camera_pressed() -> void:
 
 func _on_dry_dock_pressed() -> void:
 	if _editor == null:
+		return
+	if not _editor.is_dry_dock_available():
+		_status_label.text = "This hull class has no dry dock."
 		return
 	_editor.toggle_dry_dock()
 	_sync_dry_dock_button()

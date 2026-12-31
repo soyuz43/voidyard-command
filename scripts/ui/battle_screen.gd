@@ -147,6 +147,7 @@ func _ready() -> void:
 	_max_ticks_per_frame = maxi(int(_simulation_config.get("max_ticks_per_frame", 0)), 1)
 	_arena_half_x = float(_simulation_config.get("arena_half_x", 0.0))
 	_arena_half_z = float(_simulation_config.get("arena_half_z", 0.0))
+
 	_grid_step = maxf(float(_simulation_config.get("arena_grid_step", 0.0)), 1.0)
 	_rng.seed = int(_simulation_config.get("rng_seed", 0))
 	telemetry.configure(_combat_config.get("structural", {}))
@@ -346,6 +347,12 @@ func _setup_environment() -> void:
 	_world.add_child(light)
 
 func _setup_arena() -> void:
+	# Arenas may override the simulation half extents (capital spawn rules do),
+	# so a super-capital hull is not staged inside the default engagement box.
+	if _arena_data.has("half_x") and float(_arena_data.get("half_x", 0.0)) > 0.0:
+		_arena_half_x = float(_arena_data.get("half_x", 0.0))
+	if _arena_data.has("half_z") and float(_arena_data.get("half_z", 0.0)) > 0.0:
+		_arena_half_z = float(_arena_data.get("half_z", 0.0))
 	var plane_mesh := PlaneMesh.new()
 	plane_mesh.size = Vector2(_arena_half_x * 2.0, _arena_half_z * 2.0)
 	var plane_material := StandardMaterial3D.new()

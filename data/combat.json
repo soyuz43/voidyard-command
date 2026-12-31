@@ -7,9 +7,21 @@
         "hold_seconds": 60,
         "command_module_type": "command_bridge",
         "waves": [
-          {"at_seconds": 0.0, "count": 1, "label": "Raider Vanguard"},
-          {"at_seconds": 18.0, "count": 1, "label": "Raider Second Wave"},
-          {"at_seconds": 38.0, "count": 2, "label": "Raider Final Push"}
+          {
+            "at_seconds": 0.0,
+            "count": 1,
+            "label": "Raider Vanguard"
+          },
+          {
+            "at_seconds": 18.0,
+            "count": 1,
+            "label": "Raider Second Wave"
+          },
+          {
+            "at_seconds": 38.0,
+            "count": 2,
+            "label": "Raider Final Push"
+          }
         ]
       }
     }
@@ -445,7 +457,10 @@
     "oxygen": {
       "habitable_fraction": 0.21,
       "inert_fraction": 0.0,
-      "habitable_seed_categories": ["crew", "bridge"],
+      "habitable_seed_categories": [
+        "crew",
+        "bridge"
+      ],
       "min_pressure_kpa": 5.0
     },
     "fire": {
@@ -478,7 +493,11 @@
     },
     "response": {
       "max_concurrent_jobs": 1,
-      "priority_order": ["fire", "fuel_release", "link_rupture"],
+      "priority_order": [
+        "fire",
+        "fuel_release",
+        "link_rupture"
+      ],
       "job_duration_seconds": 0.75,
       "isolate_affected_branch": true
     },
@@ -488,8 +507,14 @@
         "command_bridge": "command",
         "crew_quarters": "general"
       },
-      "team_component_ids": ["damage_control", "command_bridge", "crew_quarters"],
-      "coordinator_component_ids": ["damage_control"],
+      "team_component_ids": [
+        "damage_control",
+        "command_bridge",
+        "crew_quarters"
+      ],
+      "coordinator_component_ids": [
+        "damage_control"
+      ],
       "incident_profiles": {
         "fire": "fire",
         "fuel_release": "fuel",
