@@ -84,6 +84,7 @@ static func engine_hardpoint_local(hull: Dictionary, ordinal: int, count: int) -
 
 static func calculate(hull: Dictionary, assignments: Dictionary, components: Dictionary, combat_config: Dictionary = {}) -> Dictionary:
 	var combat := get_combat_data(combat_config)
+	var spatial_scale := _spatial_scale(combat)
 	var mount_classes: Dictionary = combat.get("mount_classes", {})
 	var damage_types: Dictionary = combat.get("damage_types", {})
 	var defense_config: Dictionary = combat.get("defense", {})
@@ -189,7 +190,7 @@ static func calculate(hull: Dictionary, assignments: Dictionary, components: Dic
 				"fire_rate": float(component.get("fire_rate", 0.0)),
 				"base_range": float(component.get("range", 0.0)),
 				"range": float(component.get("range", 0.0)),
-				"projectile_speed": float(component.get("projectile_speed", 140.0)),
+				"projectile_speed": float(component.get("projectile_speed", 140.0)) * spatial_scale,
 				"base_accuracy": float(component.get("accuracy", 0.0)),
 				"accuracy": 0.0,
 				"color": str(component.get("color", "palette:fx.muzzle"))
@@ -201,9 +202,10 @@ static func calculate(hull: Dictionary, assignments: Dictionary, components: Dic
 	var crew_base: int = int(hull.get("crew_base", 0))
 	var crew_capacity: int = int(hull.get("crew_capacity", 0))
 	var crew_used: int = crew_base + component_crew
+	var thrust_multiplier := maxf(float(hull.get("thrust_multiplier", 1.0)), 0.0)
 	var max_speed: float = 0.0
 	if total_mass > 0.0:
-		max_speed = clampf((thrust / total_mass) * 9.0, 0.0, float(hull.get("max_speed_cap", 30.0)))
+		max_speed = clampf((thrust * thrust_multiplier / total_mass) * 9.0, 0.0, float(hull.get("max_speed_cap", 30.0))) * spatial_scale
 	var turn_rate: float = float(hull.get("base_turn_rate", 30.0)) * (1.0 + turn_rate_bonus)
 
 	var max_weapon_range: float = 0.0
@@ -215,7 +217,7 @@ static func calculate(hull: Dictionary, assignments: Dictionary, components: Dic
 	var turret_mount_count: int = 0
 	for index in range(weapons.size()):
 		var weapon: Dictionary = weapons[index]
-		var effective_range: float = float(weapon["base_range"]) * (1.0 + range_bonus)
+		var effective_range: float = float(weapon["base_range"]) * (1.0 + range_bonus) * spatial_scale
 		weapon["range"] = effective_range
 		weapon["accuracy"] = clampf(float(weapon["base_accuracy"]) + accuracy_bonus, 0.50, 0.99)
 		var base_weapon_dps := float(weapon["damage"]) * float(weapon["fire_rate"])
@@ -287,7 +289,7 @@ static func calculate(hull: Dictionary, assignments: Dictionary, components: Dic
 		"average_traversal_deg_per_sec": average_traversal,
 		"fixed_mount_count": fixed_mount_count,
 		"turret_mount_count": turret_mount_count,
-		"sensor_range": maxf(110.0, max_weapon_range + 30.0),
+		"sensor_range": maxf(110.0 * spatial_scale, max_weapon_range + 30.0 * spatial_scale),
 		"average_accuracy": average_accuracy,
 		"mass": total_mass,
 		"base_mass": base_mass,
@@ -393,6 +395,7 @@ static func _fuel_feed_redundancy(network: Dictionary, data: Dictionary) -> Dict
 static func calculate_graph(hull: Dictionary, source, components: Dictionary, combat_config: Dictionary = {}, shipbuilding_config: Dictionary = {}, live_evaluation: Dictionary = {}) -> Dictionary:
 	var data := MaterialLibrary.load_config(shipbuilding_config)
 	var combat := get_combat_data(combat_config)
+	var spatial_scale := _spatial_scale(combat)
 	var mount_classes: Dictionary = combat.get("mount_classes", {})
 	var damage_types: Dictionary = combat.get("damage_types", {})
 	var defense_config: Dictionary = combat.get("defense", {})
@@ -551,7 +554,7 @@ static func calculate_graph(hull: Dictionary, source, components: Dictionary, co
 				"fire_rate": float(component.get("fire_rate", 0.0)),
 				"base_range": float(component.get("range", 0.0)),
 				"range": float(component.get("range", 0.0)),
-				"projectile_speed": float(component.get("projectile_speed", 140.0)),
+				"projectile_speed": float(component.get("projectile_speed", 140.0)) * spatial_scale,
 				"base_accuracy": float(component.get("accuracy", 0.0)),
 				"accuracy": 0.0,
 				"color": str(component.get("color", "palette:fx.muzzle")),
@@ -568,11 +571,12 @@ static func calculate_graph(hull: Dictionary, source, components: Dictionary, co
 	if live_module_states.is_empty() and systems_enabled:
 		thrust = 0.0
 	var physics: Dictionary = data.get("physics", {})
+	var thrust_multiplier := maxf(float(hull.get("thrust_multiplier", 1.0)), 0.0)
 	var max_speed := 0.0
 	var installed_max_speed := 0.0
 	if total_mass > 0.0:
-		max_speed = clampf((thrust / total_mass) * float(physics.get("max_speed_thrust_factor", 0.0)), 0.0, float(hull.get("max_speed_cap", 30.0)))
-		installed_max_speed = clampf((installed_thrust / total_mass) * float(physics.get("max_speed_thrust_factor", 0.0)), 0.0, float(hull.get("max_speed_cap", 30.0)))
+		max_speed = clampf((thrust * thrust_multiplier / total_mass) * float(physics.get("max_speed_thrust_factor", 0.0)), 0.0, float(hull.get("max_speed_cap", 30.0))) * spatial_scale
+		installed_max_speed = clampf((installed_thrust * thrust_multiplier / total_mass) * float(physics.get("max_speed_thrust_factor", 0.0)), 0.0, float(hull.get("max_speed_cap", 30.0))) * spatial_scale
 	var twr := 0.0
 	var installed_twr := 0.0
 	if total_mass > 0.0 and float(physics.get("twr_gravity", 0.0)) > 0.0:
@@ -601,8 +605,8 @@ static func calculate_graph(hull: Dictionary, source, components: Dictionary, co
 	for index in range(weapons.size()):
 		var weapon: Dictionary = weapons[index]
 		var weapon_online := bool(weapon.get("online", true))
-		var effective_range: float = float(weapon["base_range"]) * (1.0 + range_bonus)
-		var installed_range: float = float(weapon["base_range"]) * (1.0 + installed_range_bonus)
+		var effective_range: float = float(weapon["base_range"]) * (1.0 + range_bonus) * spatial_scale
+		var installed_range: float = float(weapon["base_range"]) * (1.0 + installed_range_bonus) * spatial_scale
 		weapon["range"] = effective_range
 		weapon["installed_range"] = installed_range
 		weapon["accuracy"] = clampf(float(weapon["base_accuracy"]) + accuracy_bonus, 0.50, 0.99)
@@ -733,8 +737,8 @@ static func calculate_graph(hull: Dictionary, source, components: Dictionary, co
 		"average_traversal_deg_per_sec": average_traversal,
 		"fixed_mount_count": fixed_mount_count,
 		"turret_mount_count": turret_mount_count,
-		"sensor_range": maxf(110.0, max_weapon_range + 30.0),
-		"installed_sensor_range": maxf(110.0, installed_max_weapon_range + 30.0),
+		"sensor_range": maxf(110.0 * spatial_scale, max_weapon_range + 30.0 * spatial_scale),
+		"installed_sensor_range": maxf(110.0 * spatial_scale, installed_max_weapon_range + 30.0 * spatial_scale),
 		"average_accuracy": average_accuracy,
 		"installed_average_accuracy": installed_average_accuracy,
 		"module_states": live_module_states.duplicate(true),
@@ -808,6 +812,12 @@ static func calculate_graph(hull: Dictionary, source, components: Dictionary, co
 		"torque_magnitude": float(load_result.get("torque_magnitude", 0.0)),
 		"budget": budget
 	}
+
+static func _spatial_scale(combat: Dictionary) -> float:
+	var scale := float(combat.get("engagement_scale", 1.0))
+	if not is_finite(scale) or scale <= 0.0:
+		return 1.0
+	return scale
 
 static func validate_graph(hull: Dictionary, stats: Dictionary, source, shipbuilding_config: Dictionary = {}) -> Dictionary:
 	var data := MaterialLibrary.load_config(shipbuilding_config)

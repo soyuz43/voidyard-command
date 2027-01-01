@@ -36,6 +36,7 @@ var _impact_effects = null
 var _combat_config: Dictionary = {}
 var _simulation_config: Dictionary = {}
 var _arena_half_x: float = 0.0
+var _arena_half_y: float = 0.0
 var _arena_half_z: float = 0.0
 var _grid_step: float = 0.0
 var _tick_rate: int = 0
@@ -140,13 +141,16 @@ func _ready() -> void:
 	if combat_overrides is Dictionary:
 		for raw_key in (combat_overrides as Dictionary).keys():
 			_combat_config[str(raw_key)] = (combat_overrides as Dictionary)[raw_key]
+	_resolve_battle_config()
+	_apply_arena_bounds()
 	_systems_config = _combat_config.get("systems", {}) if _combat_config.get("systems", {}) is Dictionary else {}
 	_simulation_config = _combat_config.get("simulation", {})
 	_tick_rate = maxi(int(_simulation_config.get("tick_rate", 0)), 1)
 	_tick_delta = 1.0 / float(_tick_rate)
 	_max_ticks_per_frame = maxi(int(_simulation_config.get("max_ticks_per_frame", 0)), 1)
-	_arena_half_x = float(_simulation_config.get("arena_half_x", 0.0))
-	_arena_half_z = float(_simulation_config.get("arena_half_z", 0.0))
+	_arena_half_x = float(_simulation_config.get("arena_half_x", _arena_half_x))
+	_arena_half_z = float(_simulation_config.get("arena_half_z", _arena_half_z))
+	_arena_half_y = float(_simulation_config.get("arena_half_y", _arena_half_y))
 
 	_grid_step = maxf(float(_simulation_config.get("arena_grid_step", 0.0)), 1.0)
 	_rng.seed = int(_simulation_config.get("rng_seed", 0))
@@ -154,12 +158,11 @@ func _ready() -> void:
 	_parse_obstacles()
 	var formations_config: Dictionary = _combat_config.get("formations", {})
 	_formation_template_id = str(formations_config.get("default_template", ""))
-	_resolve_battle_config()
-	_apply_arena_bounds()
 	_init_scenario()
 	_prepare_lead_designs()
 	_build_world()
 	_spawn_fleets()
+	_frame_opening_camera()
 	_build_hud()
 	_refresh_hud()
 
@@ -193,15 +196,26 @@ func _resolve_battle_config() -> void:
 ## (ShipController._clamp_point), and wreckage and formation groups read the same
 ## config. Applying it here keeps the screen and the ships on one pair of bounds.
 func _apply_arena_bounds() -> void:
+	var engagement_scale := maxf(float(_arena_data.get("engagement_scale", 1.0)), 0.0)
+	if engagement_scale <= 0.0:
+		engagement_scale = 1.0
+	_combat_config = RosterStore.build_engagement_scaled_combat_config(_combat_config, engagement_scale)
+	_simulation_config = _combat_config.get("simulation", {}) if _combat_config.get("simulation", {}) is Dictionary else {}
+	_simulation_config = (_simulation_config as Dictionary).duplicate(true)
+	_combat_config["simulation"] = _simulation_config
 	var half_x := float(_arena_data.get("half_x", 0.0))
 	var half_z := float(_arena_data.get("half_z", 0.0))
+	var half_y := RosterStore.arena_half_y(_arena_data)
+	_arena_half_x = float(_simulation_config.get("arena_half_x", 0.0))
+	_arena_half_z = float(_simulation_config.get("arena_half_z", 0.0))
+	_arena_half_y = half_y
+	_simulation_config["arena_half_y"] = half_y
 	if half_x > 0.0:
 		_arena_half_x = half_x
 		_simulation_config["arena_half_x"] = half_x
 	if half_z > 0.0:
 		_arena_half_z = half_z
 		_simulation_config["arena_half_z"] = half_z
-	_combat_config["simulation"] = _simulation_config
 
 func _init_scenario() -> void:
 	if _scenario_id.is_empty():
@@ -334,6 +348,7 @@ func _build_world() -> void:
 	_camera = RtsCamera.new()
 	_camera.target = Vector3.ZERO
 	_world.add_child(_camera)
+	_camera.configure(_combat_config.get("camera", {}), _arena_half_x, _arena_half_z)
 	_debug_overlay = TacticalDebugOverlayScript.new()
 	_world.add_child(_debug_overlay)
 	_debug_overlay.setup(self)
@@ -461,6 +476,23 @@ func _setup_starfield() -> void:
 	planet.position = Vector3(-170.0, 35.0, -250.0)
 	planet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_world.add_child(planet)
+
+## Frames the opening camera on the resolved player fleet spawns so the player
+## sees their fleet immediately (at point-blank capital staging, targeting the
+## arena origin put blue ships below and outside the viewport).
+func _frame_opening_camera() -> void:
+	if _camera == null:
+		return
+	var points: Array = []
+	for ship in _player_ships:
+		if ship != null and is_instance_valid(ship):
+			points.append(ship.global_position)
+	if points.is_empty():
+		var configured_layout = _battle_config.get("spawn_layout", {})
+		var layout: Dictionary = configured_layout if configured_layout is Dictionary and not (configured_layout as Dictionary).is_empty() else RosterStore.extract_spawn_layout(_arena_data, _mode_size)
+		if layout.get("blue", []) is Array:
+			points = (layout.get("blue", []) as Array).duplicate()
+	_camera.frame_points(points)
 
 func _spawn_fleets() -> void:
 	var layout: Dictionary = {}
@@ -2203,7 +2235,8 @@ func spawn_weapon_bolt(
 	) -> void:
 	var bolt := WeaponBolt.new()
 	_world.add_child(bolt)
-	bolt.setup(start, target, damage, speed, color, hit, damage_type, damage_profile, source_ship, aim_slot)
+	var spatial_scale := float(_combat_config.get("engagement_scale", _arena_data.get("engagement_scale", 1.0)))
+	bolt.setup(start, target, damage, speed, color, hit, damage_type, damage_profile, source_ship, aim_slot, spatial_scale)
 	_bolts.append(bolt)
 
 func spawn_impact(spawn_position: Vector3, color: Color, scale_multiplier: float = 1.0) -> void:

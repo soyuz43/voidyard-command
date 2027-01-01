@@ -376,6 +376,7 @@ func _initialize() -> void:
 	_run_work_order_formula_checks(hulls, components, combat, shipbuilding)
 	_run_drag_formula_checks(hulls, components, combat, shipbuilding)
 	_run_workspace_formula_checks(hulls, components, combat, shipbuilding)
+	_run_engagement_scale_checks(hulls, components, combat, shipbuilding)
 	_run_roster_formula_checks.call_deferred(hulls, components, combat, shipbuilding)
 
 func _run_interior_audit_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
@@ -6570,6 +6571,146 @@ func _run_workspace_formula_checks(hulls: Array, components: Dictionary, combat:
 		and str(preview.get("summary", "")).contains("still cross modules")
 		and str(preview.get("summary", "")).contains("mass"),
 		"Bulk reroute preview runs once on a trial copy, stays pure/deterministic, and its summary matches the compiled trial copy exactly."
+	)
+
+
+func _run_engagement_scale_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
+	var roster_script = load("res://scripts/core/roster_store.gd")
+	var arena_doc: Dictionary = _load_json("res://data/arenas.json")
+	var arena: Dictionary = arena_doc.get("arenas", {}).get("default_arena", {})
+	var rules: Dictionary = arena.get("capital_spawn_rules", {}) if arena.get("capital_spawn_rules", {}) is Dictionary else {}
+	_check(
+		absf(float(arena.get("engagement_scale", -1.0)) - 1.0) < 0.001
+		and arena.has("half_y") and absf(float(arena.get("half_y", -1.0))) < 0.001
+		and absf(float(rules.get("half_y", -1.0))) < 0.001
+		and float(rules.get("engagement_scale", 0.0)) >= 8.0 and float(rules.get("engagement_scale", 0.0)) <= 12.0,
+		"Arena schema carries engagement_scale (small k=1, capital k 8-12) and half_y=0 default on arena and capital rules."
+	)
+	_check(
+		absf(roster_script.arena_half_y({}) - 0.0) < 0.001
+		and absf(roster_script.arena_half_y({"half_y": 12.5}) - 12.5) < 0.001,
+		"Arena half_y accessor defaults to 0 (planar slab) and preserves declared 3D slack."
+	)
+	var scale := float(rules.get("engagement_scale", 10.0))
+	var combat_k1: Dictionary = roster_script.build_engagement_scaled_combat_config(combat, 1.0)
+	_check(
+		combat_k1 == combat and JSON.stringify(combat_k1) == JSON.stringify(combat),
+		"Engagement scale k=1 is a byte-identical identity on the combat config."
+	)
+	var scaled: Dictionary = roster_script.build_engagement_scaled_combat_config(combat, scale)
+	_check(
+		absf(float(scaled.get("engagement_scale", 0.0)) - scale) < 0.001
+		and absf(float(scaled.get("simulation", {}).get("arena_half_x", 0.0)) - float(combat.get("simulation", {}).get("arena_half_x", 0.0)) * scale) < 0.001
+		and absf(float(scaled.get("simulation", {}).get("arena_half_z", 0.0)) - float(combat.get("simulation", {}).get("arena_half_z", 0.0)) * scale) < 0.001
+		and absf(float(scaled.get("simulation", {}).get("arena_grid_step", 0.0)) - float(combat.get("simulation", {}).get("arena_grid_step", 0.0)) * scale) < 0.001
+		and absf(float(scaled.get("simulation", {}).get("arrival_radius", 0.0)) - float(combat.get("simulation", {}).get("arrival_radius", 0.0)) * scale) < 0.001,
+		"Engagement transform scales simulation extents, grid step, and arrival radius."
+	)
+	var base_sim: Dictionary = combat.get("simulation", {})
+	var scaled_sim: Dictionary = scaled.get("simulation", {})
+	var obstacles_ok := true
+	var base_obstacles: Array = base_sim.get("obstacles", [])
+	var scaled_obstacles: Array = scaled_sim.get("obstacles", [])
+	if base_obstacles.size() != scaled_obstacles.size():
+		obstacles_ok = false
+	else:
+		for index in range(base_obstacles.size()):
+			var bo: Dictionary = base_obstacles[index]
+			var so: Dictionary = scaled_obstacles[index]
+			if absf(float(so.get("radius", 0.0)) - float(bo.get("radius", 0.0)) * scale) > 0.001:
+				obstacles_ok = false
+			var bp: Array = bo.get("position", [])
+			var sp: Array = so.get("position", [])
+			if bp.size() < 2 or sp.size() < 2 or absf(float(sp[0]) - float(bp[0]) * scale) > 0.001 or absf(float(sp[1]) - float(bp[1]) * scale) > 0.001:
+				obstacles_ok = false
+	_check(obstacles_ok, "Obstacle positions and radii scale with k.")
+	var base_steering: Dictionary = combat.get("steering", {})
+	var scaled_steering: Dictionary = scaled.get("steering", {})
+	var steering_ok := true
+	for key in ["max_acceleration", "stop_deceleration", "arrival_radius", "slowdown_radius", "neighbor_radius", "separation_padding", "obstacle_lookahead", "obstacle_margin"]:
+		if absf(float(scaled_steering.get(key, 0.0)) - float(base_steering.get(key, 0.0)) * scale) > 0.001:
+			steering_ok = false
+	_check(steering_ok, "Steering acceleration, arrival/slowdown, padding, lookahead, and obstacle margin scale with k.")
+	var base_roe: Dictionary = combat.get("roe", {})
+	var scaled_roe: Dictionary = scaled.get("roe", {})
+	var roe_ok := true
+	for stance_id in (base_roe.get("states", {}) as Dictionary).keys():
+		var base_stance: Dictionary = (base_roe.get("states", {}) as Dictionary)[stance_id]
+		var scaled_stance: Dictionary = (scaled_roe.get("states", {}) as Dictionary).get(stance_id, {})
+		for key in ["guard_pursuit_radius", "idle_leash_radius", "attack_move_pursuit_radius"]:
+			if absf(float(scaled_stance.get(key, 0.0)) - float(base_stance.get(key, 0.0)) * scale) > 0.001:
+				roe_ok = false
+	_check(roe_ok and absf(float(scaled.get("engagement", {}).get("min_retreat_distance", 0.0)) - float(combat.get("engagement", {}).get("min_retreat_distance", 0.0)) * scale) < 0.001
+		and absf(float(scaled.get("engagement", {}).get("target_scan_los_penalty", 0.0)) - float(combat.get("engagement", {}).get("target_scan_los_penalty", 0.0)) * scale) < 0.001,
+		"Pursuit, acquisition (sensor/LOS penalty), and minimum retreat radii scale with k.")
+	var base_formations: Dictionary = combat.get("formations", {})
+	var scaled_formations: Dictionary = scaled.get("formations", {})
+	var formation_scale_ok := absf(float(scaled_formations.get("footprint_clearance", 0.0)) - float(base_formations.get("footprint_clearance", 0.0)) * scale) < 0.001
+	for template_id in (base_formations.get("templates", {}) as Dictionary).keys():
+		var bt: Dictionary = (base_formations.get("templates", {}) as Dictionary)[template_id]
+		var st: Dictionary = (scaled_formations.get("templates", {}) as Dictionary).get(template_id, {})
+		for key in ["spacing", "row_spacing"]:
+			if absf(float(st.get(key, 0.0)) - float(bt.get(key, 0.0)) * scale) > 0.001:
+				formation_scale_ok = false
+	_check(formation_scale_ok, "Formation spacing and footprint clearance scale with k.")
+	var base_debug: Dictionary = combat.get("debug", {})
+	var scaled_debug: Dictionary = scaled.get("debug", {})
+	var debug_ok := true
+	for key in ["arc_preview_radius", "armor_tick_scale", "order_marker_radius", "formation_slot_radius"]:
+		if absf(float(scaled_debug.get(key, 0.0)) - float(base_debug.get(key, 0.0)) * scale) > 0.001:
+			debug_ok = false
+	var base_struct_debug: Dictionary = combat.get("structural", {}).get("debug", {})
+	var scaled_struct_debug: Dictionary = scaled.get("structural", {}).get("debug", {})
+	for key in ["hover_max_distance", "island_marker_radius"]:
+		if absf(float(scaled_struct_debug.get(key, 0.0)) - float(base_struct_debug.get(key, 0.0)) * scale) > 0.001:
+			debug_ok = false
+	_check(debug_ok, "Debug overlay radii and hover pick distance scale with k.")
+	_check(
+		absf(float(scaled_debug.get("steering_vector_scale", 0.0)) - float(base_debug.get("steering_vector_scale", 0.0))) < 0.001
+		and absf(float(scaled_debug.get("steering_direction_scale", 0.0)) - float(base_debug.get("steering_vector_scale", 0.0)) * scale) < 0.001
+		and absf(float(combat.get("debug", {}).get("steering_vector_scale", 0.0)) - float(base_debug.get("steering_vector_scale", 0.0))) < 0.001,
+		"Velocity arrow multiplier stays unscaled (world velocities already scale by k) while unit steering directions scale by k."
+	)
+	var base_camera: Dictionary = combat.get("camera", {})
+	var scaled_camera: Dictionary = scaled.get("camera", {})
+	var camera_ok := true
+	for key in ["distance", "min_distance", "max_distance", "far", "bounds_x", "bounds_z", "bounds_margin", "zoom_step_min"]:
+		if absf(float(scaled_camera.get(key, 0.0)) - float(base_camera.get(key, 0.0)) * scale) > 0.001:
+			camera_ok = false
+	_check(camera_ok and absf(float(scaled_camera.get("fov", 0.0)) - float(base_camera.get("fov", 0.0))) < 0.001,
+		"Camera distance/far/pan bounds scale with k while FOV stays unchanged.")
+	_check(
+		scaled.get("structural", {}).get("geometry", {}) == combat.get("structural", {}).get("geometry", {})
+		and absf(float(scaled.get("mount_classes", {}).get("turret", {}).get("traversal_deg_per_sec", 0.0)) - float(combat.get("mount_classes", {}).get("turret", {}).get("traversal_deg_per_sec", 0.0))) < 0.001
+		and absf(float(scaled.get("structural", {}).get("detachment", {}).get("separation_spin_rad_per_sec", 0.0)) - float(combat.get("structural", {}).get("detachment", {}).get("separation_spin_rad_per_sec", 0.0))) < 0.001,
+		"Structural ray ranges, mount turn rates (and gimbal limits), and spin rates stay unscaled."
+	)
+	# Ship stats: spatial outputs scale, turn rate and geometry stay hull-local.
+	var carrier_hull: Dictionary = _hull_by_id(hulls, "pennant_carrier")
+	var carrier_blueprint: Dictionary = HullTemplateGeneratorScript.generate_blueprint("pennant_carrier", components)
+	var carrier_design = ShipDesignScript.from_dict(carrier_blueprint, shipbuilding)
+	var base_stats: Dictionary = ShipCalculatorScript.calculate_design(carrier_hull, carrier_design, components, combat, shipbuilding)
+	var scaled_stats: Dictionary = ShipCalculatorScript.calculate_design(carrier_hull, carrier_design, components, scaled, shipbuilding)
+	var base_weapon_range := float(base_stats.get("max_weapon_range", 0.0))
+	var base_weapons: Array = base_stats.get("weapons", [])
+	var scaled_weapons: Array = scaled_stats.get("weapons", [])
+	var projectile_ok := not base_weapons.is_empty() and not scaled_weapons.is_empty()
+	if projectile_ok:
+		projectile_ok = absf(float(scaled_weapons[0].get("projectile_speed", 0.0)) - float(base_weapons[0].get("projectile_speed", 0.0)) * scale) < 0.01
+	_check(
+		absf(float(scaled_stats.get("max_speed", 0.0)) - float(base_stats.get("max_speed", 0.0)) * scale) < 0.01
+		and absf(float(scaled_stats.get("sensor_range", 0.0)) - float(base_stats.get("sensor_range", 0.0)) * scale) < 0.01
+		and absf(float(scaled_stats.get("max_weapon_range", 0.0)) - base_weapon_range * scale) < 0.01
+		and absf(float(scaled_stats.get("turn_rate", 0.0)) - float(base_stats.get("turn_rate", 0.0))) < 0.001
+		and projectile_ok
+		and absf(float(scaled_stats.get("mass", 0.0)) - float(base_stats.get("mass", 0.0))) < 0.001
+		and carrier_blueprint.get("nodes", []) == carrier_design.nodes.map(func(node): return node)
+		and is_equal_approx(float(carrier_hull.get("dimensions", {}).get("length", 0.0)), 198.0),
+		"Ship stats scale weapon range/projectile speed/max speed/sensor by k; turn rate, mass, and 198 m hull geometry stay unscaled."
+	)
+	_check(
+		absf(float(base_stats.get("max_speed", 0.0)) - 1.4967) < 0.05 and float(carrier_hull.get("thrust_multiplier", 1.0)) > 1.0,
+		"Pennant carrier thrust adjustment puts stock base speed at ~1.5 u/s before the engagement scale."
 	)
 
 func _run_roster_formula_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:

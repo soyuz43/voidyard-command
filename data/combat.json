@@ -77,6 +77,21 @@
       "enemy_yaw_deg": 180
     }
   },
+  "camera": {
+    "fov": 46,
+    "near": 0.5,
+    "far": 700,
+    "distance": 116,
+    "min_distance": 36,
+    "max_distance": 148,
+    "bounds_x": 68,
+    "bounds_z": 53,
+    "bounds_margin": 2,
+    "pan_speed_fraction": 0.48,
+    "drag_pan_fraction": 0.00135,
+    "zoom_step_min": 5,
+    "zoom_step_fraction": 0.1
+  },
   "engagement": {
     "standoff_fraction": 0.82,
     "minimum_range_fraction": 0.42,

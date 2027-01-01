@@ -33,9 +33,9 @@ func _run() -> void:
 	await get_tree().process_frame
 	var first: Dictionary = await _focus_fire("stock_pennant_carrier")
 	var second: Dictionary = await _focus_fire("stock_pennant_carrier")
-	var argus: Dictionary = await _focus_fire("stock_argus_carrier")
+	var small_control: Dictionary = await _focus_fire("stock_bastion_frigate")
 	print("CARRIER FOCUS FIRE: %s" % str(first.get("summary", "")))
-	print("ARGUS CONTROL: %s" % str(argus.get("summary", "")))
+	print("SMALL CONTROL: %s" % str(small_control.get("summary", "")))
 	_check(bool(first.get("ok", false)), "Carrier focus-fire scenario stages the stock carrier in the real battle screen.")
 	_check(int(first.get("compartments", 0)) >= 8, "Carrier derives its sealed compartmentalized citadel in battle.")
 	_check(
@@ -46,7 +46,7 @@ func _run() -> void:
 		bool(first.get("hull_consumed", false)),
 		"Vista of sustained focus fire reaches the carrier structure (hits recorded)."
 	)
-	_check_capital_staging(first.get("staging", {}), argus.get("staging", {}))
+	_check_capital_staging(first.get("staging", {}), small_control.get("staging", {}))
 	if _failures.is_empty():
 		print("CARRIER BATTLE SCENARIO OK: %d checks passed." % _checks)
 	else:
@@ -59,34 +59,61 @@ func _run() -> void:
 ## half extents have to reach the ships, not only the screen: a ship reads its
 ## bounds from the shared simulation config and clamps itself every tick, so a
 ## hull staged at point-blank would otherwise snap back into the small-hull box.
-func _check_capital_staging(carrier_staging: Dictionary, argus_staging: Dictionary) -> void:
+func _check_capital_staging(carrier_staging: Dictionary, small_staging: Dictionary) -> void:
 	var rules: Dictionary = RosterStore.get_arena("default_arena").get("capital_spawn_rules", {})
-	var expected_half_x := float(rules.get("half_x", 0.0))
-	var expected_half_z := float(rules.get("half_z", 0.0))
+	var scale := float(rules.get("engagement_scale", 1.0))
+	var expected_half_x := float(rules.get("half_x", 0.0)) * scale
+	var expected_half_z := float(rules.get("half_z", 0.0)) * scale
 	_check(
 		bool(carrier_staging.get("capital", false))
+		and absf(float(carrier_staging.get("engagement_scale", 0.0)) - scale) < 0.001
 		and absf(float(carrier_staging.get("screen_half_x", 0.0)) - expected_half_x) < 0.001
 		and absf(float(carrier_staging.get("screen_half_z", 0.0)) - expected_half_z) < 0.001,
-		"Carrier Trial battle resolves the arena capital spawn rules (%.0f x %.0f m)." % [
-			float(carrier_staging.get("screen_half_x", 0.0)), float(carrier_staging.get("screen_half_z", 0.0))]
+		"Carrier Trial battle resolves the scaled capital arena (%.0f x %.0f m, k=%.1f)." % [
+			float(carrier_staging.get("screen_half_x", 0.0)), float(carrier_staging.get("screen_half_z", 0.0)),
+			float(carrier_staging.get("engagement_scale", 0.0))]
 	)
 	_check(
 		absf(float(carrier_staging.get("ship_half_x", 0.0)) - expected_half_x) < 0.001
-		and absf(float(carrier_staging.get("ship_half_z", 0.0)) - expected_half_z) < 0.001,
-		"Capital arena half extents reach the carrier's own movement clamp."
+		and absf(float(carrier_staging.get("ship_half_z", 0.0)) - expected_half_z) < 0.001
+		and absf(float(carrier_staging.get("half_y", -1.0))) < 0.001
+		and absf(float(carrier_staging.get("ship_y", -1.0))) < 0.001,
+		"Capital arena half extents (planar half_y=0) reach the carrier's own movement clamp."
 	)
 	var default_half_z := float(Catalog.get_combat_config().get("simulation", {}).get("arena_half_z", 0.0))
 	_check(
 		absf(float(carrier_staging.get("player_z", 0.0))) > default_half_z
 		and absf(float(carrier_staging.get("enemy_z", 0.0))) > default_half_z,
-		"Carrier fleets hold their point-blank staging (player z=%.1f, enemy z=%.1f) instead of being clamped into the default box." % [
+		"Carrier fleets hold their scaled point-blank staging (player z=%.1f, enemy z=%.1f) instead of being clamped into the default box." % [
 			float(carrier_staging.get("player_z", 0.0)), float(carrier_staging.get("enemy_z", 0.0))]
 	)
+	var base_combat: Dictionary = Catalog.get_combat_config()
+	var carrier_record: Dictionary = RosterStore.get_design_record("stock_pennant_carrier")
+	var carrier_model: ShipDesign = RosterStore.blueprint_record_to_model(carrier_record, Catalog.shipbuilding)
+	var base_carrier_stats: Dictionary = ShipCalculator.calculate_design(
+		Catalog.get_hull("pennant_carrier"), carrier_model, Catalog.components, base_combat, Catalog.shipbuilding
+	)
+	var expected_scaled_speed := float(base_carrier_stats.get("max_speed", 0.0)) * scale
+	var base_turn_rate := float(base_carrier_stats.get("turn_rate", 0.0))
 	_check(
-		not bool(argus_staging.get("capital", false))
-		and absf(float(argus_staging.get("screen_half_z", 0.0)) - default_half_z) < 0.001
-		and absf(float(argus_staging.get("ship_half_z", 0.0)) - default_half_z) < 0.001,
-		"Argus carrier trial keeps the standard arena and simulation extents."
+		absf(float(carrier_staging.get("ship_max_speed", 0.0)) - expected_scaled_speed) < maxf(0.05, expected_scaled_speed * 0.005)
+		and float(carrier_staging.get("ship_max_speed", 0.0)) > 5.0
+		and absf(float(carrier_staging.get("ship_turn_rate", 0.0)) - base_turn_rate) < 0.01
+		and float(carrier_staging.get("weapon_range", 0.0)) > 500.0
+		and float(carrier_staging.get("camera_distance", 0.0)) > 500.0
+		and float(carrier_staging.get("camera_span", 0.0)) > 198.0 * 2.0,
+		"Capital scale multiplies ship speed/weapon range/camera while turn rate and 198 m hull stay unscaled (speed=%.3f turn=%.2f range=%.1f camera=%.0f span=%.0f)." % [
+			float(carrier_staging.get("ship_max_speed", 0.0)), float(carrier_staging.get("ship_turn_rate", 0.0)),
+			float(carrier_staging.get("weapon_range", 0.0)), float(carrier_staging.get("camera_distance", 0.0)),
+			float(carrier_staging.get("camera_span", 0.0))]
+	)
+	_check(
+		not bool(small_staging.get("capital", false))
+		and absf(float(small_staging.get("engagement_scale", 0.0)) - 1.0) < 0.001
+		and absf(float(small_staging.get("screen_half_z", 0.0)) - default_half_z) < 0.001
+		and absf(float(small_staging.get("ship_half_z", 0.0)) - default_half_z) < 0.001
+		and absf(float(small_staging.get("camera_distance", 0.0)) - float(base_combat.get("camera", {}).get("distance", 116.0))) < 0.001,
+		"Small-ship Trial keeps the k=1 arena, simulation extents, and camera."
 	)
 
 func _check_spawn_separation() -> void:
@@ -142,11 +169,15 @@ func _focus_fire(design_id: String) -> Dictionary:
 		if ship == null or not is_instance_valid(ship) or ship == target:
 			continue
 		ship.global_position = Vector3(900.0, 0.0, 900.0)
+		ship.velocity = Vector3.ZERO
+		ship.angular_velocity = Vector3.ZERO
 		ship.max_speed = 0.0
 		ship.sensor_range = 0.0
 		ship.set_roe_stance("hold_fire")
 	target.global_position = Vector3.ZERO
 	target.rotation.y = 0.0
+	target.velocity = Vector3.ZERO
+	target.angular_velocity = Vector3.ZERO
 	target.max_speed = 0.0
 	target.sensor_range = 0.0
 	target.set_roe_stance("hold_fire")
@@ -226,18 +257,30 @@ func _focus_fire(design_id: String) -> Dictionary:
 func _staging_snapshot(battle) -> Dictionary:
 	var snapshot := {
 		"capital": bool(battle._arena_data.get("capital", false)),
+		"engagement_scale": float(battle._arena_data.get("engagement_scale", 1.0)),
 		"screen_half_x": float(battle._arena_half_x),
 		"screen_half_z": float(battle._arena_half_z),
+		"half_y": float(battle._arena_half_y),
 		"ship_half_x": 0.0,
 		"ship_half_z": 0.0,
+		"ship_max_speed": 0.0,
+		"ship_turn_rate": 0.0,
+		"weapon_range": 0.0,
+		"camera_distance": float(battle._camera.distance) if battle._camera != null else 0.0,
+		"camera_span": float(battle._camera.visible_span_at_target()) if battle._camera != null else 0.0,
 		"player_z": 0.0,
-		"enemy_z": 0.0
+		"enemy_z": 0.0,
+		"ship_y": 0.0
 	}
 	var player = battle._player_ships[0] if not battle._player_ships.is_empty() else null
 	if player != null and is_instance_valid(player):
 		snapshot["ship_half_x"] = float(player._arena_half_x)
 		snapshot["ship_half_z"] = float(player._arena_half_z)
+		snapshot["ship_max_speed"] = float(player.max_speed)
+		snapshot["ship_turn_rate"] = float(player.turn_rate)
+		snapshot["weapon_range"] = float(player._max_weapon_range())
 		snapshot["player_z"] = float(player.global_position.z)
+		snapshot["ship_y"] = float(player.global_position.y)
 	if not battle._enemy_ships.is_empty() and is_instance_valid(battle._enemy_ships[0]):
 		snapshot["enemy_z"] = float((battle._enemy_ships[0] as Node3D).global_position.z)
 	return snapshot

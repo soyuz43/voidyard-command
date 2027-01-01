@@ -45,9 +45,12 @@ func _run() -> void:
 	get_tree().quit(0 if _failures.is_empty() else 1)
 
 func _run_battle(main, player_a: String, player_b: String, enemy_a: String, enemy_b: String) -> Dictionary:
-	var arena: Dictionary = RosterStore.get_arena("default_arena")
 	var player_records: Array = [RosterStore.get_design_record(player_a), RosterStore.get_design_record(player_b)]
 	var enemy_records: Array = [RosterStore.get_design_record(enemy_a), RosterStore.get_design_record(enemy_b)]
+	var all_records: Array = []
+	all_records.append_array(player_records)
+	all_records.append_array(enemy_records)
+	var arena: Dictionary = RosterStore.arena_for_records(RosterStore.get_arena("default_arena"), all_records)
 	var ok := true
 	for record in player_records:
 		if not (record is Dictionary) or (record as Dictionary).is_empty():
@@ -77,6 +80,8 @@ func _run_battle(main, player_a: String, player_b: String, enemy_a: String, enem
 	var battle = main._current_screen
 	if battle == null:
 		return {"ok": false}
+	if not get_tree().paused:
+		battle._toggle_pause()
 	var ship_count := 0
 	var carrier_compartments := 0
 	for ship in battle._player_ships:

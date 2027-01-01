@@ -827,28 +827,194 @@ static func capital_length_for_records(records: Array) -> float:
 	return longest
 
 ## Returns a copy of the arena that uses its capital spawn layouts when any
-## participating hull is longer than the arena's capital threshold. Arenas
-## without capital rules (and every hull under the threshold) are untouched.
+## participating hull is longer than the arena's capital threshold, and applies
+## the arena/mode engagement similarity transform (k) to spatial arena data.
+## Small modes (k=1) and hulls under the threshold are untouched.
 static func arena_for_records(arena: Dictionary, records: Array) -> Dictionary:
 	if arena.is_empty():
 		return arena
 	var rules = arena.get("capital_spawn_rules", {})
 	if not (rules is Dictionary):
-		return arena
-	var threshold := float((rules as Dictionary).get("length_threshold", INF))
-	if capital_length_for_records(records) <= threshold:
+		rules = {}
+	var has_rules := not (rules as Dictionary).is_empty()
+	var threshold := float((rules as Dictionary).get("length_threshold", INF)) if has_rules else INF
+	var is_capital := has_rules and capital_length_for_records(records) > threshold
+	var arena_scale := maxf(float(arena.get("engagement_scale", 1.0)), 0.0)
+	if arena_scale <= 0.0:
+		arena_scale = 1.0
+	var scale := arena_scale
+	if is_capital:
+		scale = maxf(float((rules as Dictionary).get("engagement_scale", arena_scale)), 0.0)
+		if scale <= 0.0:
+			scale = arena_scale
+	if not is_capital and is_equal_approx(scale, 1.0):
 		return arena
 	var resolved: Dictionary = arena.duplicate(true)
-	var capital_layouts = (rules as Dictionary).get("spawn_layouts", {})
-	if capital_layouts is Dictionary:
-		resolved["spawn_layouts"] = (capital_layouts as Dictionary).duplicate(true)
-	var capital_test = (rules as Dictionary).get("test_sortie_spawn_layout", {})
-	if capital_test is Dictionary and not (capital_test as Dictionary).is_empty():
-		resolved["test_sortie_spawn_layout"] = (capital_test as Dictionary).duplicate(true)
-	resolved["half_x"] = float((rules as Dictionary).get("half_x", 0.0))
-	resolved["half_z"] = float((rules as Dictionary).get("half_z", 0.0))
-	resolved["capital"] = true
+	if is_capital:
+		var capital_layouts = (rules as Dictionary).get("spawn_layouts", {})
+		if capital_layouts is Dictionary:
+			resolved["spawn_layouts"] = (capital_layouts as Dictionary).duplicate(true)
+		var capital_test = (rules as Dictionary).get("test_sortie_spawn_layout", {})
+		if capital_test is Dictionary and not (capital_test as Dictionary).is_empty():
+			resolved["test_sortie_spawn_layout"] = (capital_test as Dictionary).duplicate(true)
+		resolved["half_x"] = float((rules as Dictionary).get("half_x", 0.0))
+		resolved["half_z"] = float((rules as Dictionary).get("half_z", 0.0))
+		resolved["half_y"] = float((rules as Dictionary).get("half_y", arena.get("half_y", 0.0)))
+		resolved["capital"] = true
+	if not is_equal_approx(scale, 1.0):
+		for key in ["half_x", "half_z", "half_y"]:
+			if resolved.has(key):
+				resolved[key] = float(resolved[key]) * scale
+		if resolved.get("spawn_layouts", {}) is Dictionary:
+			resolved["spawn_layouts"] = _scale_spawn_layouts(resolved.get("spawn_layouts", {}), scale)
+		if resolved.get("test_sortie_spawn_layout", {}) is Dictionary:
+			resolved["test_sortie_spawn_layout"] = _scale_spawn_layout(resolved.get("test_sortie_spawn_layout", {}), scale)
+	resolved["engagement_scale"] = scale
 	return resolved
+
+static func _scale_spawn_layouts(raw_layouts: Dictionary, scale: float) -> Dictionary:
+	var result: Dictionary = {}
+	for raw_key in raw_layouts.keys():
+		var layout = raw_layouts[raw_key]
+		if layout is Dictionary:
+			result[str(raw_key)] = _scale_spawn_layout(layout, scale)
+		else:
+			result[raw_key] = layout
+	return result
+
+static func _scale_spawn_layout(raw_layout: Dictionary, scale: float) -> Dictionary:
+	var result: Dictionary = raw_layout.duplicate(true)
+	for key in ["blue", "red"]:
+		var raw_points = result.get(key, [])
+		if not (raw_points is Array):
+			continue
+		var scaled_points: Array = []
+		for raw_point in raw_points:
+			if raw_point is Array and (raw_point as Array).size() >= 2:
+				scaled_points.append([float((raw_point as Array)[0]) * scale, float((raw_point as Array)[1]) * scale])
+		result[key] = scaled_points
+	return result
+
+## Resolves the arena half height (3D-ready schema; 0 is the planar slab).
+static func arena_half_y(arena: Dictionary) -> float:
+	return maxf(float(arena.get("half_y", 0.0)), 0.0)
+
+## Applies the engagement similarity transform to one battle's combat config.
+## Returns the input unchanged when k == 1 so small modes stay byte-identical.
+## Only spatial engagement constants scale; turn rates (rad/s), ship geometry,
+## structural ray ranges, damage, fire rates, and fractions stay unscaled.
+static func build_engagement_scaled_combat_config(combat_config: Dictionary, scale: float) -> Dictionary:
+	if combat_config.is_empty():
+		return combat_config
+	var k := float(scale)
+	if not is_finite(k) or k <= 0.0:
+		k = 1.0
+	if is_equal_approx(k, 1.0):
+		return combat_config
+	var resolved: Dictionary = combat_config.duplicate(true)
+	resolved["engagement_scale"] = k
+	var simulation: Dictionary = _scaled_section(resolved, "simulation")
+	for key in ["arena_half_x", "arena_half_z", "arena_half_y", "arena_grid_step", "arrival_radius"]:
+		if simulation.has(key):
+			simulation[key] = float(simulation[key]) * k
+	if simulation.get("obstacles", []) is Array:
+		var scaled_obstacles: Array = []
+		for raw_obstacle in simulation.get("obstacles", []):
+			if not (raw_obstacle is Dictionary):
+				continue
+			var obstacle: Dictionary = (raw_obstacle as Dictionary).duplicate(true)
+			var raw_position = obstacle.get("position", [])
+			if raw_position is Array and (raw_position as Array).size() >= 2:
+				obstacle["position"] = [float((raw_position as Array)[0]) * k, float((raw_position as Array)[1]) * k]
+			if obstacle.has("radius"):
+				obstacle["radius"] = float(obstacle["radius"]) * k
+			scaled_obstacles.append(obstacle)
+		simulation["obstacles"] = scaled_obstacles
+	if simulation.get("scenario", {}) is Dictionary:
+		var scenario: Dictionary = simulation.get("scenario", {})
+		for key in ["player_spawns", "enemy_spawns"]:
+			var raw_points = scenario.get(key, [])
+			if raw_points is Array:
+				var scaled_points: Array = []
+				for raw_point in raw_points:
+					if raw_point is Array and (raw_point as Array).size() >= 2:
+						scaled_points.append([float((raw_point as Array)[0]) * k, float((raw_point as Array)[1]) * k])
+				scenario[key] = scaled_points
+				simulation["scenario"] = scenario
+	resolved["simulation"] = simulation
+	var engagement: Dictionary = _scaled_section(resolved, "engagement")
+	for key in ["target_scan_los_penalty", "min_retreat_distance"]:
+		if engagement.has(key):
+			engagement[key] = float(engagement[key]) * k
+	resolved["engagement"] = engagement
+	var steering: Dictionary = _scaled_section(resolved, "steering")
+	for key in [
+		"max_acceleration", "stop_deceleration", "arrival_radius", "slowdown_radius",
+		"neighbor_radius", "separation_padding", "obstacle_lookahead", "obstacle_margin"
+	]:
+		if steering.has(key):
+			steering[key] = float(steering[key]) * k
+	resolved["steering"] = steering
+	if resolved.get("formations", {}) is Dictionary:
+		var formations: Dictionary = resolved.get("formations", {})
+		if formations.has("footprint_clearance"):
+			formations["footprint_clearance"] = float(formations["footprint_clearance"]) * k
+		if formations.get("templates", {}) is Dictionary:
+			var templates: Dictionary = formations.get("templates", {})
+			for template_id in templates.keys():
+				var template = templates[template_id]
+				if not (template is Dictionary):
+					continue
+				for key in ["spacing", "row_spacing"]:
+					if (template as Dictionary).has(key):
+						(template as Dictionary)[key] = float((template as Dictionary)[key]) * k
+		resolved["formations"] = formations
+	if resolved.get("roe", {}) is Dictionary:
+		var roe: Dictionary = resolved.get("roe", {})
+		if roe.get("states", {}) is Dictionary:
+			var states: Dictionary = roe.get("states", {})
+			for stance_id in states.keys():
+				var stance = states[stance_id]
+				if not (stance is Dictionary):
+					continue
+				for key in ["guard_pursuit_radius", "idle_leash_radius", "attack_move_pursuit_radius"]:
+					if (stance as Dictionary).has(key):
+						(stance as Dictionary)[key] = float((stance as Dictionary)[key]) * k
+		resolved["roe"] = roe
+	var camera: Dictionary = _scaled_section(resolved, "camera")
+	for key in [
+		"distance", "min_distance", "max_distance", "far",
+		"bounds_x", "bounds_z", "bounds_margin", "zoom_step_min"
+	]:
+		if camera.has(key):
+			camera[key] = float(camera[key]) * k
+	resolved["camera"] = camera
+	var debug: Dictionary = _scaled_section(resolved, "debug")
+	for key in ["arc_preview_radius", "armor_tick_scale", "order_marker_radius", "formation_slot_radius"]:
+		if debug.has(key):
+			debug[key] = float(debug[key]) * k
+	if debug.has("steering_vector_scale"):
+		# Velocity arrows draw world velocities that already scale with k, so
+		# steering_vector_scale itself stays unchanged (no k^2 arrow growth).
+		# Unit-length steering direction vectors get their own k-scaled factor.
+		debug["steering_direction_scale"] = float(debug["steering_vector_scale"]) * k
+	resolved["debug"] = debug
+	if resolved.get("structural", {}) is Dictionary:
+		var structural: Dictionary = resolved.get("structural", {})
+		if structural.get("debug", {}) is Dictionary:
+			var structural_debug: Dictionary = structural.get("debug", {})
+			for key in ["hover_max_distance", "island_marker_radius"]:
+				if structural_debug.has(key):
+					structural_debug[key] = float(structural_debug[key]) * k
+			structural["debug"] = structural_debug
+		resolved["structural"] = structural
+	return resolved
+
+static func _scaled_section(container: Dictionary, key: String) -> Dictionary:
+	var raw = container.get(key, {})
+	if raw is Dictionary:
+		return (raw as Dictionary).duplicate(true)
+	return {}
 
 static func extract_spawn_layout(arena: Dictionary, mode_size: int) -> Dictionary:
 	var layouts = arena.get("spawn_layouts", {})
