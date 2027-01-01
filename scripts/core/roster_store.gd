@@ -806,7 +806,11 @@ static func extract_spawn_points(raw) -> Array[Vector3]:
 	var result: Array[Vector3] = []
 	if raw is Array:
 		for item in raw:
-			if item is Array and (item as Array).size() >= 2:
+			if item is Vector3:
+				result.append(item)
+			elif item is Array and (item as Array).size() >= 3:
+				result.append(Vector3(float((item as Array)[0]), float((item as Array)[1]), float((item as Array)[2])))
+			elif item is Array and (item as Array).size() >= 2:
 				result.append(Vector3(float((item as Array)[0]), 0.0, float((item as Array)[1])))
 	return result
 
@@ -890,7 +894,12 @@ static func _scale_spawn_layout(raw_layout: Dictionary, scale: float) -> Diction
 			continue
 		var scaled_points: Array = []
 		for raw_point in raw_points:
-			if raw_point is Array and (raw_point as Array).size() >= 2:
+			if raw_point is Vector3:
+				var point: Vector3 = raw_point
+				scaled_points.append([point.x * scale, point.y * scale, point.z * scale])
+			elif raw_point is Array and (raw_point as Array).size() >= 3:
+				scaled_points.append([float((raw_point as Array)[0]) * scale, float((raw_point as Array)[1]) * scale, float((raw_point as Array)[2]) * scale])
+			elif raw_point is Array and (raw_point as Array).size() >= 2:
 				scaled_points.append([float((raw_point as Array)[0]) * scale, float((raw_point as Array)[1]) * scale])
 		result[key] = scaled_points
 	return result
@@ -924,7 +933,12 @@ static func build_engagement_scaled_combat_config(combat_config: Dictionary, sca
 				continue
 			var obstacle: Dictionary = (raw_obstacle as Dictionary).duplicate(true)
 			var raw_position = obstacle.get("position", [])
-			if raw_position is Array and (raw_position as Array).size() >= 2:
+			if raw_position is Vector3:
+				var point: Vector3 = raw_position
+				obstacle["position"] = [point.x * k, point.y * k, point.z * k]
+			elif raw_position is Array and (raw_position as Array).size() >= 3:
+				obstacle["position"] = [float((raw_position as Array)[0]) * k, float((raw_position as Array)[1]) * k, float((raw_position as Array)[2]) * k]
+			elif raw_position is Array and (raw_position as Array).size() >= 2:
 				obstacle["position"] = [float((raw_position as Array)[0]) * k, float((raw_position as Array)[1]) * k]
 			if obstacle.has("radius"):
 				obstacle["radius"] = float(obstacle["radius"]) * k
@@ -937,7 +951,12 @@ static func build_engagement_scaled_combat_config(combat_config: Dictionary, sca
 			if raw_points is Array:
 				var scaled_points: Array = []
 				for raw_point in raw_points:
-					if raw_point is Array and (raw_point as Array).size() >= 2:
+					if raw_point is Vector3:
+						var point: Vector3 = raw_point
+						scaled_points.append([point.x * k, point.y * k, point.z * k])
+					elif raw_point is Array and (raw_point as Array).size() >= 3:
+						scaled_points.append([float((raw_point as Array)[0]) * k, float((raw_point as Array)[1]) * k, float((raw_point as Array)[2]) * k])
+					elif raw_point is Array and (raw_point as Array).size() >= 2:
 						scaled_points.append([float((raw_point as Array)[0]) * k, float((raw_point as Array)[1]) * k])
 				scenario[key] = scaled_points
 				simulation["scenario"] = scenario
@@ -955,6 +974,17 @@ static func build_engagement_scaled_combat_config(combat_config: Dictionary, sca
 		if steering.has(key):
 			steering[key] = float(steering[key]) * k
 	resolved["steering"] = steering
+	if resolved.get("orders", {}) is Dictionary:
+		var orders_cfg: Dictionary = _scaled_section(resolved, "orders")
+		for key in ["altitude_sensitivity", "altitude_disc_radius", "altitude_label_pixel_size", "altitude_label_height_offset", "altitude_field_step"]:
+			if orders_cfg.has(key):
+				orders_cfg[key] = float(orders_cfg[key]) * k
+		resolved["orders"] = orders_cfg
+	if resolved.get("ai_commander", {}) is Dictionary:
+		var ai_cfg: Dictionary = _scaled_section(resolved, "ai_commander")
+		if ai_cfg.has("min_vertical_offset"):
+			ai_cfg["min_vertical_offset"] = float(ai_cfg["min_vertical_offset"]) * k
+		resolved["ai_commander"] = ai_cfg
 	if resolved.get("formations", {}) is Dictionary:
 		var formations: Dictionary = resolved.get("formations", {})
 		if formations.has("footprint_clearance"):

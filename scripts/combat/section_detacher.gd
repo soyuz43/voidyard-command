@@ -200,7 +200,8 @@ func spawn_wreckage(parent_ship) -> Node3D:
 		parent_ship.angular_velocity,
 		{
 			"half_x": float(simulation.get("arena_half_x", 0.0)),
-			"half_z": float(simulation.get("arena_half_z", 0.0))
+			"half_z": float(simulation.get("arena_half_z", 0.0)),
+			"half_y": float(simulation.get("arena_half_y", 0.0))
 		},
 		_detachment_config,
 		{

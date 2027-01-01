@@ -7,6 +7,7 @@ const DefenseComponentScript = preload("res://scripts/combat/components/defense_
 const ROEComponentScript = preload("res://scripts/combat/components/roe_component.gd")
 const OrderQueueComponentScript = preload("res://scripts/combat/components/order_queue_component.gd")
 const SteeringComponentScript = preload("res://scripts/combat/components/steering_component.gd")
+const Battle3DSmokeChecks = preload("res://tests/battle3d_smoke_checks.gd")
 const FormationGroupScript = preload("res://scripts/combat/components/formation_group.gd")
 const MaterialLibraryScript = preload("res://scripts/shipbuilding/material_library.gd")
 const SkeletonGraphScript = preload("res://scripts/shipbuilding/skeleton_graph.gd")
@@ -377,6 +378,7 @@ func _initialize() -> void:
 	_run_drag_formula_checks(hulls, components, combat, shipbuilding)
 	_run_workspace_formula_checks(hulls, components, combat, shipbuilding)
 	_run_engagement_scale_checks(hulls, components, combat, shipbuilding)
+	Battle3DSmokeChecks.run(combat, Callable(self, "_check"))
 	_run_roster_formula_checks.call_deferred(hulls, components, combat, shipbuilding)
 
 func _run_interior_audit_checks(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
@@ -6582,9 +6584,9 @@ func _run_engagement_scale_checks(hulls: Array, components: Dictionary, combat: 
 	_check(
 		absf(float(arena.get("engagement_scale", -1.0)) - 1.0) < 0.001
 		and arena.has("half_y") and absf(float(arena.get("half_y", -1.0))) < 0.001
-		and absf(float(rules.get("half_y", -1.0))) < 0.001
+		and float(rules.get("half_y", 0.0)) > 0.0
 		and float(rules.get("engagement_scale", 0.0)) >= 8.0 and float(rules.get("engagement_scale", 0.0)) <= 12.0,
-		"Arena schema carries engagement_scale (small k=1, capital k 8-12) and half_y=0 default on arena and capital rules."
+		"Arena schema keeps small-mode half_y=0 default while capital_spawn_rules declare a real half_y > 0 with k in 8-12."
 	)
 	_check(
 		absf(roster_script.arena_half_y({}) - 0.0) < 0.001
@@ -6653,6 +6655,40 @@ func _run_engagement_scale_checks(hulls: Array, components: Dictionary, combat: 
 			if absf(float(st.get(key, 0.0)) - float(bt.get(key, 0.0)) * scale) > 0.001:
 				formation_scale_ok = false
 	_check(formation_scale_ok, "Formation spacing and footprint clearance scale with k.")
+	var base_orders: Dictionary = combat.get("orders", {})
+	var scaled_orders: Dictionary = scaled.get("orders", {})
+	var orders_scale_ok := not base_orders.is_empty()
+	for key in ["altitude_sensitivity", "altitude_disc_radius", "altitude_label_pixel_size", "altitude_label_height_offset", "altitude_field_step"]:
+		if absf(float(scaled_orders.get(key, 0.0)) - float(base_orders.get(key, 0.0)) * scale) > 0.001:
+			orders_scale_ok = false
+		if absf(float(combat_k1.get("orders", {}).get(key, 0.0)) - float(base_orders.get(key, 0.0))) > 0.001:
+			orders_scale_ok = false
+	_check(
+		orders_scale_ok
+		and absf(float(scaled_orders.get("altitude_drag_threshold_px", 0.0)) - float(base_orders.get("altitude_drag_threshold_px", 0.0))) < 0.001
+		and int(scaled_orders.get("altitude_disc_segments", 0)) == int(base_orders.get("altitude_disc_segments", 0)),
+		"Altitude order world-space sensitivity/disc/label fields scale by k while screen threshold px and segments stay unscaled."
+	)
+	var base_ai_cfg: Dictionary = combat.get("ai_commander", {})
+	var scaled_ai_cfg: Dictionary = scaled.get("ai_commander", {})
+	_check(
+		absf(float(scaled_ai_cfg.get("min_vertical_offset", 0.0)) - float(base_ai_cfg.get("min_vertical_offset", 0.0)) * scale) < 0.001
+		and int(scaled_ai_cfg.get("evaluation_interval_ticks", 0)) == int(base_ai_cfg.get("evaluation_interval_ticks", 0))
+		and absf(float(scaled_ai_cfg.get("climb_band_fraction", 0.0)) - float(base_ai_cfg.get("climb_band_fraction", 0.0))) < 0.001,
+		"AI altitude doctrine min_vertical_offset scales by k while interval ticks and fractions stay unscaled."
+	)
+	var cfg_3d_test: Dictionary = {"simulation": {"obstacles": [{"id": "orb", "position": [10.0, 4.0, -6.0], "radius": 3.0}]}, "orders": base_orders}
+	var scaled_3d_test: Dictionary = roster_script.build_engagement_scaled_combat_config(cfg_3d_test, 10.0)
+	var orb_pos: Array = scaled_3d_test.get("simulation", {}).get("obstacles", [{}])[0].get("position", [])
+	_check(
+		orb_pos.size() == 3 and absf(float(orb_pos[0]) - 100.0) < 0.001 and absf(float(orb_pos[1]) - 40.0) < 0.001 and absf(float(orb_pos[2]) + 60.0) < 0.001,
+		"3-element obstacle [x, y, z] positions scale all three components by engagement_scale."
+	)
+	_check(
+		roster_script.extract_spawn_points([[5.0, 12.0, -7.0], [-3.0, 9.0]])[0].is_equal_approx(Vector3(5.0, 12.0, -7.0))
+		and roster_script.extract_spawn_points([[5.0, 12.0, -7.0], [-3.0, 9.0]])[1].is_equal_approx(Vector3(-3.0, 0.0, 9.0)),
+		"Spawn points support additive 3-element [x, y, z] coordinates while 2-element [x, z] spawns default to y=0."
+	)
 	var base_debug: Dictionary = combat.get("debug", {})
 	var scaled_debug: Dictionary = scaled.get("debug", {})
 	var debug_ok := true
@@ -6673,7 +6709,10 @@ func _run_engagement_scale_checks(hulls: Array, components: Dictionary, combat: 
 	)
 	var base_camera: Dictionary = combat.get("camera", {})
 	var scaled_camera: Dictionary = scaled.get("camera", {})
-	var camera_ok := true
+	var camera_ok := absf(float(scaled_camera.get("pitch_min_deg", 0.0)) - float(base_camera.get("pitch_min_deg", 5.0))) < 0.001 \
+		and absf(float(scaled_camera.get("pitch_max_deg", 0.0)) - float(base_camera.get("pitch_max_deg", 85.0))) < 0.001 \
+		and absf(float(scaled_camera.get("orbit_sensitivity", 0.0)) - float(base_camera.get("orbit_sensitivity", 0.006))) < 0.001 \
+		and absf(float(scaled_camera.get("pitch_key_speed_deg", 0.0)) - float(base_camera.get("pitch_key_speed_deg", 60.0))) < 0.001
 	for key in ["distance", "min_distance", "max_distance", "far", "bounds_x", "bounds_z", "bounds_margin", "zoom_step_min"]:
 		if absf(float(scaled_camera.get(key, 0.0)) - float(base_camera.get(key, 0.0)) * scale) > 0.001:
 			camera_ok = false

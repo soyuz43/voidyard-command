@@ -151,6 +151,61 @@ static func order_type_label(order_type: String) -> String:
 		_:
 			return order_type.capitalize()
 
+## JSON-safe snapshot of queued position orders (additive helper; runtime orders
+## keep Vector3 positions and live target/formation references in memory).
+func serialize_orders() -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	for order in orders:
+		if not order.has("position"):
+			continue
+		var point: Vector3 = order["position"]
+		var entry: Dictionary = {}
+		for key in order.keys():
+			var k := str(key)
+			if k == "position" or k == "target" or k == "formation":
+				continue
+			entry[k] = order[key]
+		entry["position"] = [point.x, point.y, point.z]
+		entry["y"] = point.y
+		result.append(entry)
+	return result
+
+## Restores position orders serialized by serialize_orders(). Preserves y.
+func restore_orders(serialized: Array) -> void:
+	orders.clear()
+	for raw in serialized:
+		if not (raw is Dictionary):
+			continue
+		var entry: Dictionary = (raw as Dictionary).duplicate(true)
+		var point := Vector3.ZERO
+		if entry.has("position"):
+			var raw_pos = entry["position"]
+			if raw_pos is Vector3:
+				point = raw_pos
+			elif raw_pos is Array and (raw_pos as Array).size() >= 3:
+				point = Vector3(float((raw_pos as Array)[0]), float((raw_pos as Array)[1]), float((raw_pos as Array)[2]))
+			elif raw_pos is Array and (raw_pos as Array).size() >= 2:
+				point = Vector3(float((raw_pos as Array)[0]), 0.0, float((raw_pos as Array)[1]))
+		elif entry.has("y"):
+			point.y = float(entry.get("y", 0.0))
+		entry["position"] = point
+		entry.erase("y")
+		orders.append(entry)
+		if int(entry.get("id", 0)) >= next_order_id:
+			next_order_id = int(entry.get("id", 0)) + 1
+	_refresh_statuses()
+
+static func serialize_order_point(point: Vector3) -> Dictionary:
+	return {"position": [point.x, point.y, point.z], "x": point.x, "y": point.y, "z": point.z}
+
+static func deserialize_order_point(raw: Dictionary, fallback: Vector3 = Vector3.ZERO) -> Vector3:
+	if raw.has("position") and raw["position"] is Array and (raw["position"] as Array).size() >= 3:
+		var arr: Array = raw["position"]
+		return Vector3(float(arr[0]), float(arr[1]), float(arr[2]))
+	if raw.has("x") and raw.has("z"):
+		return Vector3(float(raw.get("x", fallback.x)), float(raw.get("y", fallback.y)), float(raw.get("z", fallback.z)))
+	return fallback
+
 func _refresh_statuses() -> void:
 	for index in range(orders.size()):
 		orders[index]["status"] = "active" if index == 0 else "queued"

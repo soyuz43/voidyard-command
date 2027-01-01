@@ -22,6 +22,8 @@ const FormationGroupScript = preload("res://scripts/combat/components/formation_
 const OrderQueueComponentScript = preload("res://scripts/combat/components/order_queue_component.gd")
 const CombatTelemetryScript = preload("res://scripts/combat/combat_telemetry.gd")
 const FloatingPanelScript = preload("res://scripts/ui/floating_panel.gd")
+const AltitudeOrderScript = preload("res://scripts/combat/altitude_order.gd")
+const AICommanderScript = preload("res://scripts/combat/ai_commander.gd")
 
 const TEAM_PLAYER := 0
 const TEAM_ENEMY := 1
@@ -128,6 +130,28 @@ var _match_label: Label
 var _mode_label: Label
 var _back_button: Button
 var _result_buttons: Dictionary = {}
+var _orders_config: Dictionary = {}
+var _altitude_spin: SpinBox
+var _altitude_move_button: Button
+var _altitude_gesture_label: Label
+var _altitude_guide_root: Node3D
+var _altitude_guide_mesh: ImmediateMesh
+var _altitude_guide_instance: MeshInstance3D
+var _altitude_guide_label: Label3D
+var _altitude_disc_fill: MeshInstance3D
+var _altitude_guide_segment_count: int = 0
+var _rmb_pending: bool = false
+var _rmb_cancelled: bool = false
+var _rmb_altitude_mode: bool = false
+var _rmb_press_position := Vector2.ZERO
+var _rmb_ground_point := Vector3.ZERO
+var _rmb_append: bool = false
+var _rmb_attack_move: bool = false
+var _rmb_altitude_y: float = 0.0
+var _altitude_commit_count: int = 0
+var _altitude_cancel_count: int = 0
+var _last_ground_order_point := Vector3.ZERO
+var _ai_altitude_orders_issued: int = 0
 
 func configure_battle(config: Dictionary) -> void:
 	_battle_config = config.duplicate(true)
@@ -158,12 +182,17 @@ func _ready() -> void:
 	_parse_obstacles()
 	var formations_config: Dictionary = _combat_config.get("formations", {})
 	_formation_template_id = str(formations_config.get("default_template", ""))
+	_orders_config = _combat_config.get("orders", {}) if _combat_config.get("orders", {}) is Dictionary else {}
 	_init_scenario()
 	_prepare_lead_designs()
 	_build_world()
 	_spawn_fleets()
 	_frame_opening_camera()
 	_build_hud()
+	# Built after ships spawn so pre-existing ship instance IDs (and tie angles) never shift.
+	_build_altitude_guide()
+	var opening_centroid := _fleet_centroid(_player_ships)
+	_last_ground_order_point = Vector3(opening_centroid.x, 0.0, opening_centroid.z)
 	_refresh_hud()
 
 func _exit_tree() -> void:
@@ -205,7 +234,7 @@ func _apply_arena_bounds() -> void:
 	_combat_config["simulation"] = _simulation_config
 	var half_x := float(_arena_data.get("half_x", 0.0))
 	var half_z := float(_arena_data.get("half_z", 0.0))
-	var half_y := RosterStore.arena_half_y(_arena_data)
+	var half_y := RosterStore.arena_half_y(_arena_data) if _arena_data.has("half_y") else maxf(float(_simulation_config.get("arena_half_y", 0.0)), 0.0)
 	_arena_half_x = float(_simulation_config.get("arena_half_x", 0.0))
 	_arena_half_z = float(_simulation_config.get("arena_half_z", 0.0))
 	_arena_half_y = half_y
@@ -242,9 +271,7 @@ func _init_scenario() -> void:
 	if _scenario_red_positions.is_empty():
 		var fallback = _combat_config.get("simulation", {}).get("scenario", {}).get("enemy_spawns", [])
 		if fallback is Array:
-			for raw in fallback:
-				if raw is Array and (raw as Array).size() >= 2:
-					_scenario_red_positions.append(Vector3(float(raw[0]), 0.0, float(raw[1])))
+			_scenario_red_positions.assign(_parse_spawn_points(fallback))
 	if _scenario_red_positions.is_empty():
 		_scenario_red_positions.append(Vector3(0.0, 0.0, -34.0))
 	_scenario_red_yaw = deg_to_rad(float(layout.get("red_yaw_deg", 180.0)))
@@ -731,6 +758,30 @@ func _build_command_card() -> void:
 	_formation_option.item_selected.connect(_on_formation_template_selected)
 	formation_row.add_child(_formation_option)
 
+	var altitude_row := HBoxContainer.new()
+	altitude_row.add_theme_constant_override("separation", 8)
+	content.add_child(altitude_row)
+	var altitude_label := _make_label("ALTITUDE", 11, UiKit.COL_MUTED)
+	altitude_row.add_child(altitude_label)
+	_altitude_spin = SpinBox.new()
+	_altitude_spin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_altitude_spin.min_value = -_arena_half_y
+	_altitude_spin.max_value = maxf(_arena_half_y, 0.0)
+	_altitude_spin.step = maxf(float(_orders_config.get("altitude_field_step", 5.0)), 0.01)
+	_altitude_spin.suffix = " m"
+	_altitude_spin.allow_greater = false
+	_altitude_spin.allow_lesser = false
+	_altitude_spin.tooltip_text = "Target altitude y in metres (clamped to +/-half_y). Press MOVE Y or Enter to move selected ships to this altitude; Shift-click queues."
+	altitude_row.add_child(_altitude_spin)
+	var spin_line_edit := _altitude_spin.get_line_edit()
+	if spin_line_edit != null:
+		spin_line_edit.text_submitted.connect(_on_altitude_spin_submitted)
+	_altitude_move_button = Button.new()
+	_altitude_move_button.text = "MOVE Y"
+	_altitude_move_button.tooltip_text = "Move selected ships to the last ground-order X/Z (or fleet centroid) at the ALTITUDE field y. Shift-click queues."
+	_altitude_move_button.pressed.connect(_on_altitude_move_pressed)
+	altitude_row.add_child(_altitude_move_button)
+
 	var roe_row := HBoxContainer.new()
 	roe_row.add_theme_constant_override("separation", 8)
 	content.add_child(roe_row)
@@ -992,22 +1043,26 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey:
 		var key := event as InputEventKey
 		if key.pressed and not key.echo:
-			if key.keycode == KEY_P:
+			var text_focused := _is_text_input_focused()
+			if key.keycode == KEY_P and not text_focused:
 				_toggle_pause()
 				get_viewport().set_input_as_handled()
 			elif key.keycode == KEY_F3:
 				_toggle_debug_overlay()
 				get_viewport().set_input_as_handled()
-			elif key.keycode == KEY_C:
+			elif key.keycode == KEY_C and not text_focused:
 				_toggle_command_card_visibility()
 				get_viewport().set_input_as_handled()
 			elif key.keycode == KEY_ESCAPE and not _finished:
-				_clear_selection()
+				if _rmb_pending or _rmb_altitude_mode:
+					_cancel_altitude_gesture()
+				else:
+					_clear_selection()
 				get_viewport().set_input_as_handled()
-			elif key.keycode == KEY_A and key.ctrl_pressed and not _finished:
+			elif key.keycode == KEY_A and key.ctrl_pressed and not _finished and not text_focused:
 				_select_all_player_ships()
 				get_viewport().set_input_as_handled()
-			elif not _finished and not get_tree().paused:
+			elif not _finished and not get_tree().paused and not text_focused:
 				var roe_order: Array = _combat_config.get("roe", {}).get("order", [])
 				var roe_index := -1
 				match key.keycode:
@@ -1037,6 +1092,15 @@ func _unhandled_input(event: InputEvent) -> void:
 					_cancel_last_queued_order()
 					get_viewport().set_input_as_handled()
 		return
+	# RMB release always resolves or clears a tracked RMB gesture first, even if paused mid-hold.
+	if event is InputEventMouseButton:
+		var release_button := event as InputEventMouseButton
+		if release_button.button_index == MOUSE_BUTTON_RIGHT and not release_button.pressed:
+			if _rmb_pending or _rmb_cancelled:
+				_finish_rmb_gesture(release_button)
+				_clear_rmb_gesture_state()
+				get_viewport().set_input_as_handled()
+			return
 	if _finished or get_tree().paused:
 		return
 	if event is InputEventMouseButton:
@@ -1058,10 +1122,11 @@ func _unhandled_input(event: InputEvent) -> void:
 					_select_at_position(button.position, button.shift_pressed)
 				get_viewport().set_input_as_handled()
 		elif button.button_index == MOUSE_BUTTON_RIGHT and button.pressed:
-			var use_attack_move := button.ctrl_pressed or _attack_move_mode
-			_issue_order_at(button.position, button.shift_pressed, use_attack_move)
-			if _attack_move_mode:
-				_set_attack_move_mode(false)
+			_begin_rmb_gesture(button)
+			get_viewport().set_input_as_handled()
+	elif event is InputEventMouseMotion and _rmb_pending:
+		_update_rmb_altitude_drag(event as InputEventMouseMotion)
+		if _rmb_altitude_mode:
 			get_viewport().set_input_as_handled()
 	elif event is InputEventMouseMotion and _drag_active:
 		var motion := event as InputEventMouseMotion
@@ -1069,6 +1134,134 @@ func _unhandled_input(event: InputEvent) -> void:
 		var rect := _make_drag_rect()
 		_selection_box.set_drag_rect(rect, rect.size.x >= 4.0 or rect.size.y >= 4.0)
 		get_viewport().set_input_as_handled()
+
+func _is_text_input_focused() -> bool:
+	var vp := get_viewport()
+	if vp == null:
+		return false
+	return vp.gui_get_focus_owner() is LineEdit
+
+## RMB press audit: enemy hits issue attack immediately (never altitude drag);
+## ground presses with a live selection track a potential click or vertical drag.
+func _begin_rmb_gesture(button: InputEventMouseButton) -> void:
+	_clear_rmb_gesture_state()
+	var use_attack_move := button.ctrl_pressed or _attack_move_mode
+	var append := button.shift_pressed
+	var selected := _valid_selected_ships()
+	if selected.is_empty():
+		if _attack_move_mode:
+			_set_attack_move_mode(false)
+		return
+	var clicked := _ship_at_screen_position(button.position)
+	if clicked != null and clicked.team == TEAM_ENEMY:
+		for ship in selected:
+			ship.issue_attack(clicked, append)
+		_spawn_move_marker(clicked.global_position, PaletteData.color("fx.attack_move"))
+		if _attack_move_mode:
+			_set_attack_move_mode(false)
+		_refresh_hud()
+		return
+	var ground = _ground_point(button.position)
+	if _attack_move_mode:
+		_set_attack_move_mode(false)
+	if ground == null or not (ground is Vector3):
+		return
+	_rmb_pending = true
+	_rmb_cancelled = false
+	_rmb_altitude_mode = false
+	_rmb_press_position = button.position
+	var ground_point: Vector3 = ground
+	_rmb_ground_point = Vector3(ground_point.x, 0.0, ground_point.z)
+	_rmb_append = append
+	_rmb_attack_move = use_attack_move
+	_rmb_altitude_y = 0.0
+
+func _update_rmb_altitude_drag(motion: InputEventMouseMotion) -> void:
+	if not _rmb_pending or _rmb_cancelled:
+		return
+	if not _rmb_altitude_mode:
+		if AltitudeOrderScript.is_altitude_drag(
+			_rmb_press_position,
+			motion.position,
+			float(_orders_config.get("altitude_drag_threshold_px", 24.0)),
+			_arena_half_y
+		):
+			_rmb_altitude_mode = true
+	if _rmb_altitude_mode:
+		_rmb_altitude_y = AltitudeOrderScript.altitude_from_drag(
+			_rmb_press_position.y,
+			motion.position.y,
+			float(_orders_config.get("altitude_sensitivity", 1.25)),
+			_arena_half_y
+		)
+		_render_altitude_guide(_rmb_ground_point, _rmb_altitude_y)
+
+func _finish_rmb_gesture(button: InputEventMouseButton) -> void:
+	if not _rmb_pending or _rmb_cancelled:
+		return
+	var was_altitude := _rmb_altitude_mode
+	var append := _rmb_append or button.shift_pressed
+	var use_attack_move := _rmb_attack_move
+	var ground := _rmb_ground_point
+	var altitude_y := _clamp_altitude(_rmb_altitude_y) if was_altitude else 0.0
+	# Clear state before committing so UI refresh sees a clean gesture state.
+	_rmb_pending = false
+	_rmb_altitude_mode = false
+	_rmb_altitude_y = 0.0
+	_hide_altitude_guide()
+	var selected := _valid_selected_ships()
+	if selected.is_empty():
+		return
+	var point := Vector3(ground.x, altitude_y, ground.z)
+	var destination := _issue_group_ground_order(selected, point, append, use_attack_move)
+	_spawn_move_marker(destination, PaletteData.color("fx.attack_move") if use_attack_move else PaletteData.color("fx.move"))
+	if was_altitude:
+		_altitude_commit_count += 1
+	_refresh_hud()
+
+## Esc during altitude mode cancels the gesture back to normal planar command
+## state: no 3D order is committed and selection is preserved. The matching RMB
+## release is swallowed until RMB is next released.
+func _cancel_altitude_gesture() -> void:
+	if not _rmb_pending and not _rmb_altitude_mode:
+		return
+	_altitude_cancel_count += 1
+	_rmb_pending = false
+	_rmb_altitude_mode = false
+	_rmb_cancelled = true
+	_rmb_altitude_y = 0.0
+	_hide_altitude_guide()
+	_refresh_hud()
+
+func _clear_rmb_gesture_state() -> void:
+	_rmb_pending = false
+	_rmb_cancelled = false
+	_rmb_altitude_mode = false
+	_rmb_altitude_y = 0.0
+	_rmb_append = false
+	_rmb_attack_move = false
+	_hide_altitude_guide()
+
+func _clamp_altitude(value: float) -> float:
+	return AltitudeOrderScript.clamp_altitude(value, _arena_half_y)
+
+func get_altitude_gesture_state() -> Dictionary:
+	return {
+		"pending": _rmb_pending,
+		"cancelled": _rmb_cancelled,
+		"altitude_mode": _rmb_altitude_mode,
+		"ground_point": _rmb_ground_point,
+		"altitude_y": _rmb_altitude_y if _rmb_altitude_mode else 0.0,
+		"commit_count": _altitude_commit_count,
+		"cancel_count": _altitude_cancel_count,
+		"guide_visible": _altitude_guide_root != null and is_instance_valid(_altitude_guide_root) and _altitude_guide_root.visible,
+		"guide_label": _altitude_guide_label.text if _altitude_guide_label != null else "",
+		"guide_label_visible": _altitude_guide_root != null and is_instance_valid(_altitude_guide_root) and _altitude_guide_root.visible and _altitude_guide_label != null and _altitude_guide_label.visible,
+		"disc_fill_visible": _altitude_disc_fill != null and _altitude_guide_root != null and is_instance_valid(_altitude_guide_root) and _altitude_guide_root.visible,
+		"hud_label": _altitude_gesture_label.text if _altitude_gesture_label != null else "",
+		"hud_label_visible": _altitude_gesture_label != null and _altitude_gesture_label.visible,
+		"guide_segments": _altitude_guide_segment_count
+	}
 
 func _make_drag_rect() -> Rect2:
 	var top_left := Vector2(minf(_drag_start.x, _drag_current.x), minf(_drag_start.y, _drag_current.y))
@@ -1156,7 +1349,7 @@ func _ship_at_screen_position(screen_position: Vector2) -> ShipController:
 			best = ship
 	return best
 
-func _issue_order_at(screen_position: Vector2, append: bool = false, attack_move: bool = false) -> void:
+func _issue_order_at(screen_position: Vector2, append: bool = false, attack_move: bool = false, altitude_y: Variant = null) -> void:
 	var selected := _valid_selected_ships()
 	if selected.is_empty():
 		return
@@ -1169,12 +1362,16 @@ func _issue_order_at(screen_position: Vector2, append: bool = false, attack_move
 	var ground = _ground_point(screen_position)
 	if ground == null:
 		return
-	var destination: Vector3 = _issue_group_ground_order(selected, ground, append, attack_move)
+	var target_point: Vector3 = ground
+	if altitude_y is float or altitude_y is int:
+		target_point.y = _clamp_altitude(float(altitude_y))
+	var destination: Vector3 = _issue_group_ground_order(selected, target_point, append, attack_move)
 	_spawn_move_marker(destination, PaletteData.color("fx.attack_move") if attack_move else PaletteData.color("fx.move"))
 
 func _issue_group_ground_order(members: Array[ShipController], point: Vector3, append: bool, attack_move: bool) -> Vector3:
 	if members.is_empty():
 		return point
+	point.y = _clamp_altitude(point.y)
 	var max_radius := 0.0
 	for member in members:
 		if member != null and is_instance_valid(member) and member.alive:
@@ -1183,7 +1380,8 @@ func _issue_group_ground_order(members: Array[ShipController], point: Vector3, a
 		point = members[0].steering.resolve_destination_overlap(point, max_radius, _obstacles)
 		point.x = clampf(point.x, -_arena_half_x, _arena_half_x)
 		point.z = clampf(point.z, -_arena_half_z, _arena_half_z)
-		point.y = 0.0
+		point.y = _clamp_altitude(point.y)
+	_last_ground_order_point = Vector3(point.x, 0.0, point.z)
 	var centroid := _fleet_centroid(members)
 	var start_anchor := _fleet_tail_point(members) if append else centroid
 	var heading := Vector3(point.x - start_anchor.x, 0.0, point.z - start_anchor.z)
@@ -1230,7 +1428,8 @@ func _fleet_centroid(members: Array[ShipController]) -> Vector3:
 			count += 1
 	if count == 0:
 		return Vector3.ZERO
-	return Vector3(total.x / float(count), 0.0, total.z / float(count))
+	var avg_y := (total.y / float(count)) if _arena_half_y > 0.0 else 0.0
+	return Vector3(total.x / float(count), avg_y, total.z / float(count))
 
 func _fleet_tail_point(members: Array[ShipController]) -> Vector3:
 	var latest := Vector3.ZERO
@@ -1244,7 +1443,7 @@ func _fleet_tail_point(members: Array[ShipController]) -> Vector3:
 			found = true
 			break
 	if found:
-		return Vector3(latest.x, 0.0, latest.z)
+		return Vector3(latest.x, latest.y if _arena_half_y > 0.0 else 0.0, latest.z)
 	return _fleet_centroid(members)
 
 func _valid_selected_ships() -> Array[ShipController]:
@@ -1304,6 +1503,34 @@ func _on_formation_template_selected(index: int) -> void:
 	if _formation_option == null or index < 0:
 		return
 	_formation_template_id = str(_formation_option.get_item_metadata(index))
+
+func _on_altitude_move_pressed() -> void:
+	_issue_altitude_field_order(Input.is_key_pressed(KEY_SHIFT))
+
+func _on_altitude_spin_submitted(_text: String = "") -> void:
+	_issue_altitude_field_order(Input.is_key_pressed(KEY_SHIFT))
+
+## Accessible altitude path: issues a Move (or armed Attack-Move) order to the
+## last ground-order X/Z (or fleet centroid X/Z) at the command-card ALTITUDE y.
+func _issue_altitude_field_order(append: bool = false) -> Vector3:
+	if _finished:
+		return Vector3.ZERO
+	var selected := _valid_selected_ships()
+	if selected.is_empty():
+		return Vector3.ZERO
+	var field_y := float(_altitude_spin.value) if _altitude_spin != null else 0.0
+	var target_y := _clamp_altitude(field_y)
+	if _altitude_spin != null and not is_equal_approx(field_y, target_y):
+		_altitude_spin.value = target_y
+	var ground := Vector3(_last_ground_order_point.x, 0.0, _last_ground_order_point.z)
+	var point := AltitudeOrderScript.destination_with_altitude(ground, target_y, _arena_half_y)
+	var use_attack_move := _attack_move_mode
+	var destination := _issue_group_ground_order(selected, point, append, use_attack_move)
+	_spawn_move_marker(destination, PaletteData.color("fx.attack_move") if use_attack_move else PaletteData.color("fx.move"))
+	if _attack_move_mode:
+		_set_attack_move_mode(false)
+	_refresh_hud()
+	return destination
 
 func _toggle_attack_move_mode() -> void:
 	_set_attack_move_mode(not _attack_move_mode)
@@ -1587,6 +1814,8 @@ func _toggle_pause() -> void:
 	if get_tree().paused and _drag_active:
 		_drag_active = false
 		_selection_box.set_drag_rect(Rect2(), false)
+	if get_tree().paused and (_rmb_pending or _rmb_altitude_mode):
+		_cancel_altitude_gesture()
 
 func _on_back_pressed() -> void:
 	get_tree().paused = false
@@ -1854,7 +2083,10 @@ func _update_command_card() -> void:
 			var target_text := ""
 			if entry.has("position"):
 				var position: Vector3 = entry["position"]
-				target_text = " (%.0f, %.0f)" % [position.x, position.z]
+				if absf(position.y) > 0.001:
+					target_text = " (%.0f, y %+.0f, %.0f)" % [position.x, position.y, position.z]
+				else:
+					target_text = " (%.0f, %.0f)" % [position.x, position.z]
 			elif entry.has("target_id"):
 				target_text = " [ship]"
 			lines.append("%s %s%s" % [marker, str(entry.get("label", "Order")), target_text])
@@ -1974,6 +2206,7 @@ func _simulation_step(delta: float) -> void:
 	if telemetry != null:
 		telemetry.record_time(float(_simulation_tick) / maxf(float(_tick_rate), 1.0))
 	_tick_formations(delta)
+	_tick_ai_commander()
 	_step_impact_fx(delta)
 	var ships: Array[ShipController] = []
 	for ship in _player_ships:
@@ -1996,6 +2229,53 @@ func _simulation_step(delta: float) -> void:
 	_bolts = live_bolts
 	_sync_impact_telemetry()
 	_update_scenario(delta)
+
+## Deterministic fleet-level altitude doctrine hook (Phase C7). Only runs in
+## arenas with real vertical extent (half_y > 0), only on idle enemy ships with
+## firing ROE, at a fixed tick interval, with zero RNG draws. half_y=0 arenas
+## return before touching any state, so planar simulation stays byte-identical.
+func _tick_ai_commander() -> void:
+	if _arena_half_y <= 0.0:
+		return
+	var ai_cfg: Dictionary = _combat_config.get("ai_commander", {}) if _combat_config.get("ai_commander", {}) is Dictionary else {}
+	if not bool(ai_cfg.get("altitude_enabled", false)):
+		return
+	var interval := maxi(int(ai_cfg.get("evaluation_interval_ticks", 90)), 1)
+	if _simulation_tick % interval != 0:
+		return
+	for ship in _enemy_ships:
+		if ship == null or not is_instance_valid(ship) or not ship.alive:
+			continue
+		if ship.roe == null or not ship.roe.can_fire():
+			continue
+		if ship.order_queue != null and not ship.order_queue.is_empty():
+			continue
+		var best_target: ShipController = null
+		var best_distance_3d := INF
+		for candidate in _player_ships:
+			if candidate == null or not is_instance_valid(candidate) or not candidate.alive:
+				continue
+			var d3 := ship.global_position.distance_to(candidate.global_position)
+			if d3 < best_distance_3d:
+				best_distance_3d = d3
+				best_target = candidate
+		if best_target == null:
+			continue
+		var decision: Dictionary = AICommanderScript.evaluate_altitude_destination(
+			ship.global_position,
+			best_target.global_position,
+			_arena_half_y,
+			ship.sensor_range,
+			ai_cfg
+		)
+		if bool(decision.get("issue", false)) and decision.get("destination", null) is Vector3:
+			var destination: Vector3 = decision["destination"]
+			var order := ship.issue_move(destination)
+			if not order.is_empty():
+				_ai_altitude_orders_issued += 1
+
+func get_ai_altitude_orders_issued() -> int:
+	return _ai_altitude_orders_issued
 
 func _spawn_scenario_wave(wave_index: int, wave: Dictionary) -> void:
 	if _scenario_enemy_templates.is_empty():
@@ -2133,21 +2413,33 @@ func _parse_obstacles() -> void:
 		if not (raw is Dictionary):
 			continue
 		var obstacle: Dictionary = raw
-		var coordinates = obstacle.get("position", [])
-		if not (coordinates is Array) or coordinates.size() < 2:
+		var pos := _spatial_position_from_raw(obstacle.get("position", []), Vector3.INF)
+		if pos == Vector3.INF:
 			continue
 		_obstacles.append({
 			"id": str(obstacle.get("id", "")),
-			"position": Vector3(float(coordinates[0]), 0.0, float(coordinates[1])),
+			"position": pos,
 			"radius": float(obstacle.get("radius", 0.0))
 		})
+
+static func _spatial_position_from_raw(raw, fallback: Vector3 = Vector3.ZERO) -> Vector3:
+	if raw is Vector3:
+		return raw
+	if raw is Array:
+		var arr: Array = raw
+		if arr.size() >= 3:
+			return Vector3(float(arr[0]), float(arr[1]), float(arr[2]))
+		if arr.size() >= 2:
+			return Vector3(float(arr[0]), 0.0, float(arr[1]))
+	return fallback
 
 func _parse_spawn_points(raw) -> Array[Vector3]:
 	var result: Array[Vector3] = []
 	if raw is Array:
 		for item in raw:
-			if item is Array and item.size() >= 2:
-				result.append(Vector3(float(item[0]), 0.0, float(item[1])))
+			var point := _spatial_position_from_raw(item, Vector3.INF)
+			if point != Vector3.INF:
+				result.append(point)
 	return result
 
 func _build_obstacle_visuals() -> void:
@@ -2164,16 +2456,10 @@ func _build_obstacle_visuals() -> void:
 		var spawn_position: Vector3 = obstacle.get("position", Vector3.ZERO)
 		var sphere := SphereMesh.new()
 		sphere.radius = radius
-		sphere.height = radius * 1.2
-		sphere.radial_segments = 16
-		sphere.rings = 8
 		var rock := MeshInstance3D.new()
 		rock.mesh = sphere
 		rock.material_override = rock_material
-		rock.position = Vector3(spawn_position.x, -0.2, spawn_position.z)
-		rock.scale = Vector3(1.0, 0.45, 1.0)
 		rock.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_world.add_child(rock)
 		var ring_mesh := TorusMesh.new()
 		ring_mesh.inner_radius = radius
 		ring_mesh.outer_radius = radius * 1.06
@@ -2182,27 +2468,37 @@ func _build_obstacle_visuals() -> void:
 		var rim := MeshInstance3D.new()
 		rim.mesh = ring_mesh
 		rim.material_override = rim_material
-		rim.position = Vector3(spawn_position.x, -1.1, spawn_position.z)
 		rim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		if absf(spawn_position.y) <= 0.000001:
+			# Planar slab obstacle keeps its authored flattened presentation.
+			sphere.height = radius * 1.2
+			rock.position = Vector3(spawn_position.x, -0.2, spawn_position.z)
+			rock.scale = Vector3(1.0, 0.45, 1.0)
+			rim.position = Vector3(spawn_position.x, -1.1, spawn_position.z)
+		else:
+			# 3D obstacle is a true sphere at its data position + radius.
+			sphere.height = radius * 2.0
+			rock.position = spawn_position
+			rim.position = spawn_position
+		_world.add_child(rock)
 		_world.add_child(rim)
 
 func get_obstacles() -> Array[Dictionary]:
 	return _obstacles
 
 func has_line_of_sight(from_position: Vector3, to_position: Vector3, _ignore_ship = null) -> bool:
-	var start := Vector2(from_position.x, from_position.z)
-	var finish := Vector2(to_position.x, to_position.z)
-	var segment := finish - start
+	# 3D ray segment vs. obstacle sphere; at y=0 arithmetic matches legacy XZ LOS.
+	var segment := to_position - from_position
 	var segment_length_sq := segment.length_squared()
 	if segment_length_sq <= 0.000001:
 		return true
 	for obstacle in _obstacles:
 		var obstacle_position: Vector3 = obstacle.get("position", Vector3.ZERO)
-		var center := Vector2(obstacle_position.x, obstacle_position.z)
 		var radius := float(obstacle.get("radius", 0.0))
-		var t := clampf((center - start).dot(segment) / segment_length_sq, 0.0, 1.0)
-		var closest := start + segment * t
-		if closest.distance_to(center) < radius:
+		var to_center := obstacle_position - from_position
+		var t := clampf(to_center.dot(segment) / segment_length_sq, 0.0, 1.0)
+		var closest := from_position + segment * t
+		if (closest - obstacle_position).length() < radius:
 			return false
 	return true
 
@@ -2287,7 +2583,7 @@ func _spawn_move_marker(point: Vector3, color: Color) -> void:
 	var marker := MeshInstance3D.new()
 	marker.mesh = torus
 	marker.material_override = material
-	marker.position = Vector3(point.x, 0.25, point.z)
+	marker.position = Vector3(point.x, point.y + 0.25, point.z)
 	marker.scale = Vector3.ONE * 0.45
 	marker.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_world.add_child(marker)
@@ -2295,6 +2591,172 @@ func _spawn_move_marker(point: Vector3, color: Color) -> void:
 	tween.tween_property(marker, "scale", Vector3.ONE * 1.5, 0.45)
 	tween.tween_property(material, "albedo_color", PaletteData.with_alpha(color, 0.0), 0.45)
 	tween.finished.connect(marker.queue_free)
+
+func _build_altitude_guide() -> void:
+	if _world == null:
+		return
+	_altitude_guide_root = Node3D.new()
+	_altitude_guide_root.name = "AltitudeGuide"
+	_world.add_child(_altitude_guide_root)
+	_altitude_guide_mesh = ImmediateMesh.new()
+	_altitude_guide_instance = MeshInstance3D.new()
+	_altitude_guide_instance.name = "GuideLines"
+	var material := StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.vertex_color_use_as_albedo = true
+	material.no_depth_test = true
+	material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	material.render_priority = 2
+	_altitude_guide_instance.material_override = material
+	_altitude_guide_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_altitude_guide_instance.mesh = _altitude_guide_mesh
+	_altitude_guide_root.add_child(_altitude_guide_instance)
+	_altitude_guide_label = Label3D.new()
+	_altitude_guide_label.name = "AltitudeReadout"
+	_altitude_guide_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_altitude_guide_label.no_depth_test = true
+	_altitude_guide_label.font_size = 28
+	_altitude_guide_label.pixel_size = maxf(float(_orders_config.get("altitude_label_pixel_size", 0.09)), 0.001)
+	_altitude_guide_label.outline_size = 6
+	_altitude_guide_label.modulate = PaletteData.color("ui.accent.bright")
+	_altitude_guide_label.outline_modulate = PaletteData.color("scene.background")
+	_altitude_guide_label.render_priority = 4
+	_altitude_guide_root.add_child(_altitude_guide_label)
+
+	# Subtle translucent altitude disc fill (squared palette material; cull off so visible from below).
+	_altitude_disc_fill = MeshInstance3D.new()
+	_altitude_disc_fill.name = "AltitudeDiscFill"
+	_altitude_disc_fill.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var disc_cyl := CylinderMesh.new()
+	disc_cyl.top_radius = 1.0
+	disc_cyl.bottom_radius = 1.0
+	disc_cyl.height = 0.05
+	disc_cyl.radial_segments = 48
+	disc_cyl.rings = 1
+	_altitude_disc_fill.mesh = disc_cyl
+	var fill_material := StandardMaterial3D.new()
+	fill_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	fill_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	fill_material.albedo_color = PaletteData.with_alpha(PaletteData.color("fx.route"), 0.18)
+	fill_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_altitude_disc_fill.material_override = fill_material
+	_altitude_guide_root.add_child(_altitude_disc_fill)
+	_altitude_guide_root.visible = false
+
+	if _hud_root != null:
+		_altitude_gesture_label = Label.new()
+		_altitude_gesture_label.name = "AltitudeHudReadout"
+		_altitude_gesture_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_altitude_gesture_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_altitude_gesture_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		_altitude_gesture_label.add_theme_font_size_override("font_size", 15)
+		_altitude_gesture_label.add_theme_color_override("font_color", UiKit.COL_ACCENT)
+		_altitude_gesture_label.add_theme_constant_override("outline_size", 6)
+		_altitude_gesture_label.add_theme_color_override("font_outline_color", PaletteData.color("scene.background"))
+		_altitude_gesture_label.anchor_left = 0.5
+		_altitude_gesture_label.anchor_right = 0.5
+		_altitude_gesture_label.anchor_top = 1.0
+		_altitude_gesture_label.anchor_bottom = 1.0
+		_altitude_gesture_label.offset_left = -300.0
+		_altitude_gesture_label.offset_right = 300.0
+		_altitude_gesture_label.offset_top = -116.0
+		_altitude_gesture_label.offset_bottom = -88.0
+		_altitude_gesture_label.visible = false
+		_hud_root.add_child(_altitude_gesture_label)
+
+func _render_altitude_guide(ground_point: Vector3, y: float) -> void:
+	if _altitude_guide_mesh == null or _altitude_guide_root == null:
+		return
+	_altitude_guide_mesh.clear_surfaces()
+	_altitude_guide_mesh.surface_begin(Mesh.PRIMITIVE_LINES)
+	_altitude_guide_segment_count = 0
+	var stem_color := PaletteData.color("ui.accent.bright")
+	var disc_color := PaletteData.color("fx.route")
+	var ground_color := PaletteData.with_alpha(PaletteData.color("ui.accent"), 0.75)
+	var gx := ground_point.x
+	var gz := ground_point.z
+	_guide_segment(Vector3(gx, 0.0, gz), Vector3(gx, y, gz), stem_color)
+	var radius := maxf(float(_orders_config.get("altitude_disc_radius", 9.0)), 0.5)
+	var segments := maxi(int(_orders_config.get("altitude_disc_segments", 48)), 12)
+	# Ground-plane reference ring.
+	var ground_ring_radius := radius * 0.45
+	for i in range(24):
+		var a0 := TAU * float(i) / 24.0
+		var a1 := TAU * float(i + 1) / 24.0
+		_guide_segment(
+			Vector3(gx + cos(a0) * ground_ring_radius, 0.0, gz + sin(a0) * ground_ring_radius),
+			Vector3(gx + cos(a1) * ground_ring_radius, 0.0, gz + sin(a1) * ground_ring_radius),
+			ground_color
+		)
+	# Altitude disc: outer and inner rings plus crosshair spokes and radial ticks.
+	var outer_color := stem_color
+	for i in range(segments):
+		var a0 := TAU * float(i) / float(segments)
+		var a1 := TAU * float(i + 1) / float(segments)
+		_guide_segment(
+			Vector3(gx + cos(a0) * radius, y, gz + sin(a0) * radius),
+			Vector3(gx + cos(a1) * radius, y, gz + sin(a1) * radius),
+			outer_color
+		)
+		_guide_segment(
+			Vector3(gx + cos(a0) * radius * 0.62, y, gz + sin(a0) * radius * 0.62),
+			Vector3(gx + cos(a1) * radius * 0.62, y, gz + sin(a1) * radius * 0.62),
+			disc_color
+		)
+		if i % 4 == 0:
+			_guide_segment(
+				Vector3(gx + cos(a0) * radius, y, gz + sin(a0) * radius),
+				Vector3(gx + cos(a0) * radius * 1.16, y, gz + sin(a0) * radius * 1.16),
+				stem_color
+			)
+	for spoke in [Vector3.RIGHT, Vector3.LEFT, Vector3.FORWARD, Vector3.BACK]:
+		_guide_segment(Vector3(gx, y, gz) + (spoke as Vector3) * (radius * 0.15), Vector3(gx, y, gz) + (spoke as Vector3) * (radius * 1.28), disc_color)
+	_altitude_guide_mesh.surface_end()
+	if _altitude_disc_fill != null:
+		_altitude_disc_fill.position = Vector3(gx, y, gz)
+		_altitude_disc_fill.scale = Vector3(radius, 1.0, radius)
+	var height_offset := maxf(float(_orders_config.get("altitude_label_height_offset", 3.0)), 0.5)
+	var formatted_y := "%+.1f m" % y
+	var label_pos := Vector3(gx, y + maxf(height_offset, radius * 0.85), gz)
+	# Size pixel_size from true camera-to-label distance so glyph height stays ~30 screen px.
+	var dist_to_label := 60.0
+	var fov_deg := 46.0
+	var viewport_h := 900.0
+	if _camera != null and is_instance_valid(_camera):
+		dist_to_label = maxf(_camera.global_position.distance_to(label_pos), 5.0)
+		fov_deg = _camera.fov
+		if _camera.get_viewport() != null:
+			viewport_h = maxf(_camera.get_viewport().get_visible_rect().size.y, 1.0)
+	var world_per_px := (2.0 * dist_to_label * tan(deg_to_rad(fov_deg * 0.5))) / viewport_h
+	_altitude_guide_label.pixel_size = maxf((30.0 * world_per_px) / 28.0, 0.0005)
+	_altitude_guide_label.text = "Y = %s" % formatted_y
+	# Above the disc top so the vertical stem (ending at y) never crosses the text.
+	_altitude_guide_label.position = label_pos
+	_altitude_guide_label.visible = true
+	_altitude_guide_root.visible = true
+	if _altitude_gesture_label != null:
+		_altitude_gesture_label.text = "ALTITUDE  Y = %s   |   release RMB commits   |   Esc cancels to planar" % formatted_y
+		_altitude_gesture_label.visible = true
+	# Mirror live drag altitude into the command card ALTITUDE field (no order side effect).
+	if _altitude_spin != null:
+		_altitude_spin.value = _clamp_altitude(y)
+
+func _guide_segment(a: Vector3, b: Vector3, color: Color) -> void:
+	_altitude_guide_mesh.surface_set_color(color)
+	_altitude_guide_mesh.surface_add_vertex(a)
+	_altitude_guide_mesh.surface_set_color(color)
+	_altitude_guide_mesh.surface_add_vertex(b)
+	_altitude_guide_segment_count += 1
+
+func _hide_altitude_guide() -> void:
+	if _altitude_guide_mesh != null:
+		_altitude_guide_mesh.clear_surfaces()
+	if _altitude_guide_root != null and is_instance_valid(_altitude_guide_root):
+		_altitude_guide_root.visible = false
+	if _altitude_gesture_label != null and is_instance_valid(_altitude_gesture_label):
+		_altitude_gesture_label.visible = false
+	_altitude_guide_segment_count = 0
 
 func _add_world_box(box_size: Vector3, spawn_position: Vector3, material: Material) -> MeshInstance3D:
 	var mesh := BoxMesh.new()

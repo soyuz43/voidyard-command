@@ -64,6 +64,7 @@ func _check_capital_staging(carrier_staging: Dictionary, small_staging: Dictiona
 	var scale := float(rules.get("engagement_scale", 1.0))
 	var expected_half_x := float(rules.get("half_x", 0.0)) * scale
 	var expected_half_z := float(rules.get("half_z", 0.0)) * scale
+	var expected_half_y := float(rules.get("half_y", 0.0)) * scale
 	_check(
 		bool(carrier_staging.get("capital", false))
 		and absf(float(carrier_staging.get("engagement_scale", 0.0)) - scale) < 0.001
@@ -76,9 +77,16 @@ func _check_capital_staging(carrier_staging: Dictionary, small_staging: Dictiona
 	_check(
 		absf(float(carrier_staging.get("ship_half_x", 0.0)) - expected_half_x) < 0.001
 		and absf(float(carrier_staging.get("ship_half_z", 0.0)) - expected_half_z) < 0.001
-		and absf(float(carrier_staging.get("half_y", -1.0))) < 0.001
+		and absf(float(carrier_staging.get("half_y", -1.0)) - expected_half_y) < 0.001
+		and absf(float(carrier_staging.get("ship_half_y", -1.0)) - expected_half_y) < 0.001
+		and expected_half_y > 0.0
 		and absf(float(carrier_staging.get("ship_y", -1.0))) < 0.001,
-		"Capital arena half extents (planar half_y=0) reach the carrier's own movement clamp."
+		"Capital arena half extents including real half_y reach the carrier's own movement clamp while spawn stays on y=0."
+	)
+	_check(
+		absf(float(carrier_staging.get("clamped_above_y", 0.0)) - expected_half_y) < 0.001
+		and absf(float(carrier_staging.get("clamped_below_y", 0.0)) + expected_half_y) < 0.001,
+		"Carrier _clamp_point clamps over-volume altitude orders to +half_y and -half_y."
 	)
 	var default_half_z := float(Catalog.get_combat_config().get("simulation", {}).get("arena_half_z", 0.0))
 	_check(
@@ -270,12 +278,18 @@ func _staging_snapshot(battle) -> Dictionary:
 		"camera_span": float(battle._camera.visible_span_at_target()) if battle._camera != null else 0.0,
 		"player_z": 0.0,
 		"enemy_z": 0.0,
-		"ship_y": 0.0
+		"ship_y": 0.0,
+		"ship_half_y": 0.0,
+		"clamped_above_y": 0.0,
+		"clamped_below_y": 0.0
 	}
 	var player = battle._player_ships[0] if not battle._player_ships.is_empty() else null
 	if player != null and is_instance_valid(player):
 		snapshot["ship_half_x"] = float(player._arena_half_x)
 		snapshot["ship_half_z"] = float(player._arena_half_z)
+		snapshot["ship_half_y"] = float(player._arena_half_y)
+		snapshot["clamped_above_y"] = float(player._clamp_point(Vector3(0.0, player._arena_half_y * 2.0, 0.0)).y)
+		snapshot["clamped_below_y"] = float(player._clamp_point(Vector3(0.0, -player._arena_half_y * 2.0, 0.0)).y)
 		snapshot["ship_max_speed"] = float(player.max_speed)
 		snapshot["ship_turn_rate"] = float(player.turn_rate)
 		snapshot["weapon_range"] = float(player._max_weapon_range())

@@ -164,7 +164,7 @@ func setup(p_team: int, p_design: ShipDesign, p_stats: Dictionary, p_hull: Dicti
 	steering = SteeringComponentScript.new()
 	steering.setup(combat_config.get("steering", {}))
 	formation = FormationComponentScript.new()
-	_guard_position = Vector3(global_position.x, 0.0, global_position.z)
+	_guard_position = Vector3(global_position.x, global_position.y if _arena_half_y > 0.0 else 0.0, global_position.z)
 	roe.set_guard_anchor(_guard_position)
 	_refresh_defense_mirror()
 	for weapon in stats.get("weapons", []):
@@ -226,11 +226,15 @@ func issue_guard(point: Vector3 = global_position, append: bool = false) -> Dict
 		_on_order_preempted(false)
 	return order
 
-func issue_hold_position(append: bool = false) -> Dictionary:
+func issue_hold_position(append: bool = false, point: Variant = null) -> Dictionary:
 	if not alive:
 		return {}
-	var point := Vector3(global_position.x, 0.0, global_position.z)
-	var order := order_queue.issue(OrderQueueComponentScript.TYPE_HOLD_POSITION, {"position": point}, append, _simulation_tick)
+	var hold_point := Vector3(global_position.x, global_position.y if _arena_half_y > 0.0 else 0.0, global_position.z)
+	if point is Vector3:
+		hold_point = _clamp_point(point)
+	else:
+		hold_point.y = _clamp_altitude(hold_point.y)
+	var order := order_queue.issue(OrderQueueComponentScript.TYPE_HOLD_POSITION, {"position": hold_point}, append, _simulation_tick)
 	if not order.is_empty() and not append:
 		_on_order_preempted(false)
 	return order
@@ -1156,7 +1160,7 @@ func _simulation_idle(delta: float) -> void:
 	var desired_velocity := Vector3.ZERO
 	var face_direction := Vector3.ZERO
 	if target != null:
-		var to_target := _flat(target.global_position - global_position)
+		var to_target := target.global_position - global_position
 		var distance := to_target.length()
 		if distance > 0.001:
 			face_direction = to_target / distance
@@ -1176,7 +1180,7 @@ func _simulation_move(delta: float, order: Dictionary, attack_move: bool) -> voi
 	var stop_for_engagement := false
 
 	if target != null:
-		var to_target := _flat(target.global_position - global_position)
+		var to_target := target.global_position - global_position
 		var distance := to_target.length()
 		var target_visible := _has_line_of_sight(target.global_position)
 		if distance > 0.001:
@@ -1214,7 +1218,7 @@ func _simulation_attack(delta: float, order: Dictionary) -> void:
 		_apply_motion_and_facing(delta, Vector3.ZERO, Vector3.ZERO)
 		_update_weapons(delta, null)
 		return
-	var to_target := _flat(target.global_position - global_position)
+	var to_target := target.global_position - global_position
 	var distance := to_target.length()
 	var direction := to_target / maxf(distance, 0.001) if distance > 0.0001 else Vector3.FORWARD
 	var desired_velocity := Vector3.ZERO
@@ -1237,7 +1241,7 @@ func _simulation_guard(delta: float, order: Dictionary, hold_position: bool) -> 
 	var face_direction := Vector3.ZERO
 	var max_weapon_range := _max_weapon_range()
 	if target != null:
-		var to_target := _flat(target.global_position - global_position)
+		var to_target := target.global_position - global_position
 		var distance := to_target.length()
 		if distance > 0.001:
 			face_direction = to_target / distance
@@ -1246,7 +1250,7 @@ func _simulation_guard(delta: float, order: Dictionary, hold_position: bool) -> 
 		if distance <= max_weapon_range or desired_velocity.length_squared() > 0.0001:
 			_mark_engaged()
 	elif not hold_position:
-		var to_anchor := _flat(_guard_position - global_position)
+		var to_anchor := _guard_position - global_position
 		if to_anchor.length() > _arrival_radius:
 			desired_velocity = steering.arrive(global_position, _guard_position, max_speed * float(_engagement.get("guard_return_speed_fraction", 0.0)))
 			if desired_velocity.length_squared() > 0.0001:
@@ -1265,13 +1269,20 @@ func _engagement_velocity(target: ShipController, distance: float, approach_frac
 		return direction * max_speed * approach_fraction
 	if distance < desired_min and distance > min_retreat:
 		return -direction * max_speed * float(_engagement.get("retreat_speed_fraction", 0.0))
-	var tangent := Vector3(-direction.z, 0.0, direction.x) * _orbiting_direction
-	return tangent * max_speed * float(_engagement.get("orbit_speed_fraction", 0.0))
+	if direction.y == 0.0:
+		var tangent := Vector3(-direction.z, 0.0, direction.x) * _orbiting_direction
+		return tangent * max_speed * float(_engagement.get("orbit_speed_fraction", 0.0))
+	# Horizontal orbit tangent is perpendicular to a 3D radial direction too (no cross product).
+	var tangent_3d := Vector3(-direction.z, 0.0, direction.x)
+	if tangent_3d.length_squared() > 0.0001:
+		tangent_3d = tangent_3d.normalized()
+	tangent_3d = tangent_3d * _orbiting_direction
+	return tangent_3d * max_speed * float(_engagement.get("orbit_speed_fraction", 0.0))
 
 func _seek_target_velocity(target: ShipController, distance: float, speed_fraction: float) -> Vector3:
 	if distance <= 0.0001:
 		return Vector3.ZERO
-	var direction := _flat(target.global_position - global_position) / distance
+	var direction := (target.global_position - global_position) / distance
 	return direction * max_speed * speed_fraction
 
 func _acquire_target(context: String, acquire_range: float, max_weapon_range: float) -> ShipController:
@@ -1283,7 +1294,7 @@ func _acquire_target(context: String, acquire_range: float, max_weapon_range: fl
 			roe.clear_retaliation()
 		return retaliator
 	var candidate := _find_threat(acquire_range)
-	if context == "move" and candidate != null and max_weapon_range > 0.0 and _flat_distance_to(candidate.global_position) > max_weapon_range:
+	if context == "move" and candidate != null and max_weapon_range > 0.0 and _distance_to(candidate.global_position) > max_weapon_range:
 		return null
 	return candidate
 
@@ -1302,7 +1313,7 @@ func _find_threat(max_range: float) -> ShipController:
 		var other := node as ShipController
 		if other == null or other == self or not other.alive or other.team == team:
 			continue
-		var distance := _flat_distance_to(other.global_position)
+		var distance := _distance_to(other.global_position)
 		if distance > max_range:
 			continue
 		var score := distance
@@ -1319,12 +1330,12 @@ func _can_pursue_from_anchor(context: String, leash_radius: float) -> bool:
 	if leash_radius <= 0.0:
 		return true
 	var anchor := _guard_position if context != "attack_move" else _order_goal(order_queue.current())
-	return _flat_distance_between(global_position, anchor) < leash_radius
+	return _distance_between(global_position, anchor) < leash_radius
 
 func _apply_motion_and_facing(delta: float, desired_velocity: Vector3, face_direction: Vector3) -> void:
 	if max_speed <= 0.0001:
 		var drift_position := global_position + velocity * delta
-		drift_position.y = 0.0
+		drift_position.y = drift_position.y if _arena_half_y > 0.0 else 0.0
 		global_position = _clamp_point(drift_position)
 		angular_velocity = Vector3.ZERO
 		if not _engaged_this_tick:
@@ -1356,10 +1367,16 @@ func _apply_motion_and_facing(delta: float, desired_velocity: Vector3, face_dire
 	)
 	velocity = result.get("velocity", Vector3.ZERO)
 	var next_position := global_position + velocity * delta
-	next_position.y = 0.0
+	next_position.y = next_position.y if _arena_half_y > 0.0 else 0.0
 	next_position += result.get("overlap_push", Vector3.ZERO)
 	next_position = steering.resolve_obstacle_overlap(next_position, visual_radius, obstacles)
+	var unclamped_y := next_position.y
 	global_position = _clamp_point(next_position)
+	if _arena_half_y > 0.0:
+		if (unclamped_y > _arena_half_y and velocity.y > 0.0) or (unclamped_y < -_arena_half_y and velocity.y < 0.0):
+			velocity.y = 0.0
+		elif (global_position.y >= _arena_half_y and velocity.y > 0.0) or (global_position.y <= -_arena_half_y and velocity.y < 0.0):
+			velocity.y = 0.0
 	if face_direction.length_squared() > 0.0001:
 		_turn_towards(face_direction, delta)
 	elif velocity.length_squared() > 0.04:
@@ -1384,7 +1401,7 @@ func _update_weapons(delta: float, target: ShipController) -> void:
 			var origin_local: Vector3 = _mount_local_origins.get(visual_index, Vector3.ZERO)
 			var target_local := to_local(target_world)
 			local_direction = target_local - origin_local
-			distance = _flat_distance_to(fire_target.global_position)
+			distance = (fire_target.global_position - global_position).length()
 			los_clear = line_of_sight
 		var mount_result := mount.tick(delta, fire_target, local_direction, distance, los_clear, can_fire)
 		_update_mount_visual(index, mount)
@@ -1427,13 +1444,13 @@ func _order_goal(order: Dictionary) -> Vector3:
 func _is_order_arrived(order: Dictionary, goal: Vector3) -> bool:
 	if formation.is_active() and order.has("formation") and not formation.group.arrived:
 		return false
-	return _flat_distance_between(global_position, goal) <= _arrival_radius
+	return _distance_between(global_position, goal) <= _arrival_radius
 
 func _complete_current_order() -> void:
 	var completed := order_queue.current()
 	var completed_type := str(completed.get("type", ""))
 	if completed_type == OrderQueueComponentScript.TYPE_MOVE or completed_type == OrderQueueComponentScript.TYPE_ATTACK_MOVE:
-		_guard_position = Vector3(global_position.x, 0.0, global_position.z)
+		_guard_position = Vector3(global_position.x, global_position.y if _arena_half_y > 0.0 else 0.0, global_position.z)
 		roe.set_guard_anchor(_guard_position)
 	order_queue.complete_current(_simulation_tick)
 	_on_order_preempted(false)
@@ -1443,7 +1460,7 @@ func _on_order_preempted(hard_stop: bool) -> void:
 		mount.reset_tracking("order_changed")
 	if hard_stop:
 		velocity = Vector3.ZERO
-		_guard_position = Vector3(global_position.x, 0.0, global_position.z)
+		_guard_position = Vector3(global_position.x, global_position.y if _arena_half_y > 0.0 else 0.0, global_position.z)
 		roe.set_guard_anchor(_guard_position)
 		formation.clear()
 
@@ -1461,7 +1478,7 @@ func _collect_neighbors() -> Array[Dictionary]:
 		var other := node as ShipController
 		if other == null or other == self or not other.alive:
 			continue
-		if _flat_distance_to(other.global_position) > neighbor_radius:
+		if global_position.distance_to(other.global_position) > neighbor_radius:
 			continue
 		result.append({
 			"position": other.global_position,
@@ -1526,13 +1543,44 @@ func _update_shield_flash(delta: float) -> void:
 func _turn_towards(direction: Vector3, delta: float) -> void:
 	if direction.length_squared() < 0.0001:
 		return
-	var desired_yaw := atan2(-direction.x, -direction.z)
-	var difference := wrapf(desired_yaw - rotation.y, -PI, PI)
-	var max_step := deg_to_rad(turn_rate)* _shock_turn_multiplier()* delta
-	var previous_yaw := rotation.y
-	rotation.y = wrapf(rotation.y + clampf(difference, -max_step, max_step), -PI, PI)
+	if direction.y == 0.0 and absf(rotation.x) <= 0.000001:
+		# Exact legacy planar yaw path (bit-identical, roll stays 0).
+		var desired_yaw := atan2(-direction.x, -direction.z)
+		var difference := wrapf(desired_yaw - rotation.y, -PI, PI)
+		var max_step := deg_to_rad(turn_rate)* _shock_turn_multiplier()* delta
+		var previous_yaw := rotation.y
+		rotation.y = wrapf(rotation.y + clampf(difference, -max_step, max_step), -PI, PI)
+		if delta > 0.000001:
+			angular_velocity = Vector3.UP * (wrapf(rotation.y - previous_yaw, -PI, PI) / delta)
+		return
+	# 3D yaw + pitch toward desired direction, roll = 0. Combined angular step is
+	# bounded by the turn rate (stat is deg/s converted to rad/s, unscaled by k).
+	var previous_pitch := rotation.x
+	var previous_yaw_3d := rotation.y
+	var prev_quat := quaternion
+	var horizontal := sqrt(direction.x * direction.x + direction.z * direction.z)
+	var desired_yaw_3d := atan2(-direction.x, -direction.z)
+	var desired_pitch := clampf(atan2(direction.y, horizontal), -PI * 0.5, PI * 0.5)
+	var yaw_diff := wrapf(desired_yaw_3d - rotation.y, -PI, PI)
+	var pitch_diff := wrapf(desired_pitch - rotation.x, -PI, PI)
+	var max_step_3d := deg_to_rad(turn_rate) * _shock_turn_multiplier() * delta
+	var error_norm := sqrt(yaw_diff * yaw_diff + pitch_diff * pitch_diff)
+	var step_yaw := yaw_diff
+	var step_pitch := pitch_diff
+	if error_norm > max_step_3d and error_norm > 0.0000001:
+		var scale := max_step_3d / error_norm
+		step_yaw = yaw_diff * scale
+		step_pitch = pitch_diff * scale
+	rotation = Vector3(clampf(rotation.x + step_pitch, -PI * 0.5, PI * 0.5), wrapf(rotation.y + step_yaw, -PI, PI), 0.0)
 	if delta > 0.000001:
-		angular_velocity = Vector3.UP * (wrapf(rotation.y - previous_yaw, -PI, PI) / delta)
+		var delta_quat := quaternion * prev_quat.inverse()
+		if delta_quat.w < 0.0:
+			delta_quat = -delta_quat
+		var angle := delta_quat.get_angle()
+		if angle > 0.0000001:
+			angular_velocity = delta_quat.get_axis() * (angle / delta)
+		else:
+			angular_velocity = Vector3.UP * ((rotation.y - previous_yaw_3d) / delta) + Vector3.RIGHT * ((rotation.x - previous_pitch) / delta)
 
 func _valid_enemy(target) -> ShipController:
 	if target == null or not is_instance_valid(target):
@@ -1559,16 +1607,19 @@ func _max_weapon_range() -> float:
 		result = maxf(result, float(spec.get("range", 0.0)))
 	return result
 
+func _clamp_altitude(value: float) -> float:
+	return clampf(value, -_arena_half_y, _arena_half_y) if _arena_half_y > 0.0 else 0.0
+
 func _clamp_point(point: Vector3) -> Vector3:
-	# Movement stays planar this session; half_y is carried in schema/config for the future 3D pass.
-	var result := Vector3(clampf(point.x, -_arena_half_x, _arena_half_x), 0.0, clampf(point.z, -_arena_half_z, _arena_half_z))
+	# Clamps all three half extents every tick; half_y = 0 keeps exact planar y = +0.0.
+	var result := Vector3(clampf(point.x, -_arena_half_x, _arena_half_x), _clamp_altitude(point.y), clampf(point.z, -_arena_half_z, _arena_half_z))
 	if steering != null:
 		var obstacles := _get_obstacles()
 		if not obstacles.is_empty():
 			result = steering.resolve_obstacle_overlap(result, visual_radius, obstacles)
 			result.x = clampf(result.x, -_arena_half_x, _arena_half_x)
 			result.z = clampf(result.z, -_arena_half_z, _arena_half_z)
-			result.y = 0.0
+			result.y = _clamp_altitude(result.y)
 	return result
 
 func _clamp_destination(point: Vector3) -> Vector3:
@@ -1581,8 +1632,14 @@ func _clamp_destination(point: Vector3) -> Vector3:
 	result = steering.resolve_destination_overlap(result, visual_radius, obstacles)
 	result.x = clampf(result.x, -_arena_half_x, _arena_half_x)
 	result.z = clampf(result.z, -_arena_half_z, _arena_half_z)
-	result.y = 0.0
+	result.y = _clamp_altitude(result.y)
 	return result
+
+func _distance_to(point: Vector3) -> float:
+	return (point - global_position).length()
+
+func _distance_between(first: Vector3, second: Vector3) -> float:
+	return (second - first).length()
 
 func _get_mount_muzzle_world(mount_index: int) -> Vector3:
 	var weapons: Array = stats.get("weapons", [])

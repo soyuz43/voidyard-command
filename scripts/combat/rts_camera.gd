@@ -13,7 +13,12 @@ var zoom_step_min: float = 5.0
 var zoom_step_fraction: float = 0.10
 var pan_speed_fraction: float = 0.48
 var drag_pan_fraction: float = 0.00135
+var pitch_min_deg: float = 5.0
+var pitch_max_deg: float = 85.0
+var orbit_sensitivity: float = 0.006
+var pitch_key_speed_deg: float = 60.0
 var _pan_dragging: bool = false
+var _orbit_dragging: bool = false
 
 func _ready() -> void:
 	fov = 46.0
@@ -24,7 +29,9 @@ func _ready() -> void:
 
 ## Data-driven battle camera configuration (combat.json -> camera). The
 ## engagement transform already scales the spatial fields before this call;
-## pan bounds also expand to cover the resolved arena half extents.
+## pan bounds also expand to cover the resolved arena half extents. Pitch limits,
+## orbit sensitivity, and pitch key rates are angular/radial settings (never
+## scaled by k) and never override the default opening pitch preset.
 func configure(config: Dictionary, arena_half_x: float = -1.0, arena_half_z: float = -1.0) -> void:
 	fov = float(config.get("fov", fov))
 	near = maxf(float(config.get("near", near)), 0.01)
@@ -43,6 +50,32 @@ func configure(config: Dictionary, arena_half_x: float = -1.0, arena_half_z: flo
 	drag_pan_fraction = float(config.get("drag_pan_fraction", drag_pan_fraction))
 	zoom_step_min = maxf(float(config.get("zoom_step_min", zoom_step_min)), 0.01)
 	zoom_step_fraction = maxf(float(config.get("zoom_step_fraction", zoom_step_fraction)), 0.0)
+	pitch_min_deg = clampf(float(config.get("pitch_min_deg", pitch_min_deg)), 0.5, 89.0)
+	pitch_max_deg = clampf(float(config.get("pitch_max_deg", pitch_max_deg)), pitch_min_deg, 89.5)
+	orbit_sensitivity = maxf(float(config.get("orbit_sensitivity", orbit_sensitivity)), 0.00001)
+	pitch_key_speed_deg = maxf(float(config.get("pitch_key_speed_deg", pitch_key_speed_deg)), 0.0)
+	pitch = clamp_pitch(pitch)
+	_update_camera()
+
+func pitch_range_rad() -> Vector2:
+	return Vector2(deg_to_rad(pitch_min_deg), deg_to_rad(pitch_max_deg))
+
+func clamp_pitch(value: float) -> float:
+	var range_rad := pitch_range_rad()
+	return clampf(value, range_rad.x, range_rad.y)
+
+func set_pitch(value: float) -> void:
+	pitch = clamp_pitch(value)
+	_update_camera()
+
+func pitch_by_degrees(delta_deg: float) -> void:
+	pitch = clamp_pitch(pitch + deg_to_rad(delta_deg))
+	_update_camera()
+
+## Alt+MMB orbit drag in screen pixels (matches shipyard orbit sign convention).
+func orbit(relative: Vector2) -> void:
+	yaw -= relative.x * orbit_sensitivity
+	pitch = clamp_pitch(pitch - relative.y * orbit_sensitivity)
 	_update_camera()
 
 ## Vertical world span visible at the camera target distance.
@@ -142,6 +175,15 @@ func _process(delta: float) -> void:
 		yaw -= 1.15 * delta
 	if Input.is_key_pressed(KEY_E):
 		yaw += 1.15 * delta
+	var line_edit_focused := false
+	var vp := get_viewport()
+	if vp != null and vp.gui_get_focus_owner() is LineEdit:
+		line_edit_focused = true
+	if not Input.is_key_pressed(KEY_CTRL) and not line_edit_focused:
+		if Input.is_key_pressed(KEY_R):
+			pitch_by_degrees(pitch_key_speed_deg * delta)
+		if Input.is_key_pressed(KEY_F):
+			pitch_by_degrees(-pitch_key_speed_deg * delta)
 	_update_camera()
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -156,9 +198,21 @@ func _unhandled_input(event: InputEvent) -> void:
 			_update_camera()
 			get_viewport().set_input_as_handled()
 		elif button.button_index == MOUSE_BUTTON_MIDDLE:
-			_pan_dragging = button.pressed
 			if button.pressed:
+				if button.alt_pressed:
+					_orbit_dragging = true
+					_pan_dragging = false
+				else:
+					_pan_dragging = true
+					_orbit_dragging = false
 				get_viewport().set_input_as_handled()
+			else:
+				_pan_dragging = false
+				_orbit_dragging = false
+	elif event is InputEventMouseMotion and _orbit_dragging:
+		var orbit_motion := event as InputEventMouseMotion
+		orbit(orbit_motion.relative)
+		get_viewport().set_input_as_handled()
 	elif event is InputEventMouseMotion and _pan_dragging:
 		var motion := event as InputEventMouseMotion
 		var forward := Vector3(-sin(yaw), 0.0, -cos(yaw))
@@ -176,7 +230,13 @@ func _clamp_target() -> void:
 	target.y = 0.0
 
 func _update_camera() -> void:
+	pitch = clamp_pitch(pitch)
 	var cos_pitch := cos(pitch)
 	var offset := Vector3(sin(yaw) * cos_pitch, sin(pitch), cos(yaw) * cos_pitch) * distance
-	global_position = target + offset
-	look_at(target, Vector3.UP)
+	if is_inside_tree():
+		global_position = target + offset
+		look_at(target, Vector3.UP)
+	else:
+		var view_dir := target - (target + offset)
+		var basis := Basis.looking_at(view_dir.normalized(), Vector3.UP) if view_dir.length_squared() > 0.000001 else Basis.IDENTITY
+		transform = Transform3D(basis, target + offset)
