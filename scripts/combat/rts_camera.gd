@@ -155,35 +155,36 @@ func frame_points(points: Array, ndc_margin: float = 0.85) -> void:
 	_update_camera()
 
 func _process(delta: float) -> void:
-	var move := Vector2.ZERO
-	if not Input.is_key_pressed(KEY_CTRL):
-		if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
-			move.x -= 1.0
-		if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
-			move.x += 1.0
-		if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
-			move.y += 1.0
-		if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
-			move.y -= 1.0
-	if move.length_squared() > 0.0:
-		move = move.normalized()
-		var forward := Vector3(-sin(yaw), 0.0, -cos(yaw))
-		var right := Vector3(cos(yaw), 0.0, -sin(yaw))
-		target += (right * move.x + forward * move.y) * (distance * pan_speed_fraction * delta)
-		_clamp_target()
-	if Input.is_key_pressed(KEY_Q):
-		yaw -= 1.15 * delta
-	if Input.is_key_pressed(KEY_E):
-		yaw += 1.15 * delta
 	var line_edit_focused := false
 	var vp := get_viewport()
 	if vp != null and vp.gui_get_focus_owner() is LineEdit:
 		line_edit_focused = true
-	if not Input.is_key_pressed(KEY_CTRL) and not line_edit_focused:
-		if Input.is_key_pressed(KEY_R):
-			pitch_by_degrees(pitch_key_speed_deg * delta)
-		if Input.is_key_pressed(KEY_F):
-			pitch_by_degrees(-pitch_key_speed_deg * delta)
+	if not line_edit_focused:
+		var move := Vector2.ZERO
+		if not Input.is_key_pressed(KEY_CTRL):
+			if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
+				move.x -= 1.0
+			if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
+				move.x += 1.0
+			if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP):
+				move.y += 1.0
+			if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN):
+				move.y -= 1.0
+		if move.length_squared() > 0.0:
+			move = move.normalized()
+			var forward := Vector3(-sin(yaw), 0.0, -cos(yaw))
+			var right := Vector3(cos(yaw), 0.0, -sin(yaw))
+			target += (right * move.x + forward * move.y) * (distance * pan_speed_fraction * delta)
+			_clamp_target()
+		if Input.is_key_pressed(KEY_Q):
+			yaw -= 1.15 * delta
+		if Input.is_key_pressed(KEY_E):
+			yaw += 1.15 * delta
+		if not Input.is_key_pressed(KEY_CTRL):
+			if Input.is_key_pressed(KEY_R):
+				pitch_by_degrees(pitch_key_speed_deg * delta)
+			if Input.is_key_pressed(KEY_F):
+				pitch_by_degrees(-pitch_key_speed_deg * delta)
 	_update_camera()
 
 func _unhandled_input(event: InputEvent) -> void:

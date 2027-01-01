@@ -1336,7 +1336,9 @@ func _apply_motion_and_facing(delta: float, desired_velocity: Vector3, face_dire
 	if max_speed <= 0.0001:
 		var drift_position := global_position + velocity * delta
 		drift_position.y = drift_position.y if _arena_half_y > 0.0 else 0.0
+		var unclamped_drift_y := drift_position.y
 		global_position = _clamp_point(drift_position)
+		_reset_outward_vertical_velocity(unclamped_drift_y)
 		angular_velocity = Vector3.ZERO
 		if not _engaged_this_tick:
 			roe.mark_engaging(false)
@@ -1372,11 +1374,7 @@ func _apply_motion_and_facing(delta: float, desired_velocity: Vector3, face_dire
 	next_position = steering.resolve_obstacle_overlap(next_position, visual_radius, obstacles)
 	var unclamped_y := next_position.y
 	global_position = _clamp_point(next_position)
-	if _arena_half_y > 0.0:
-		if (unclamped_y > _arena_half_y and velocity.y > 0.0) or (unclamped_y < -_arena_half_y and velocity.y < 0.0):
-			velocity.y = 0.0
-		elif (global_position.y >= _arena_half_y and velocity.y > 0.0) or (global_position.y <= -_arena_half_y and velocity.y < 0.0):
-			velocity.y = 0.0
+	_reset_outward_vertical_velocity(unclamped_y)
 	if face_direction.length_squared() > 0.0001:
 		_turn_towards(face_direction, delta)
 	elif velocity.length_squared() > 0.04:
@@ -1622,6 +1620,14 @@ func _clamp_point(point: Vector3) -> Vector3:
 			result.y = _clamp_altitude(result.y)
 	return result
 
+func _reset_outward_vertical_velocity(unclamped_y: float) -> void:
+	if _arena_half_y <= 0.0:
+		return
+	if (unclamped_y > _arena_half_y and velocity.y > 0.0) or (unclamped_y < -_arena_half_y and velocity.y < 0.0):
+		velocity.y = 0.0
+	elif (global_position.y >= _arena_half_y and velocity.y > 0.0) or (global_position.y <= -_arena_half_y and velocity.y < 0.0):
+		velocity.y = 0.0
+
 func _clamp_destination(point: Vector3) -> Vector3:
 	var result := _clamp_point(point)
 	if steering == null:
@@ -1629,6 +1635,13 @@ func _clamp_destination(point: Vector3) -> Vector3:
 	var obstacles := _get_obstacles()
 	if obstacles.is_empty():
 		return result
+	if _arena_half_y > 0.0:
+		return steering.resolve_destination_overlap_bounded(
+			result,
+			visual_radius,
+			obstacles,
+			Vector3(_arena_half_x, _arena_half_y, _arena_half_z)
+		)
 	result = steering.resolve_destination_overlap(result, visual_radius, obstacles)
 	result.x = clampf(result.x, -_arena_half_x, _arena_half_x)
 	result.z = clampf(result.z, -_arena_half_z, _arena_half_z)

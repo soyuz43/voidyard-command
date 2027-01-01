@@ -11,6 +11,7 @@ const AltitudeOrderScript = preload("res://scripts/combat/altitude_order.gd")
 
 static func run(main, check_fn: Callable) -> void:
 	await _check_motion_combat_formation_and_camera(main, check_fn)
+	await _check_3d_regressions(main, check_fn)
 	await _check_planar_half_y_zero_regression(main, check_fn)
 	await _check_ai_altitude_and_3d_replay(main, check_fn)
 	# Leave main in a clean unpaused shipyard state for subsequent suites.
@@ -631,13 +632,125 @@ static func _send_key(keycode: Key, pressed: bool) -> void:
 	Input.parse_input_event(ev)
 	Input.flush_buffered_events()
 
+static func _check_3d_regressions(main, check_fn: Callable) -> void:
+	var half_y := 5.0
+	var half_xz := 80.0
+	var battle = await _open_arena_battle(main, _make_custom_arena(half_y, half_xz), 2, _record_id())
+	if battle == null or not is_instance_valid(battle) or battle._player_ships.size() < 2:
+		check_fn.call(false, "3D regression arena stages.")
+		return
+	battle.set_impact_fx_enabled(false)
+	var p0: ShipController = battle._player_ships[0]
+	var p1: ShipController = battle._player_ships[1]
+
+	# Issue 1: opaque PlaneMesh must not occlude ships/bolts below y = -1.25.
+	var plane_found := false
+	var plane_hidden := true
+	for child in battle._world.get_children():
+		if child is MeshInstance3D and (child as MeshInstance3D).mesh is PlaneMesh:
+			plane_found = true
+			if (child as MeshInstance3D).visible:
+				plane_hidden = false
+	check_fn.call(plane_found and plane_hidden, "3D arena hides the opaque reference PlaneMesh while retaining its see-through grid.")
+
+	# Issue 3: y=0 rocks in a half_y>0 volume draw as full spheres matching LOS/steering.
+	var rock_3d_ok := false
+	for obstacle in battle._obstacles:
+		if str(obstacle.get("id", "")) != "derelict_alpha":
+			continue
+		var rock_pos: Vector3 = obstacle.get("position", Vector3.ZERO)
+		var rock_radius := float(obstacle.get("radius", 0.0))
+		for child in battle._world.get_children():
+			if not (child is MeshInstance3D):
+				continue
+			var instance := child as MeshInstance3D
+			if not (instance.mesh is SphereMesh):
+				continue
+			var sphere := instance.mesh as SphereMesh
+			if absf(sphere.radius - rock_radius) > 0.001:
+				continue
+			if instance.position.distance_to(rock_pos) < 0.001 and is_equal_approx(sphere.height, rock_radius * 2.0) and instance.scale.is_equal_approx(Vector3.ONE):
+				rock_3d_ok = true
+	check_fn.call(rock_3d_ok, "3D arena renders a y=0 obstacle as a full sphere rather than a flattened slab rock.")
+
+	# Issue 4: no opening centroid sentinel masquerading as a ground order; wing fallback uses current centroid.
+	var initially_unset: bool = battle._last_ground_order_point == null
+	_park(p0, Vector3(-18.0, 0.0, 20.0))
+	_park(p1, Vector3(12.0, 1.0, 25.0))
+	var wing_selection: Array[ShipController] = [p1]
+	battle._set_selection(wing_selection)
+	battle._last_ground_order_point = null
+	battle._altitude_spin.value = 12.0
+	var wing_destination: Vector3 = battle._issue_altitude_field_order(false)
+	check_fn.call(initially_unset and wing_destination.distance_to(Vector3(12.0, half_y, 25.0)) < 0.001, "Before any ground order, MOVE Y targets the current selected wing/fleet centroid X/Z rather than an opening midpoint.")
+
+	# Issue 2: focus on the real ALTITUDE LineEdit blocks pan, yaw, and pitch keys.
+	var cam = battle._camera
+	cam.target = Vector3(3.0, 0.0, -4.0)
+	cam.yaw = 0.2
+	cam.pitch = deg_to_rad(55.0)
+	cam._update_camera()
+	var line_edit: LineEdit = battle._altitude_spin.get_line_edit()
+	if line_edit != null:
+		line_edit.grab_focus()
+	# Use non-cancelling pan keys only so a missing guard would visibly pan.
+	var keys: Array[Key] = [KEY_RIGHT, KEY_UP, KEY_Q, KEY_R]
+	for key in keys:
+		_send_key(key, true)
+	var target_before: Vector3 = cam.target
+	var yaw_before: float = cam.yaw
+	var pitch_before: float = cam.pitch
+	cam._process(0.25)
+	var focus_guard_ok: bool = line_edit != null and cam.target.distance_to(target_before) < 0.000001 and absf(cam.yaw - yaw_before) < 0.000001 and absf(cam.pitch - pitch_before) < 0.000001
+	for key in keys:
+		_send_key(key, false)
+	if line_edit != null:
+		line_edit.release_focus()
+	cam._process(0.1)
+	check_fn.call(focus_guard_ok and not Input.is_key_pressed(KEY_RIGHT) and not Input.is_key_pressed(KEY_Q) and not Input.is_key_pressed(KEY_R), "ALTITUDE LineEdit focus blocks arrow/WASD pan and Q/E/R/F camera controls until focus leaves.")
+
+	# Issue 5: zero-thrust drift path zeroes outward y velocity at both vertical bounds.
+	_park(p0, Vector3(0.0, half_y - 0.05, 30.0))
+	p0.velocity = Vector3(2.0, 30.0, 0.0)
+	p0._apply_motion_and_facing(battle._tick_delta, Vector3.ZERO, Vector3.ZERO)
+	var ceiling_ok: bool = p0.global_position.y <= half_y and absf(p0.velocity.y) < 0.000001 and p0.velocity.x > 0.0
+	_park(p0, Vector3(0.0, -half_y + 0.05, 30.0))
+	p0.velocity = Vector3(2.0, -30.0, 0.0)
+	p0._apply_motion_and_facing(battle._tick_delta, Vector3.ZERO, Vector3.ZERO)
+	var floor_ok: bool = p0.global_position.y >= -half_y and absf(p0.velocity.y) < 0.000001 and p0.velocity.x > 0.0
+	check_fn.call(ceiling_ok and floor_ok, "No-thrust drift clamps to ceiling/floor and clears outward velocity.y while preserving lateral drift.")
+
+	# Issue 6: cramped half_y=5 over stock derelict_alpha (y=0, r=4.5) must escape sideways, not clamp back inside.
+	var obstacle_center := Vector3(-33.0, 0.0, -8.0)
+	var clearance := 4.5 + float(battle._combat_config.get("steering", {}).get("obstacle_margin", 2.2)) + p0.visual_radius * float(battle._combat_config.get("steering", {}).get("ship_collision_radius_factor", 0.35))
+	var individual_ok := true
+	for requested_y in [100.0, -100.0]:
+		var dest: Vector3 = p0._clamp_destination(Vector3(obstacle_center.x, requested_y, obstacle_center.z))
+		var order: Dictionary = p0.issue_move(Vector3(obstacle_center.x, requested_y, obstacle_center.z))
+		var order_pos: Vector3 = order.get("position", Vector3.INF)
+		for candidate in [dest, order_pos]:
+			if absf(candidate.y) > half_y + 0.00001 or absf(candidate.x) > half_xz + 0.00001 or absf(candidate.z) > half_xz + 0.00001 or candidate.distance_to(obstacle_center) < clearance - 0.0001:
+				individual_ok = false
+	_park(p1, Vector3(10.0, 0.0, 30.0))
+	_park(p0, Vector3(-10.0, 0.0, 30.0))
+	var group_members: Array[ShipController] = [p0, p1]
+	var group_dest: Vector3 = battle._issue_group_ground_order(group_members, Vector3(obstacle_center.x, 100.0, obstacle_center.z), false, false)
+	var group_ok: bool = absf(group_dest.y) <= half_y + 0.00001 and absf(group_dest.x) <= half_xz + 0.00001 and absf(group_dest.z) <= half_xz + 0.00001 and group_dest.distance_to(obstacle_center) >= clearance and Vector2(group_dest.x - obstacle_center.x, group_dest.z - obstacle_center.z).length() > 1.0
+	check_fn.call(individual_ok and group_ok, "Cramped half_y destination clamp and group-order projection escape obstacle sideways inside ±half_y.")
+
+	_tree().paused = false
+	main._show_main_menu()
+	await _tree().process_frame
+	await _tree().process_frame
+
 static func _check_planar_half_y_zero_regression(main, check_fn: Callable) -> void:
 	var run_on: Dictionary = await _run_planar_fixture(main, true)
 	var run_off: Dictionary = await _run_planar_fixture(main, false)
 	check_fn.call(
 		bool(run_on.get("y_zero_exact", false)) and bool(run_on.get("orders_clamped", false))
-		and bool(run_on.get("moved", false)) and int(run_on.get("ai_orders", -1)) == 0,
-		"half_y=0 arena clamps every y-bearing move/attack-move/guard/hold/formation order to y=+0.0 and never leaves y=0."
+		and bool(run_on.get("moved", false)) and int(run_on.get("ai_orders", -1)) == 0
+		and bool(run_on.get("plane_visible", false)),
+		"half_y=0 arena clamps every y-bearing order to y=+0.0, never leaves y=0, and keeps the opaque reference plane visible."
 	)
 	check_fn.call(
 		str(run_on.get("hash", "")) == str(run_off.get("hash", "")) and not str(run_on.get("hash", "")).is_empty(),
@@ -651,6 +764,10 @@ static func _run_planar_fixture(main, fx_enabled: bool) -> Dictionary:
 	await _tree().process_frame
 	var battle = main._current_screen
 	battle.set_impact_fx_enabled(fx_enabled)
+	var plane_visible := false
+	for child in battle._world.get_children():
+		if child is MeshInstance3D and (child as MeshInstance3D).mesh is PlaneMesh and (child as MeshInstance3D).visible:
+			plane_visible = true
 	var p0: ShipController = battle._player_ships[0]
 	var p1: ShipController = battle._player_ships[1]
 	var e0: ShipController = battle._enemy_ships[0]
@@ -718,7 +835,8 @@ static func _run_planar_fixture(main, fx_enabled: bool) -> Dictionary:
 		"y_zero_exact": y_zero_exact,
 		"orders_clamped": orders_clamped,
 		"moved": max_motion > 5.0,
-		"ai_orders": battle.get_ai_altitude_orders_issued()
+		"ai_orders": battle.get_ai_altitude_orders_issued(),
+		"plane_visible": plane_visible
 	}
 	_tree().paused = false
 	main._show_main_menu()

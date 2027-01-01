@@ -278,6 +278,124 @@ func resolve_destination_overlap(position: Vector3, ship_radius: float, obstacle
 			corrected = _spatial(obstacle_position + (offset / distance) * safe_radius)
 	return corrected
 
+## Bounded 3D destination projection. Uses the normal destination projection
+## whenever its result fits inside the arena; otherwise finds the closest point
+## on the avoidance shell (or sideways ring at the requested altitude) that is
+## inside the arena and outside every destination sphere. Deterministic, no RNG.
+func resolve_destination_overlap_bounded(
+		position: Vector3,
+		ship_radius: float,
+		obstacles: Array[Dictionary],
+		half_extents: Vector3
+	) -> Vector3:
+	var bounds := Vector3(maxf(half_extents.x, 0.0), maxf(half_extents.y, 0.0), maxf(half_extents.z, 0.0))
+	var desired := _clamp_to_destination_bounds(position, bounds)
+	var projected := _clamp_to_destination_bounds(
+		resolve_destination_overlap(desired, ship_radius, obstacles),
+		bounds
+	)
+	if _outside_destination_spheres(projected, ship_radius, obstacles):
+		return projected
+
+	var best := desired
+	var best_score := INF
+	if _outside_destination_spheres(desired, ship_radius, obstacles):
+		best_score = 0.0
+
+	for obstacle in obstacles:
+		var center: Vector3 = obstacle.get("position", Vector3.ZERO)
+		var safe_radius := _destination_safe_radius(obstacle, ship_radius)
+		var shell_radius := safe_radius + 0.01
+		# Direct radial exits (including pure vertical/sideways rays from the hull).
+		var radial_offset := desired - center
+		var radial_dirs: Array[Vector3] = [
+			Vector3.UP, Vector3.DOWN, Vector3.RIGHT, Vector3.LEFT, Vector3.BACK, Vector3.FORWARD
+		]
+		if radial_offset.length_squared() > 0.000001:
+			radial_dirs.push_front(radial_offset.normalized())
+		for direction in radial_dirs:
+			var candidate := _spatial(center + direction * shell_radius)
+			if not _fits_destination_bounds(candidate, bounds) or not _outside_destination_spheres(candidate, ship_radius, obstacles):
+				continue
+			var score := candidate.distance_squared_to(desired)
+			if score < best_score:
+				best = candidate
+				best_score = score
+
+		# Circle intersections of the destination shell with candidate altitude
+		# slices and X/Z arena walls. Includes a ring at desired.y for sideways
+		# escapes when vertical room is capped by half_y.
+		var slices: Array[Dictionary] = [
+			{"point": Vector3(0.0, desired.y, 0.0), "normal": Vector3.UP, "u": Vector3.RIGHT, "v": Vector3.BACK},
+			{"point": Vector3(0.0, clampf(center.y, -bounds.y, bounds.y), 0.0), "normal": Vector3.UP, "u": Vector3.RIGHT, "v": Vector3.BACK},
+			{"point": Vector3(0.0, bounds.y, 0.0), "normal": Vector3.UP, "u": Vector3.RIGHT, "v": Vector3.BACK},
+			{"point": Vector3(0.0, -bounds.y, 0.0), "normal": Vector3.UP, "u": Vector3.RIGHT, "v": Vector3.BACK},
+			{"point": Vector3(bounds.x, 0.0, 0.0), "normal": Vector3.RIGHT, "u": Vector3.UP, "v": Vector3.BACK},
+			{"point": Vector3(-bounds.x, 0.0, 0.0), "normal": Vector3.RIGHT, "u": Vector3.UP, "v": Vector3.BACK},
+			{"point": Vector3(0.0, 0.0, bounds.z), "normal": Vector3.BACK, "u": Vector3.RIGHT, "v": Vector3.UP},
+			{"point": Vector3(0.0, 0.0, -bounds.z), "normal": Vector3.BACK, "u": Vector3.RIGHT, "v": Vector3.UP}
+		]
+		for slice in slices:
+			var normal: Vector3 = slice["normal"]
+			var u: Vector3 = slice["u"]
+			var v: Vector3 = slice["v"]
+			var slice_point: Vector3 = slice["point"]
+			var delta := (slice_point - center).dot(normal)
+			if absf(delta) >= shell_radius:
+				continue
+			var ring_radius := sqrt(maxf(shell_radius * shell_radius - delta * delta, 0.0))
+			var ring_center := center + normal * delta
+			var preferred := radial_offset - normal * radial_offset.dot(normal)
+			if preferred.length_squared() > 0.000001:
+				preferred = preferred.normalized()
+			else:
+				preferred = u
+			for direction_index in range(33):
+				var direction: Vector3
+				if direction_index == 0:
+					direction = preferred
+				else:
+					var angle := float(direction_index - 1) * TAU / 32.0
+					direction = u * cos(angle) + v * sin(angle)
+				var candidate := _spatial(ring_center + direction * ring_radius)
+				if normal.y != 0.0:
+					candidate.y = slice_point.y
+				elif normal.x != 0.0:
+					candidate.x = slice_point.x
+				else:
+					candidate.z = slice_point.z
+				if not _fits_destination_bounds(candidate, bounds) or not _outside_destination_spheres(candidate, ship_radius, obstacles):
+					continue
+				var score := candidate.distance_squared_to(desired)
+				if score < best_score:
+					best = candidate
+					best_score = score
+	return best
+
+func _destination_safe_radius(obstacle: Dictionary, ship_radius: float) -> float:
+	var obstacle_radius := float(obstacle.get("radius", 0.0))
+	var margin := float(config.get("obstacle_margin", 0.0))
+	var ship_factor := float(config.get("ship_collision_radius_factor", 0.0))
+	var lookahead := maxf(float(config.get("obstacle_lookahead", 0.0)), 0.0)
+	return maxf(obstacle_radius + margin + ship_radius * ship_factor, obstacle_radius + margin + lookahead)
+
+func _outside_destination_spheres(point: Vector3, ship_radius: float, obstacles: Array[Dictionary]) -> bool:
+	for obstacle in obstacles:
+		var center: Vector3 = obstacle.get("position", Vector3.ZERO)
+		if point.distance_to(center) < _destination_safe_radius(obstacle, ship_radius) - 0.0001:
+			return false
+	return true
+
+func _clamp_to_destination_bounds(value: Vector3, bounds: Vector3) -> Vector3:
+	return _spatial(Vector3(
+		clampf(value.x, -bounds.x, bounds.x),
+		clampf(value.y, -bounds.y, bounds.y),
+		clampf(value.z, -bounds.z, bounds.z)
+	))
+
+func _fits_destination_bounds(point: Vector3, bounds: Vector3) -> bool:
+	return absf(point.x) <= bounds.x and absf(point.y) <= bounds.y and absf(point.z) <= bounds.z
+
 ## Identity on nonzero y; canonicalizes zero y to +0.0 just like the legacy
 ## _flat() constructor did so planar hashes (including -0.0) never drift.
 func _spatial(value: Vector3) -> Vector3:

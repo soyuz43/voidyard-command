@@ -150,7 +150,7 @@ var _rmb_attack_move: bool = false
 var _rmb_altitude_y: float = 0.0
 var _altitude_commit_count: int = 0
 var _altitude_cancel_count: int = 0
-var _last_ground_order_point := Vector3.ZERO
+var _last_ground_order_point: Variant = null
 var _ai_altitude_orders_issued: int = 0
 
 func configure_battle(config: Dictionary) -> void:
@@ -191,8 +191,6 @@ func _ready() -> void:
 	_build_hud()
 	# Built after ships spawn so pre-existing ship instance IDs (and tie angles) never shift.
 	_build_altitude_guide()
-	var opening_centroid := _fleet_centroid(_player_ships)
-	_last_ground_order_point = Vector3(opening_centroid.x, 0.0, opening_centroid.z)
 	_refresh_hud()
 
 func _exit_tree() -> void:
@@ -419,6 +417,9 @@ func _setup_arena() -> void:
 	plane_instance.mesh = plane_mesh
 	plane_instance.material_override = plane_material
 	plane_instance.position = Vector3(0.0, -1.25, 0.0)
+	# In 3D volumes ships can descend below the reference plane; keep only the
+	# see-through grid visible there so negative-altitude hulls and bolts stay visible.
+	plane_instance.visible = _arena_half_y == 0.0
 	_world.add_child(plane_instance)
 
 	var grid := ImmediateMesh.new()
@@ -1377,10 +1378,18 @@ func _issue_group_ground_order(members: Array[ShipController], point: Vector3, a
 		if member != null and is_instance_valid(member) and member.alive:
 			max_radius = maxf(max_radius, member.visual_radius)
 	if members[0].steering != null:
-		point = members[0].steering.resolve_destination_overlap(point, max_radius, _obstacles)
-		point.x = clampf(point.x, -_arena_half_x, _arena_half_x)
-		point.z = clampf(point.z, -_arena_half_z, _arena_half_z)
-		point.y = _clamp_altitude(point.y)
+		if _arena_half_y > 0.0:
+			point = members[0].steering.resolve_destination_overlap_bounded(
+				point,
+				max_radius,
+				_obstacles,
+				Vector3(_arena_half_x, _arena_half_y, _arena_half_z)
+			)
+		else:
+			point = members[0].steering.resolve_destination_overlap(point, max_radius, _obstacles)
+			point.x = clampf(point.x, -_arena_half_x, _arena_half_x)
+			point.z = clampf(point.z, -_arena_half_z, _arena_half_z)
+			point.y = _clamp_altitude(point.y)
 	_last_ground_order_point = Vector3(point.x, 0.0, point.z)
 	var centroid := _fleet_centroid(members)
 	var start_anchor := _fleet_tail_point(members) if append else centroid
@@ -1522,7 +1531,13 @@ func _issue_altitude_field_order(append: bool = false) -> Vector3:
 	var target_y := _clamp_altitude(field_y)
 	if _altitude_spin != null and not is_equal_approx(field_y, target_y):
 		_altitude_spin.value = target_y
-	var ground := Vector3(_last_ground_order_point.x, 0.0, _last_ground_order_point.z)
+	var ground := Vector3.ZERO
+	if _last_ground_order_point is Vector3:
+		var last_point: Vector3 = _last_ground_order_point
+		ground = Vector3(last_point.x, 0.0, last_point.z)
+	else:
+		var centroid := _fleet_centroid(selected)
+		ground = Vector3(centroid.x, 0.0, centroid.z)
 	var point := AltitudeOrderScript.destination_with_altitude(ground, target_y, _arena_half_y)
 	var use_attack_move := _attack_move_mode
 	var destination := _issue_group_ground_order(selected, point, append, use_attack_move)
@@ -2469,8 +2484,9 @@ func _build_obstacle_visuals() -> void:
 		rim.mesh = ring_mesh
 		rim.material_override = rim_material
 		rim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		if absf(spawn_position.y) <= 0.000001:
-			# Planar slab obstacle keeps its authored flattened presentation.
+		if _arena_half_y == 0.0:
+			# Planar slab obstacle keeps its authored flattened presentation;
+			# 3D volumes draw true spheres even when an obstacle sits at y = 0.
 			sphere.height = radius * 1.2
 			rock.position = Vector3(spawn_position.x, -0.2, spawn_position.z)
 			rock.scale = Vector3(1.0, 0.45, 1.0)
