@@ -214,6 +214,7 @@
       "crew_capacity": 900,
       "base_turn_rate": 6.0,
       "max_speed_cap": 9.0,
+      "thrust_multiplier": 7.0,
       "build_time": 420.0,
       "dimensions": {
         "width": 74.0,

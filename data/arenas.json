@@ -8,6 +8,8 @@
       "description": "Open engagement lane between two derelict hulks. Player deploys aft, enemy deploys forward.",
       "blue_yaw_deg": 0.0,
       "red_yaw_deg": 180.0,
+      "engagement_scale": 1.0,
+      "half_y": 0.0,
       "mode_descriptions": {
         "2": "2v2 - Patrol clash: two ships per side.",
         "3": "3v3 - Line squadron: three ships per side.",
@@ -120,112 +122,114 @@
         }
       },
       "capital_spawn_rules": {
-        "_note": "Used only when a participating hull is longer than length_threshold. Weapon ranges (68-128 m) are shorter than a super-capital hull, so capital spawns stage the hulls at a point-blank standoff: bows already inside weapon range, hulls still clear of one another.",
+        "_note": "Used only when a participating hull is longer than length_threshold. Capital modes run the km-scale engagement similarity transform (engagement_scale, k=10); these coordinates are the unscaled base multiplied by k. Base layouts keep the original capital formation shape scaled to 0.45 so the transformed 1v1-4v4 staging is clear of hulls and inside scaled sensor/weapon range.",
         "length_threshold": 60.0,
+        "engagement_scale": 10.0,
         "half_x": 340.0,
+        "half_y": 0.0,
         "half_z": 200.0,
         "spawn_layouts": {
           "1": {
             "blue": [
               [
                 0.0,
-                118.0
+                53.1
               ]
             ],
             "red": [
               [
                 0.0,
-                -118.0
+                -53.1
               ]
             ]
           },
           "2": {
             "blue": [
               [
-                -96.0,
-                118.0
+                -43.2,
+                53.1
               ],
               [
-                96.0,
-                118.0
+                43.2,
+                53.1
               ]
             ],
             "red": [
               [
-                -96.0,
-                -118.0
+                -43.2,
+                -53.1
               ],
               [
-                96.0,
-                -118.0
+                43.2,
+                -53.1
               ]
             ]
           },
           "3": {
             "blue": [
               [
-                -192.0,
-                112.0
+                -86.4,
+                50.4
               ],
               [
                 0.0,
-                124.0
+                55.8
               ],
               [
-                192.0,
-                112.0
+                86.4,
+                50.4
               ]
             ],
             "red": [
               [
-                -192.0,
-                -112.0
+                -86.4,
+                -50.4
               ],
               [
                 0.0,
-                -124.0
+                -55.8
               ],
               [
-                192.0,
-                -112.0
+                86.4,
+                -50.4
               ]
             ]
           },
           "4": {
             "blue": [
               [
-                -288.0,
-                108.0
+                -129.6,
+                48.6
               ],
               [
-                -96.0,
-                124.0
+                -43.2,
+                55.8
               ],
               [
-                96.0,
-                124.0
+                43.2,
+                55.8
               ],
               [
-                288.0,
-                108.0
+                129.6,
+                48.6
               ]
             ],
             "red": [
               [
-                -288.0,
-                -108.0
+                -129.6,
+                -48.6
               ],
               [
-                -96.0,
-                -124.0
+                -43.2,
+                -55.8
               ],
               [
-                96.0,
-                -124.0
+                43.2,
+                -55.8
               ],
               [
-                288.0,
-                -108.0
+                129.6,
+                -48.6
               ]
             ]
           }
@@ -234,13 +238,13 @@
           "blue": [
             [
               0.0,
-              118.0
+              53.1
             ]
           ],
           "red": [
             [
               0.0,
-              -118.0
+              -53.1
             ]
           ]
         }

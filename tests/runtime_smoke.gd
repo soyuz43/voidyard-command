@@ -6,6 +6,7 @@ const OrderQueueComponentScript = preload("res://scripts/combat/components/order
 const ShipVisualBuilderScript = preload("res://scripts/shipbuilding/ship_visual_builder.gd")
 const DryDockBuilderScript = preload("res://scripts/shipbuilding/dry_dock_builder.gd")
 const FloatingPanelScript = preload("res://scripts/ui/floating_panel.gd")
+const ArenaPreviewScript = preload("res://scripts/ui/arena_preview.gd")
 const RosterStoreScript = preload("res://scripts/core/roster_store.gd")
 const HullTemplateGeneratorScript = preload("res://scripts/shipbuilding/hull_template_generator.gd")
 const BlueprintCompilerScript = preload("res://scripts/shipbuilding/blueprint_compiler.gd")
@@ -442,6 +443,19 @@ func _run() -> void:
 	_check(battle._player_ships.size() == 2 and battle._enemy_ships.size() == 2, "Battle spawns a 2v2 trial.")
 	_check(battle._camera != null, "Battle creates the tactical camera.")
 	_check(battle._selection_box != null, "Battle creates the selection overlay.")
+	var base_combat: Dictionary = Catalog.get_combat_config()
+	_check(
+		absf(float(battle._combat_config.get("engagement_scale", 1.0)) - 1.0) < 0.001
+		and JSON.stringify(battle._combat_config.get("steering", {})) == JSON.stringify(base_combat.get("steering", {}))
+		and JSON.stringify(battle._combat_config.get("camera", {})) == JSON.stringify(base_combat.get("camera", {}))
+		and absf(float(battle._combat_config.get("simulation", {}).get("arena_half_x", 0.0)) - float(base_combat.get("simulation", {}).get("arena_half_x", 0.0))) < 0.001
+		and absf(float(battle._combat_config.get("simulation", {}).get("arena_half_z", 0.0)) - float(base_combat.get("simulation", {}).get("arena_half_z", 0.0))) < 0.001
+		and JSON.stringify(battle._combat_config.get("structural", {})) == JSON.stringify(base_combat.get("structural", {}))
+		and absf(battle._arena_half_y) < 0.001
+		and absf(battle._camera.distance - 116.0) < 0.001
+		and absf(battle._camera.bounds_x - 68.0) < 0.001 and absf(battle._camera.bounds_z - 53.0) < 0.001,
+		"Small-ship battle keeps the k=1 identity combat config, planar half_y=0, and default camera bounds."
+	)
 	await _run_command_card_runtime_checks(battle, str(roster_paths[3]))
 	var trial_design: ShipDesign = battle._player_design.duplicate_design()
 	var expected_battle_stats: Dictionary = ShipCalculator.calculate_design(
@@ -558,6 +572,7 @@ func _run() -> void:
 
 	await _run_tactical_scenarios(main, trial_design)
 
+	await _run_capital_scale_runtime_checks(main)
 	await _run_roster_runtime_checks(main)
 	await _run_resource_network_runtime_checks(main)
 	await _run_view_mode_runtime_checks(main)
@@ -5827,6 +5842,113 @@ func _run_roster_runtime_checks(main) -> void:
 		and RosterStore.get_last_enemy_fleet_id() == enemy_fleet_id,
 		"Last-used design, fleet, and enemy fleet persist across a storage reload."
 	)
+
+
+func _run_capital_scale_runtime_checks(main) -> void:
+	get_tree().paused = false
+	var base_combat: Dictionary = Catalog.get_combat_config()
+	var record: Dictionary = RosterStore.get_design_record("stock_pennant_carrier")
+	var arena: Dictionary = RosterStore.arena_for_records(RosterStore.get_arena("default_arena"), [record, record])
+	var rules: Dictionary = RosterStore.get_arena("default_arena").get("capital_spawn_rules", {})
+	var scale := float(rules.get("engagement_scale", 1.0))
+	_check(
+		bool(arena.get("capital", false))
+		and absf(float(arena.get("engagement_scale", 0.0)) - scale) < 0.001
+		and absf(float(arena.get("half_x", 0.0)) - float(rules.get("half_x", 0.0)) * scale) < 0.001
+		and absf(float(arena.get("half_z", 0.0)) - float(rules.get("half_z", 0.0)) * scale) < 0.001
+		and absf(float(arena.get("half_y", -1.0))) < 0.001,
+		"Capital arena resolution applies the engagement transform and keeps half_y=0 planar."
+	)
+	main._show_battle_config({
+		"ok": true, "mode_size": 1, "arena_id": "default_arena", "arena": arena,
+		"player_fleet_id": "", "enemy_fleet_id": "",
+		"player_fleet_name": "Scale Probe", "enemy_fleet_name": "Scale Probe",
+		"player_slots": [record], "enemy_slots": [record],
+		"player_summary": {}, "enemy_summary": {}, "legacy_trial": true
+	})
+	get_tree().paused = true
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var battle = main._current_screen
+	if battle == null or not is_instance_valid(battle):
+		_check(false, "Capital scale probe stages a battle screen.")
+		return
+	var player: ShipController = battle._player_ships[0] if not battle._player_ships.is_empty() else null
+	var enemy: ShipController = battle._enemy_ships[0] if not battle._enemy_ships.is_empty() else null
+	_check(player != null and enemy != null, "Capital scale probe spawns both carrier hulls.")
+	if player == null or enemy == null:
+		return
+	var layout: Dictionary = RosterStore.extract_spawn_layout(arena, 1)
+	var expected_blue: Vector3 = (layout.get("blue", []) as Array)[0]
+	var expected_red: Vector3 = (layout.get("red", []) as Array)[0]
+	_check(
+		player.global_position.distance_to(expected_blue) < 5.0 and enemy.global_position.distance_to(expected_red) < 5.0
+		and absf(player._arena_half_x - float(rules.get("half_x", 0.0)) * scale) < 0.001
+		and absf(player._arena_half_y) < 0.001
+		and absf(player.global_position.y) < 0.001 and absf(enemy.global_position.y) < 0.001,
+		"Scaled capital spawn separations reach the ships; movement stays on the y=0 plane (p=%s e=%s expected=%s/%s half=%s/%s y=%s/%s)." % [
+			str(player.global_position), str(enemy.global_position), str(expected_blue), str(expected_red),
+			str(player._arena_half_x), str(player._arena_half_y), str(player.global_position.y), str(enemy.global_position.y)]
+	)
+	_check(
+		absf(player.max_speed - 14.9665) < 0.05
+		and absf(player.turn_rate - 7.08) < 0.01
+		and player._max_weapon_range() > 1000.0 and player.sensor_range > 1000.0
+		and absf(float(battle._combat_config.get("steering", {}).get("max_acceleration", 0.0)) - float(base_combat.get("steering", {}).get("max_acceleration", 0.0)) * scale) < 0.001
+		and absf(float(battle._combat_config.get("steering", {}).get("arrival_radius", 0.0)) - float(base_combat.get("steering", {}).get("arrival_radius", 0.0)) * scale) < 0.001
+		and absf(float(battle._combat_config.get("steering", {}).get("slowdown_radius", 0.0)) - float(base_combat.get("steering", {}).get("slowdown_radius", 0.0)) * scale) < 0.001
+		and absf(float(battle._combat_config.get("steering", {}).get("separation_padding", 0.0)) - float(base_combat.get("steering", {}).get("separation_padding", 0.0)) * scale) < 0.001
+		and absf(float(battle._combat_config.get("steering", {}).get("obstacle_margin", 0.0)) - float(base_combat.get("steering", {}).get("obstacle_margin", 0.0)) * scale) < 0.001
+		and absf(float(battle._combat_config.get("roe", {}).get("states", {}).get("aggressive", {}).get("guard_pursuit_radius", 0.0)) - float(base_combat.get("roe", {}).get("states", {}).get("aggressive", {}).get("guard_pursuit_radius", 0.0)) * scale) < 0.001
+		and absf(float(battle._combat_config.get("debug", {}).get("arc_preview_radius", 0.0)) - float(base_combat.get("debug", {}).get("arc_preview_radius", 0.0)) * scale) < 0.001
+		and absf(float(battle._debug_overlay._debug_config.get("arc_preview_radius", 0.0)) - float(base_combat.get("debug", {}).get("arc_preview_radius", 0.0)) * scale) < 0.001,
+		"Capital battle resolves scaled speed/weapon range/steering/pursuit/debug constants while keeping turn rate unscaled."
+	)
+	_check(
+		absf(battle._camera.distance - 1160.0) < 0.01
+		and absf(battle._camera.min_distance - 360.0) < 0.01
+		and absf(battle._camera.max_distance - 1480.0) < 0.01
+		and absf(battle._camera.far - 7000.0) < 0.01
+		and absf(battle._camera.bounds_x - 3380.0) < 0.01
+		and absf(battle._camera.bounds_z - 1980.0) < 0.01
+		and battle._camera.visible_span_at_target() > 198.0 * 2.0,
+		"Capital camera zoom/pan/far bounds frame km-scale engagements with margin around the 198 m hull."
+	)
+	var start_pos: Vector3 = player.global_position
+	battle.advance_simulation(1.0)
+	var shots := 0
+	for ship in battle._player_ships + battle._enemy_ships:
+		if ship != null and is_instance_valid(ship):
+			for mount in (ship as ShipController).mount_components:
+				shots += mount.total_shots
+	_check(
+		shots > 0 and player.global_position.distance_to(start_pos) > 0.5
+		and absf(player.global_position.y) < 0.001 and absf(enemy.global_position.y) < 0.001,
+		"Capital ships maneuver and fire inside the km-scale engagement while staying planar."
+	)
+	var preview = ArenaPreviewScript.new()
+	preview.configure(arena, "default_arena", 1)
+	var preview_bounds: Dictionary = preview.get_preview_bounds()
+	_check(
+		absf(float(preview_bounds.get("half_x", 0.0)) - float(rules.get("half_x", 0.0)) * scale) < 0.001
+		and absf(float(preview_bounds.get("half_z", 0.0)) - float(rules.get("half_z", 0.0)) * scale) < 0.001
+		and absf(float(preview_bounds.get("half_y", -1.0))) < 0.001
+		and preview.get_slab_depth_pixels(200.0, 0.0, float(preview_bounds.get("half_z", 1000.0))) < 0.001,
+		"Arena preview frames the scaled capital arena as a zero-depth planar slab for half_y=0."
+	)
+	var slab_arena: Dictionary = arena.duplicate(true)
+	slab_arena["half_y"] = 50.0
+	preview.configure(slab_arena, "default_arena", 1)
+	_check(
+		absf(float(preview.get_preview_bounds().get("half_y", 0.0)) - 50.0) < 0.001
+		and preview.get_slab_depth_pixels(200.0, 50.0, float(preview_bounds.get("half_z", 1000.0))) > 0.0,
+		"Arena preview draws slab depth when half_y is present."
+	)
+	preview.free()
+	get_tree().paused = false
+	battle._on_back_pressed()
+	await get_tree().process_frame
+	await get_tree().process_frame
 
 func _run_tactical_scenarios(main, trial_design: ShipDesign) -> void:
 	await _scenario_turret_traversal(main, trial_design)

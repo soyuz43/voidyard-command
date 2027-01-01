@@ -64,6 +64,7 @@ var _simulation_tick: int = 0
 var _orbiting_direction: float = 1.0
 var _guard_position: Vector3 = Vector3.ZERO
 var _arena_half_x: float = 0.0
+var _arena_half_y: float = 0.0
 var _arena_half_z: float = 0.0
 var _arrival_radius: float = 0.0
 var _engagement: Dictionary = {}
@@ -147,6 +148,7 @@ func setup(p_team: int, p_design: ShipDesign, p_stats: Dictionary, p_hull: Dicti
 
 	var simulation: Dictionary = combat_config.get("simulation", {})
 	_arena_half_x = float(simulation.get("arena_half_x", 0.0))
+	_arena_half_y = float(simulation.get("arena_half_y", 0.0))
 	_arena_half_z = float(simulation.get("arena_half_z", 0.0))
 	_arrival_radius = maxf(
 		float(simulation.get("arrival_radius", 0.0)),
@@ -1558,6 +1560,7 @@ func _max_weapon_range() -> float:
 	return result
 
 func _clamp_point(point: Vector3) -> Vector3:
+	# Movement stays planar this session; half_y is carried in schema/config for the future 3D pass.
 	var result := Vector3(clampf(point.x, -_arena_half_x, _arena_half_x), 0.0, clampf(point.z, -_arena_half_z, _arena_half_z))
 	if steering != null:
 		var obstacles := _get_obstacles()
