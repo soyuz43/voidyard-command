@@ -87,10 +87,18 @@ func _check_capital_staging(carrier_staging: Dictionary, small_staging: Dictiona
 		"Carrier fleets hold their scaled point-blank staging (player z=%.1f, enemy z=%.1f) instead of being clamped into the default box." % [
 			float(carrier_staging.get("player_z", 0.0)), float(carrier_staging.get("enemy_z", 0.0))]
 	)
+	var base_combat: Dictionary = Catalog.get_combat_config()
+	var carrier_record: Dictionary = RosterStore.get_design_record("stock_pennant_carrier")
+	var carrier_model: ShipDesign = RosterStore.blueprint_record_to_model(carrier_record, Catalog.shipbuilding)
+	var base_carrier_stats: Dictionary = ShipCalculator.calculate_design(
+		Catalog.get_hull("pennant_carrier"), carrier_model, Catalog.components, base_combat, Catalog.shipbuilding
+	)
+	var expected_scaled_speed := float(base_carrier_stats.get("max_speed", 0.0)) * scale
+	var base_turn_rate := float(base_carrier_stats.get("turn_rate", 0.0))
 	_check(
-		absf(float(carrier_staging.get("ship_max_speed", 0.0)) - 14.9665) < 0.05
+		absf(float(carrier_staging.get("ship_max_speed", 0.0)) - expected_scaled_speed) < maxf(0.05, expected_scaled_speed * 0.005)
 		and float(carrier_staging.get("ship_max_speed", 0.0)) > 5.0
-		and absf(float(carrier_staging.get("ship_turn_rate", 0.0)) - 7.08) < 0.01
+		and absf(float(carrier_staging.get("ship_turn_rate", 0.0)) - base_turn_rate) < 0.01
 		and float(carrier_staging.get("weapon_range", 0.0)) > 500.0
 		and float(carrier_staging.get("camera_distance", 0.0)) > 500.0
 		and float(carrier_staging.get("camera_span", 0.0)) > 198.0 * 2.0,
@@ -104,7 +112,7 @@ func _check_capital_staging(carrier_staging: Dictionary, small_staging: Dictiona
 		and absf(float(small_staging.get("engagement_scale", 0.0)) - 1.0) < 0.001
 		and absf(float(small_staging.get("screen_half_z", 0.0)) - default_half_z) < 0.001
 		and absf(float(small_staging.get("ship_half_z", 0.0)) - default_half_z) < 0.001
-		and absf(float(small_staging.get("camera_distance", 0.0)) - 116.0) < 0.001,
+		and absf(float(small_staging.get("camera_distance", 0.0)) - float(base_combat.get("camera", {}).get("distance", 116.0))) < 0.001,
 		"Small-ship Trial keeps the k=1 arena, simulation extents, and camera."
 	)
 

@@ -405,18 +405,32 @@ take the k=1 identity path and stay byte-identical.
 
 The `camera` block in `data/combat.json` makes the tactical camera data-driven
 (`fov`, `near`/`far`, default/min/max distance, pan bounds/margin, zoom steps).
-Its bounds expand to the resolved arena; at k=10 the 6.8 x 4.0 km arena and
-198 m hull frame with margin at the default 1160 m zoom. The capital spawn
-layout is the original formation shape scaled to 0.45 in base data so the k=10
-staging is clear of hulls at 1v1-4v4 and already inside scaled sensor/weapon
-range. The stock carrier's data `thrust_multiplier` (7.0) raises its base speed
-from ~0.21 to ~1.50 u/s (~15 u/s at k=10), so it can actually transit and
-maneuver in the km-scale arena.
+Its bounds expand to the resolved arena. After spawning, `BattleScreen` fits
+the opening view to the resolved player fleet spawns via `RtsCamera.frame_points()`:
+the target centers on their centroid and distance zooms out from the configured
+default only when needed (1v1 keeps `116*k` and places the blue hull at viewport
+center; 4v4 frames all four blue hulls instead of leaving the outer wings off
+screen). The capital spawn layout is the original formation shape scaled to 0.45
+in base data so the k=10 staging is clear of hulls at 1v1-4v4 and already inside
+scaled sensor/weapon range. The stock carrier's data `thrust_multiplier` (7.0)
+raises its base speed from ~0.21 to ~1.50 u/s (~15 u/s at k=10), so it can
+actually transit and maneuver in the km-scale arena.
+
+`WeaponBolt` keeps flight time invariant under the transform: its 260 m travel
+reference and 20 m/s speed floor scale by `engagement_scale` (speed itself is
+already scaled), so a 78 u/s missile's k=10 780 m/s shot flies ~3380 m before
+expiry rather than stopping at ~1950 m short of a 2201.6 m six-sensor missile
+range. In the F3 debug overlay `steering_vector_scale` stays unscaled for world
+velocity arrows (already in scaled m/s, avoiding k^2 growth) while unit-length
+steering directions use a separate `steering_direction_scale = scale * k`.
 
 Movement remains planar this session: ships clamp `y=0` even when `half_y` is
 declared, and `ArenaPreview` draws the slab (a zero-depth planar slab for
-`half_y=0`, a front elevation strip for nonzero `half_y`). 3D movement/orders
-and the 6-arc defense conversion are the next milestones.
+`half_y=0`, a front elevation strip for nonzero `half_y`). `DeployScreen`
+configures its `ArenaPreview` with `arena_for_records()` resolved from both
+selected fleets' design records, so Pennant selections show the resolved
+capital bounds and scaled layout. 3D movement/orders and the 6-arc defense
+conversion are the next milestones.
 
 ## Tests
 
@@ -424,12 +438,12 @@ and the 6-arc defense conversion are the next milestones.
 .\run.ps1 -Mode test
 ```
 
-- `tests/smoke_test.gd` — **673** formula/data checks (validation, ports/routing, module-footprint/opposite-resource routing avoidance + fallback, fuel/delta-v, live `evaluate_live` graph cases, online-vs-installed aggregation, stock-stat regression guard, structural combat, impact event/debris math, compartment derivation determinism/seeded-vs-void, breach-area scaling, exponential decay, equalization conservation, small-leak vs blowout classification, double-hull vacuum buffer, pressure-load cause/cascade cap, module integrity derivation/ratios, module OBB ray ordering/destroyed exclusion, tank vent to zero/dump burst, link rupture → blocked → reroute, structure-loss rupture, interior audit determinism/read-only rules/service-access/blocked-link coverage, work-order rule-table coverage/uniqueness/ack-key determinism+staleness/trial-copy plan purity, unified Change Preview section visibility/gauges/direction verdicts, additive `acknowledged_findings` normalization, layout tradeoff read-only snapshots/deltas/verdicts, marker-shape table coverage/palette tones, cheap link dispositions on hand-built graphs, trial-copy link-change evaluation purity/deltas, Change Preview interior link list, runtime-state never serialized/installed totals unchanged, binding-table collision/lookup audit, workspace state defaults/round-trip/filter consistency, cutaway plane/partition math, engagement-scale transform coverage (k=1 identity, every spatial constant, unscaled turn rates/geometry/ray ranges, `half_y` default, carrier thrust), bulk reroute trial-copy purity/summary equality, palette guardrail (210 tokens), visuals, dry dock, roster, preview, templates).
-- `tests/runtime_smoke.gd` — **548** end-to-end checks (shipyard, save/load, Test Sortie routing, network links, tactical orders/formations/steering, structural severing/detachment, live systems cascade/mount slump/HUD/F3/telemetry/FX, pressure small-breach venting/vapor/blowout kick/shock/load cascade/bounded depth/telemetry/log/F3/replay determinism/victory, module reactor kill cascade, tank drain to engine fuel-offline, only-fuel-trunk rupture drift hulk, fuel-link reroute after rupture, HUD fuel readout, F3 module bars/tank readouts, wreck snapshot one-time vent FX, damage-control reroute/manual links/no-DC permanence, engines-out drift, replay + fx-on/off determinism, impact debris spawn/pause/TTL/caps/determinism, F3 reports, unified Change Preview rows/gauges, work-order apply/undo/ack/restore flows, acknowledgment save/load persistence, revision-cache invalidation, fleet/roster/deploy open-vs-acknowledged summaries, drag-to-relocate input path/threshold/cancel/deny, drag–guided commit parity, preview purity + zero pointer-move compile/audit/route counters, snap-signature cache hit/miss/invalidation, module+link undo/redo, ack staleness on moved modules, tint lifecycle, marker shapes/click-to-card/hover/empty-clear, view-triad faces/ring-roll/HERO reset, CAD nav + aliases, RMB+wheel/bracket depth, Q/E roll removal, layers strip/cutaway hide-vs-ghost picking/cache recompute, marker filter consistency, bulk reroute modal/cancel/apply/undo parity, workspace persistence round-trip and defaults, capital-scale battle resolution with scaled stats/camera/arena preview framing, planar `half_y=0` clamp, and small-mode k=1 regression).
+- `tests/smoke_test.gd` — **674** formula/data checks (validation, ports/routing, module-footprint/opposite-resource routing avoidance + fallback, fuel/delta-v, live `evaluate_live` graph cases, online-vs-installed aggregation, stock-stat regression guard, structural combat, impact event/debris math, compartment derivation determinism/seeded-vs-void, breach-area scaling, exponential decay, equalization conservation, small-leak vs blowout classification, double-hull vacuum buffer, pressure-load cause/cascade cap, module integrity derivation/ratios, module OBB ray ordering/destroyed exclusion, tank vent to zero/dump burst, link rupture → blocked → reroute, structure-loss rupture, interior audit determinism/read-only rules/service-access/blocked-link coverage, work-order rule-table coverage/uniqueness/ack-key determinism+staleness/trial-copy plan purity, unified Change Preview section visibility/gauges/direction verdicts, additive `acknowledged_findings` normalization, layout tradeoff read-only snapshots/deltas/verdicts, marker-shape table coverage/palette tones, cheap link dispositions on hand-built graphs, trial-copy link-change evaluation purity/deltas, Change Preview interior link list, runtime-state never serialized/installed totals unchanged, binding-table collision/lookup audit, workspace state defaults/round-trip/filter consistency, cutaway plane/partition math, engagement-scale transform coverage (k=1 identity, every spatial constant, unscaled turn rates/geometry/ray ranges, `half_y` default, carrier thrust), bulk reroute trial-copy purity/summary equality, palette guardrail (210 tokens), visuals, dry dock, roster, preview, templates).
+- `tests/runtime_smoke.gd` — **557** end-to-end checks (shipyard, save/load, Test Sortie routing, network links, tactical orders/formations/steering, structural severing/detachment, live systems cascade/mount slump/HUD/F3/telemetry/FX, pressure small-breach venting/vapor/blowout kick/shock/load cascade/bounded depth/telemetry/log/F3/replay determinism/victory, module reactor kill cascade, tank drain to engine fuel-offline, only-fuel-trunk rupture drift hulk, fuel-link reroute after rupture, HUD fuel readout, F3 module bars/tank readouts, wreck snapshot one-time vent FX, damage-control reroute/manual links/no-DC permanence, engines-out drift, replay + fx-on/off determinism, impact debris spawn/pause/TTL/caps/determinism, F3 reports, unified Change Preview rows/gauges, work-order apply/undo/ack/restore flows, acknowledgment save/load persistence, revision-cache invalidation, fleet/roster/deploy open-vs-acknowledged summaries, drag-to-relocate input path/threshold/cancel/deny, drag–guided commit parity, preview purity + zero pointer-move compile/audit/route counters, snap-signature cache hit/miss/invalidation, module+link undo/redo, ack staleness on moved modules, tint lifecycle, marker shapes/click-to-card/hover/empty-clear, view-triad faces/ring-roll/HERO reset, CAD nav + aliases, RMB+wheel/bracket depth, Q/E roll removal, layers strip/cutaway hide-vs-ghost picking/cache recompute, marker filter consistency, bulk reroute modal/cancel/apply/undo parity, workspace persistence round-trip and defaults, capital-scale battle resolution with base-times-scale stats/camera expectations, opening-camera viewport projection checks at 1v1/4v4/small, a real six-sensor missile flight to target, steering velocity-vs-direction arrow lengths, `DeployScreen` resolved-arena preview from both fleets, planar `half_y=0` clamp, and small-mode k=1 regression).
 - `tests/damage_control_scenario.tscn` — **26** damage-control checks (shared-route drift, independent-route thrust preservation, feed-redundancy classification, ignition gating, vacuum venting, split/merge preservation, shared-trunk vs private-run isolation, alternate-route survival, reopen-versus-rupture, CO2 purge rules, reroute-respects-isolation, crew standardization timing with travel, shipyard stat/audit agreement, deterministic replay) plus seal/vent gating, forced vent stickiness, vacuum module offline/impassability, seal gas/transit blocking, seal→unseal restore, auto-vent gating + withheld-reason throttled feedback (crew pool, offline hatch, offline coordinator), no-RNG determinism, plus the windowed sandbox demo.
 - `tests/gameplay_loop_scenario.tscn` — **6** headless checks for the thin Hold the Line loop: staging, timed wave pressure, wave log announcements, OBJECTIVE HELD on relief, command-link-loss defeat, and deterministic replay.
 - `tests/argus_battle_scenario.tscn` — 4 headless capital-hull checks: a 2v2 Argus engagement stages, resolves inside the simulation cap, derives sealed compartments in battle, and replays byte-identically. Runs as part of `.\run.ps1 -Mode test`.
-- `tests/carrier_battle_scenario.tscn` � **11** headless capital checks: stock carrier capital-scale staging (k=10, scaled extents/speed/range/camera, unscaled turn rate/hull), non-overlapping 1v1-4v4 spawn layouts, small-ship k=1 control staging, carrier sealed compartments, and byte-identical focus-fire replay. Runs as part of `.\run.ps1 -Mode test`.
+- `tests/carrier_battle_scenario.tscn` � **11** headless capital checks: stock carrier capital-scale staging (k=10, scaled extents/speed/range/camera, unscaled turn rate/hull), non-overlapping 1v1-4v4 spawn layouts, small-ship k=1 control staging, carrier sealed compartments, and byte-identical focus-fire replay. Runs as part of `.\run.ps1 -Mode test`.
 - `tests/argus_gui_verification.gd/.tscn` — windowed harness for the Argus shipyard/battle/F3 view and squared-theme audit (requires the GUI executable; it refuses to run headless).
 - `tests/argus_stock_builder.gd` — re-runnable generator for the two Argus stock designs.
 - `tests/focus_fire_probe.gd` — headless scripted sustained Rail Cannon probe for steel/aluminum keels + single/double hull comparison + same-class stock 2v2 timing trials; reports combat telemetry, time-to-first-offline/cascade counts, time-to-first-decompression/explosive counts, pressure telemetry, module kills/fuel vent metrics, per-keel module/fuel probe reports, and fx counters.
@@ -452,7 +466,7 @@ No hull HP or structural constants were retuned in 0.14.0. Re-measured with modu
 
 The heavy focus-fire keel window remains unchanged (21.22 s steel / 13.25 s aluminum; the aim line misses module OBBs). Stock 2v2 durations drifted longer with module HP/runtime fuel/fuel-link rupture behavior; hull HP and structural constants were deliberately not retuned this session.
 
-## Combat Tuning Snapshot � Engagement Scale (k=10 capital / k=1 small)
+## Combat Tuning Snapshot � Engagement Scale (k=10 capital / k=1 small)
 
 Recorded after adding the engagement similarity transform and carrier thrust adjustment; no hull HP, armor, weapon, or structural value was retuned. Small-ship scenarios remain on the k=1 identity path, so their values are the unchanged 0.14/0.21 baselines.
 
@@ -465,7 +479,7 @@ Recorded after adding the engagement similarity transform and carrier thrust adj
 | Same-class 2v2 time-to-kill | Kestrel **61.32 s** / Bastion **260.38 s** / Leviathan **176.57 s** | Argus 2v2 (small-mode threshold): **268.03 s**; carrier 1v1 trial: first shot **1.0 s**, first hit **0.45-0.47 s**, sustained hull loss ~17/s (formal 1v1 kill >2400 s; armor/shield attrition, no retune) |
 | First girder sever / first hit | Argus 2v2: first hit 0.30-0.47 s; first sever **8.72 s / 97.33 s** | Carrier focus fire: first hit 0.15 s, first sever none; Argus trial unchanged (k=1) |
 | Capital spawn separation -> standoff | N/A (small layout 56-68 m) | 1v1 spawn **1062 m** center-to-center; scales to **1028 m** standoff in **~1.1 s**; full 6.8 km arena crossing **~454 s** at 14.97 u/s |
-| Camera framing | default 116 (min 36 / max 148), bounds 68 x 53 | default **1160** (min 360 / max 1480), bounds **3380 x 1980**, far 7000; visible span ~985 m so the 198 m hull uses ~20% with margin |
+| Camera framing | default 116 (min 36 / max 148), bounds 68 x 53, opening target on blue fleet centroid | default **1160** (min 360 / max 1480), bounds **3380 x 1980**, far 7000; opening target on blue spawn (1v1 hull at viewport center, 4v4 auto-fits all blue hulls) |
 
 The carrier ladder is recorded rather than hidden: its stock loadout has only two rail cannons outranging the 1028 m max-range standoff (plasma batteries 918 m, point defense 470 m), and 42k hull / 2.12k shield / 101 regen make an unscripted carrier duel a long attrition fight. That is a weapon-role/balance question beyond this scale-transform session (weapon/hull retuning was a hard non-goal); transit times are playable and the Argus small-mode fight remains ~268 s.
 

@@ -8,6 +8,7 @@ var damage: float = 10.0
 var hit: bool = true
 var color: Color = PaletteData.color("fx.muzzle")
 var lifetime: float = 4.0
+var spatial_scale: float = 1.0
 var damage_type: String = "energy"
 var damage_profile: Dictionary = {}
 var source_ship = null
@@ -24,7 +25,8 @@ func setup(
 		p_damage_type: String = "energy",
 		p_damage_profile: Dictionary = {},
 		p_source = null,
-		p_aim_slot: int = 0
+		p_aim_slot: int = 0,
+		p_spatial_scale: float = 1.0
 	) -> void:
 	aim_slot = maxi(p_aim_slot, 0)
 	global_position = p_start
@@ -36,7 +38,14 @@ func setup(
 	damage_type = p_damage_type
 	damage_profile = p_damage_profile.duplicate()
 	source_ship = p_source
-	lifetime = clampf(260.0 / maxf(speed, 20.0), 1.5, 5.5) + 1.0
+	spatial_scale = p_spatial_scale if is_finite(p_spatial_scale) and p_spatial_scale > 0.0 else 1.0
+	# Reference travel distance and the minimum-speed floor scale with engagement
+	# distance (speed is already engagement-scaled). Flight time — and therefore
+	# reach relative to scaled weapon range — is invariant under the similarity
+	# transform, so scaled missiles do not expire before reaching scaled targets.
+	var travel_reference := 260.0 * spatial_scale
+	var min_speed_reference := 20.0 * spatial_scale
+	lifetime = clampf(travel_reference / maxf(speed, min_speed_reference), 1.5, 5.5) + 1.0
 	if is_instance_valid(target):
 		target_position = _aim_point_for_target()
 		if not hit:

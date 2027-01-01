@@ -6656,7 +6656,7 @@ func _run_engagement_scale_checks(hulls: Array, components: Dictionary, combat: 
 	var base_debug: Dictionary = combat.get("debug", {})
 	var scaled_debug: Dictionary = scaled.get("debug", {})
 	var debug_ok := true
-	for key in ["arc_preview_radius", "armor_tick_scale", "order_marker_radius", "formation_slot_radius", "steering_vector_scale"]:
+	for key in ["arc_preview_radius", "armor_tick_scale", "order_marker_radius", "formation_slot_radius"]:
 		if absf(float(scaled_debug.get(key, 0.0)) - float(base_debug.get(key, 0.0)) * scale) > 0.001:
 			debug_ok = false
 	var base_struct_debug: Dictionary = combat.get("structural", {}).get("debug", {})
@@ -6665,6 +6665,12 @@ func _run_engagement_scale_checks(hulls: Array, components: Dictionary, combat: 
 		if absf(float(scaled_struct_debug.get(key, 0.0)) - float(base_struct_debug.get(key, 0.0)) * scale) > 0.001:
 			debug_ok = false
 	_check(debug_ok, "Debug overlay radii and hover pick distance scale with k.")
+	_check(
+		absf(float(scaled_debug.get("steering_vector_scale", 0.0)) - float(base_debug.get("steering_vector_scale", 0.0))) < 0.001
+		and absf(float(scaled_debug.get("steering_direction_scale", 0.0)) - float(base_debug.get("steering_vector_scale", 0.0)) * scale) < 0.001
+		and absf(float(combat.get("debug", {}).get("steering_vector_scale", 0.0)) - float(base_debug.get("steering_vector_scale", 0.0))) < 0.001,
+		"Velocity arrow multiplier stays unscaled (world velocities already scale by k) while unit steering directions scale by k."
+	)
 	var base_camera: Dictionary = combat.get("camera", {})
 	var scaled_camera: Dictionary = scaled.get("camera", {})
 	var camera_ok := true

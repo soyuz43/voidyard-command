@@ -6,7 +6,6 @@ const OrderQueueComponentScript = preload("res://scripts/combat/components/order
 const ShipVisualBuilderScript = preload("res://scripts/shipbuilding/ship_visual_builder.gd")
 const DryDockBuilderScript = preload("res://scripts/shipbuilding/dry_dock_builder.gd")
 const FloatingPanelScript = preload("res://scripts/ui/floating_panel.gd")
-const ArenaPreviewScript = preload("res://scripts/ui/arena_preview.gd")
 const RosterStoreScript = preload("res://scripts/core/roster_store.gd")
 const HullTemplateGeneratorScript = preload("res://scripts/shipbuilding/hull_template_generator.gd")
 const BlueprintCompilerScript = preload("res://scripts/shipbuilding/blueprint_compiler.gd")
@@ -452,9 +451,17 @@ func _run() -> void:
 		and absf(float(battle._combat_config.get("simulation", {}).get("arena_half_z", 0.0)) - float(base_combat.get("simulation", {}).get("arena_half_z", 0.0))) < 0.001
 		and JSON.stringify(battle._combat_config.get("structural", {})) == JSON.stringify(base_combat.get("structural", {}))
 		and absf(battle._arena_half_y) < 0.001
-		and absf(battle._camera.distance - 116.0) < 0.001
+		and absf(battle._camera.distance - float(base_combat.get("camera", {}).get("distance", 116.0))) < 0.001
 		and absf(battle._camera.bounds_x - 68.0) < 0.001 and absf(battle._camera.bounds_z - 53.0) < 0.001,
 		"Small-ship battle keeps the k=1 identity combat config, planar half_y=0, and default camera bounds."
+	)
+	var small_blue_visible := true
+	for small_ship in battle._player_ships:
+		if small_ship != null and is_instance_valid(small_ship) and not battle._camera.is_point_in_view(small_ship.global_position, 0.95):
+			small_blue_visible = false
+	_check(
+		small_blue_visible and absf(battle._camera.target.z - float(battle._player_ships[0].global_position.z)) < 20.0,
+		"Small-ship opening camera centers on the player fleet and projects every blue ship inside the viewport."
 	)
 	await _run_command_card_runtime_checks(battle, str(roster_paths[3]))
 	var trial_design: ShipDesign = battle._player_design.duplicate_design()
@@ -5890,10 +5897,18 @@ func _run_capital_scale_runtime_checks(main) -> void:
 			str(player.global_position), str(enemy.global_position), str(expected_blue), str(expected_red),
 			str(player._arena_half_x), str(player._arena_half_y), str(player.global_position.y), str(enemy.global_position.y)]
 	)
+	var base_carrier_model: ShipDesign = RosterStore.blueprint_record_to_model(record, Catalog.shipbuilding)
+	var base_carrier_stats: Dictionary = ShipCalculator.calculate_design(
+		Catalog.get_hull(str(record.get("hull_class", "pennant_carrier"))), base_carrier_model,
+		Catalog.components, base_combat, Catalog.shipbuilding
+	)
+	var expected_speed := float(base_carrier_stats.get("max_speed", 0.0)) * scale
+	var expected_turn := float(base_carrier_stats.get("turn_rate", 0.0))
+	var base_max_range := float(base_carrier_stats.get("max_weapon_range", 0.0)) * scale
 	_check(
-		absf(player.max_speed - 14.9665) < 0.05
-		and absf(player.turn_rate - 7.08) < 0.01
-		and player._max_weapon_range() > 1000.0 and player.sensor_range > 1000.0
+		absf(player.max_speed - expected_speed) < maxf(0.05, expected_speed * 0.005)
+		and absf(player.turn_rate - expected_turn) < 0.01
+		and absf(player._max_weapon_range() - base_max_range) < maxf(1.0, base_max_range * 0.01) and player.sensor_range > base_max_range
 		and absf(float(battle._combat_config.get("steering", {}).get("max_acceleration", 0.0)) - float(base_combat.get("steering", {}).get("max_acceleration", 0.0)) * scale) < 0.001
 		and absf(float(battle._combat_config.get("steering", {}).get("arrival_radius", 0.0)) - float(base_combat.get("steering", {}).get("arrival_radius", 0.0)) * scale) < 0.001
 		and absf(float(battle._combat_config.get("steering", {}).get("slowdown_radius", 0.0)) - float(base_combat.get("steering", {}).get("slowdown_radius", 0.0)) * scale) < 0.001
@@ -5902,17 +5917,29 @@ func _run_capital_scale_runtime_checks(main) -> void:
 		and absf(float(battle._combat_config.get("roe", {}).get("states", {}).get("aggressive", {}).get("guard_pursuit_radius", 0.0)) - float(base_combat.get("roe", {}).get("states", {}).get("aggressive", {}).get("guard_pursuit_radius", 0.0)) * scale) < 0.001
 		and absf(float(battle._combat_config.get("debug", {}).get("arc_preview_radius", 0.0)) - float(base_combat.get("debug", {}).get("arc_preview_radius", 0.0)) * scale) < 0.001
 		and absf(float(battle._debug_overlay._debug_config.get("arc_preview_radius", 0.0)) - float(base_combat.get("debug", {}).get("arc_preview_radius", 0.0)) * scale) < 0.001,
-		"Capital battle resolves scaled speed/weapon range/steering/pursuit/debug constants while keeping turn rate unscaled."
+		"Capital battle resolves base-scaled speed/weapon range/steering/pursuit/debug constants while keeping turn rate unscaled."
+	)
+	var base_cam: Dictionary = base_combat.get("camera", {})
+	var expected_cam_margin := float(base_cam.get("bounds_margin", 2.0)) * scale
+	var expected_bounds_x := maxf(float(base_cam.get("bounds_x", 68.0)) * scale, float(arena.get("half_x", 0.0)) - expected_cam_margin)
+	var expected_bounds_z := maxf(float(base_cam.get("bounds_z", 53.0)) * scale, float(arena.get("half_z", 0.0)) - expected_cam_margin)
+	var player_ndc: Vector3 = battle._camera.project_ndc(player.global_position)
+	_check(
+		absf(battle._camera.distance - float(base_cam.get("distance", 116.0)) * scale) < 0.01
+		and absf(battle._camera.min_distance - float(base_cam.get("min_distance", 36.0)) * scale) < 0.01
+		and absf(battle._camera.max_distance - float(base_cam.get("max_distance", 148.0)) * scale) < 0.01
+		and absf(battle._camera.far - float(base_cam.get("far", 700.0)) * scale) < 0.01
+		and absf(battle._camera.bounds_x - expected_bounds_x) < 0.01
+		and absf(battle._camera.bounds_z - expected_bounds_z) < 0.01,
+		"Capital camera zoom/pan/far settings derive from base camera values times scale (distance=%.1f bounds=%.1f x %.1f)." % [
+			float(battle._camera.distance), float(battle._camera.bounds_x), float(battle._camera.bounds_z)]
 	)
 	_check(
-		absf(battle._camera.distance - 1160.0) < 0.01
-		and absf(battle._camera.min_distance - 360.0) < 0.01
-		and absf(battle._camera.max_distance - 1480.0) < 0.01
-		and absf(battle._camera.far - 7000.0) < 0.01
-		and absf(battle._camera.bounds_x - 3380.0) < 0.01
-		and absf(battle._camera.bounds_z - 1980.0) < 0.01
-		and battle._camera.visible_span_at_target() > 198.0 * 2.0,
-		"Capital camera zoom/pan/far bounds frame km-scale engagements with margin around the 198 m hull."
+		battle._camera.is_point_in_view(expected_blue, 0.95)
+		and battle._camera.is_point_in_view(player.global_position, 0.95)
+		and absf(player_ndc.x) < 0.05 and absf(player_ndc.y) < 0.05
+		and battle._camera.target.distance_to(expected_blue) < 1.0,
+		"Capital opening camera centers on the blue spawn so the 198 m hull projects at viewport center, not below it (ndc=%s)." % str(player_ndc)
 	)
 	var start_pos: Vector3 = player.global_position
 	battle.advance_simulation(1.0)
@@ -5926,29 +5953,361 @@ func _run_capital_scale_runtime_checks(main) -> void:
 		and absf(player.global_position.y) < 0.001 and absf(enemy.global_position.y) < 0.001,
 		"Capital ships maneuver and fire inside the km-scale engagement while staying planar."
 	)
-	var preview = ArenaPreviewScript.new()
-	preview.configure(arena, "default_arena", 1)
-	var preview_bounds: Dictionary = preview.get_preview_bounds()
-	_check(
-		absf(float(preview_bounds.get("half_x", 0.0)) - float(rules.get("half_x", 0.0)) * scale) < 0.001
-		and absf(float(preview_bounds.get("half_z", 0.0)) - float(rules.get("half_z", 0.0)) * scale) < 0.001
-		and absf(float(preview_bounds.get("half_y", -1.0))) < 0.001
-		and preview.get_slab_depth_pixels(200.0, 0.0, float(preview_bounds.get("half_z", 1000.0))) < 0.001,
-		"Arena preview frames the scaled capital arena as a zero-depth planar slab for half_y=0."
-	)
-	var slab_arena: Dictionary = arena.duplicate(true)
-	slab_arena["half_y"] = 50.0
-	preview.configure(slab_arena, "default_arena", 1)
-	_check(
-		absf(float(preview.get_preview_bounds().get("half_y", 0.0)) - 50.0) < 0.001
-		and preview.get_slab_depth_pixels(200.0, 50.0, float(preview_bounds.get("half_z", 1000.0))) > 0.0,
-		"Arena preview draws slab depth when half_y is present."
-	)
-	preview.free()
+	await _run_capital_missile_flight_check(battle, player, enemy, scale)
+	_run_capital_steering_arrow_check(battle, player, scale, base_combat)
 	get_tree().paused = false
 	battle._on_back_pressed()
 	await get_tree().process_frame
 	await get_tree().process_frame
+	await _run_capital_opening_camera_4v4_check(main, record, scale)
+	await _run_capital_deploy_preview_checks(main, scale, rules)
+
+## Real missile flight: six powered sensor_array modules on a Pennant carrier
+## push missile range to 128 * (1 + 6*0.12) * k = 220.16*k (2201.6 m at k=10),
+## and the missile flies from a shooter to a target placed at 95% of that range
+## (2091.5 m at k=10 — beyond the unscaled-lifetime 2.5 s / 1950 m cutoff).
+func _run_capital_missile_flight_check(battle, player: ShipController, enemy: ShipController, scale: float) -> void:
+	var missile_design := _build_six_sensor_missile_design()
+	var missile_count := 0
+	var sensor_count := 0
+	for raw_module in missile_design.modules:
+		var module_type := str((raw_module as Dictionary).get("type", ""))
+		if module_type == "sensor_array":
+			sensor_count += 1
+		elif module_type == "missile_pod":
+			missile_count += 1
+	var scaled_combat: Dictionary = battle.get_combat_config()
+	var hull: Dictionary = Catalog.get_hull("pennant_carrier")
+	var scaled_stats: Dictionary = ShipCalculator.calculate_design(hull, missile_design, Catalog.components, scaled_combat, Catalog.shipbuilding)
+	var base_stats: Dictionary = ShipCalculator.calculate_design(hull, missile_design, Catalog.components, Catalog.get_combat_config(), Catalog.shipbuilding)
+	var missile_spec: Dictionary = {}
+	for raw_weapon in scaled_stats.get("weapons", []):
+		if str((raw_weapon as Dictionary).get("component_id", "")) == "missile_pod":
+			missile_spec = raw_weapon
+			break
+	var missile_range := float(missile_spec.get("range", 0.0))
+	var missile_speed := float(missile_spec.get("projectile_speed", 0.0))
+	var base_missile_speed := 0.0
+	var base_missile_range := 0.0
+	for raw_base_weapon in base_stats.get("weapons", []):
+		var bw: Dictionary = raw_base_weapon
+		if str(bw.get("component_id", "")) == "missile_pod":
+			base_missile_speed = float(bw.get("projectile_speed", 0.0))
+			base_missile_range = float(bw.get("range", 0.0))
+			break
+	var target_distance := missile_range * 0.95
+	_check(
+		sensor_count == 6 and missile_count == 1 and not missile_spec.is_empty()
+		and bool(missile_spec.get("online", false))
+		and absf(missile_range - base_missile_range * scale) < 0.05 and base_missile_range > 200.0
+		and absf(missile_speed - base_missile_speed * scale) < 0.05
+		and target_distance > missile_speed * 2.5,
+		"Six powered sensor arrays give an online missile at scaled range/speed reaching past the 2.5 s unscaled cutoff (range=%.1f speed=%.1f dist=%.1f)." % [
+			missile_range, missile_speed, target_distance]
+	)
+	if missile_spec.is_empty() or target_distance <= 0.0:
+		return
+
+	# Isolate the flight probe from earlier shots and other ships' fire/movement.
+	for old_bolt in battle._bolts:
+		if old_bolt != null and is_instance_valid(old_bolt):
+			old_bolt.queue_free()
+	battle._bolts.clear()
+	for ship in battle._player_ships + battle._enemy_ships:
+		if ship == null or not is_instance_valid(ship):
+			continue
+		ship.set_roe_stance("hold_fire")
+		ship.max_speed = 0.0
+		ship.sensor_range = 0.0
+		ship.velocity = Vector3.ZERO
+		ship.angular_velocity = Vector3.ZERO
+	player.global_position = Vector3.ZERO
+	player.velocity = Vector3.ZERO
+	enemy.global_position = Vector3(target_distance, 0.0, 0.0)
+	enemy.velocity = Vector3.ZERO
+	enemy.last_damage_result = {}
+
+	var start := player.global_position + Vector3(0.0, 6.0, 0.0)
+	battle.spawn_weapon_bolt(
+		start, enemy, float(missile_spec.get("damage", 62.0)), missile_speed,
+		PaletteData.color("fx.weapon.missile"), true, str(missile_spec.get("damage_type", "explosive")),
+		player._damage_profile_from_spec(missile_spec), player, 0
+	)
+	var probe_bolt: WeaponBolt = battle._bolts[battle._bolts.size() - 1] as WeaponBolt if not battle._bolts.is_empty() else null
+	if probe_bolt == null:
+		_check(false, "Battle spawns a real WeaponBolt for the capital missile probe.")
+		return
+	var bolt_lifetime := float(probe_bolt.lifetime)
+	var lifetime_reach := bolt_lifetime * missile_speed
+	var elapsed := 0.0
+	var step_dt := 0.05
+	var max_steps := int(ceil((bolt_lifetime + 2.0) / step_dt))
+	var freed_in_step := false
+	for _step in range(max_steps):
+		battle.advance_simulation(step_dt)
+		elapsed += step_dt
+		if not is_instance_valid(probe_bolt) or probe_bolt.is_queued_for_deletion():
+			freed_in_step = true
+			break
+	await get_tree().process_frame
+	var hit_result: Dictionary = enemy.last_damage_result
+	var damage_amount := float(hit_result.get("hull_damage", 0.0)) + float(hit_result.get("shield_absorbed", 0.0))
+	_check(
+		freed_in_step and not is_instance_valid(probe_bolt)
+		and lifetime_reach > target_distance
+		and damage_amount > 0.0
+		and elapsed > 2.5,
+		"Real missile at k=%.1f survives past the old 2.5 s expiry and impacts a target at %.1f m (lifetime=%.2f s reach=%.1f m flight=%.2f s damage=%.1f)." % [
+			scale, target_distance, bolt_lifetime, lifetime_reach, elapsed, damage_amount]
+	)
+
+## Debug velocity arrows must use unscaled steering_vector_scale on already
+## scaled m/s velocities (15 m/s -> 36 m arrow, not 360 m), while unit-length
+## steering directions scale by k separately.
+func _run_capital_steering_arrow_check(battle, player: ShipController, scale: float, base_combat: Dictionary) -> void:
+	if player.steering == null or battle._debug_overlay == null:
+		_check(false, "Capital steering probe has steering state and tactical debug overlay.")
+		return
+	var base_arrow_scale := float(base_combat.get("debug", {}).get("steering_vector_scale", 2.4))
+	var base_velocity := Vector3(15.0, 0.0, 0.0)
+	player.steering.last_velocity = base_velocity
+	player.steering.last_desired_velocity = base_velocity
+	player.steering.last_separation = Vector3(1.0, 0.0, 0.0)
+	player.steering.last_cohesion = Vector3(0.0, 0.0, 1.0)
+	player.steering.last_alignment = Vector3(0.0, 0.0, -1.0)
+	player.steering.last_avoidance = Vector3(-1.0, 0.0, 0.0)
+	var lines: Array = []
+	battle._debug_overlay._append_ship_debug(lines, player)
+	var origin := player.global_position + Vector3.UP * 0.45
+	var velocity_len := _arrow_shaft_length(lines, PaletteData.color("fx.steering.velocity"), origin)
+	var desired_len := _arrow_shaft_length(lines, PaletteData.color("fx.steering.desired"), origin)
+	var separation_len := _arrow_shaft_length(lines, PaletteData.color("fx.steering.separation"), origin)
+	var cohesion_len := _arrow_shaft_length(lines, PaletteData.color("fx.steering.cohesion"), origin)
+	var alignment_len := _arrow_shaft_length(lines, PaletteData.color("fx.steering.alignment"), origin)
+	var avoidance_len := _arrow_shaft_length(lines, PaletteData.color("fx.steering.avoidance"), origin)
+	var expected_velocity_len := base_velocity.length() * base_arrow_scale
+	var expected_direction_len := base_arrow_scale * scale
+	_check(
+		absf(float(battle._debug_overlay._debug_config.get("steering_vector_scale", 0.0)) - base_arrow_scale) < 0.001
+		and absf(velocity_len - expected_velocity_len) < 0.01
+		and absf(desired_len - expected_velocity_len) < 0.01
+		and absf(separation_len - expected_direction_len) < 0.01
+		and absf(cohesion_len - expected_direction_len) < 0.01
+		and absf(alignment_len - expected_direction_len) < 0.01
+		and absf(avoidance_len - expected_direction_len) < 0.01,
+		"Debug overlay draws 15 m/s velocity arrow at %.1f m (not %.1f m) and scales unit steering directions to %.1f m." % [
+			velocity_len, expected_velocity_len * scale, separation_len]
+	)
+
+func _arrow_shaft_length(lines: Array, color: Color, origin: Vector3) -> float:
+	for raw_line in lines:
+		if not (raw_line is Array) or (raw_line as Array).size() < 3:
+			continue
+		var entry: Array = raw_line
+		# Shaft segments all start at the steering origin and use the exact palette
+		# color; matching origin avoids colliding palette hues (e.g. armor ticks).
+		if entry[2] is Color and (entry[2] as Color).is_equal_approx(color) and (entry[0] as Vector3).is_equal_approx(origin):
+			return (entry[0] as Vector3).distance_to(entry[1] as Vector3)
+	return -1.0
+
+## Builds a real Pennant carrier ShipDesign with six powered sensor_array modules
+## and one powered missile_pod (rail/plasma/point-defense weapons removed).
+func _build_six_sensor_missile_design() -> ShipDesign:
+	var bp: Dictionary = (RosterStore.get_design_record("stock_pennant_carrier").get("blueprint", {}) as Dictionary).duplicate(true)
+	var kept_modules: Array = []
+	for raw_module in bp.get("modules", []):
+		var m: Dictionary = raw_module
+		if ["rail_cannon", "plasma_battery", "point_defense", "targeting_uplink"].has(str(m.get("type", ""))):
+			continue
+		kept_modules.append(m.duplicate(true))
+	bp["modules"] = kept_modules
+	var valid_ids := {}
+	for m in kept_modules:
+		valid_ids[str(m.get("id"))] = true
+	var kept_links: Array = []
+	for raw_link in bp.get("links", []):
+		var link: Dictionary = raw_link
+		if valid_ids.has(str(link.get("from_part"))) and valid_ids.has(str(link.get("to_part"))):
+			kept_links.append(link)
+	bp["links"] = kept_links
+	var design := ShipDesign.from_dict(bp, Catalog.shipbuilding)
+	_place_module_commit(design, "missile_pod", "frame_09_rack_port", "-y")
+	var sensor_faces := ["+y", "+y", "+y", "+y", "-y"]
+	for face in sensor_faces:
+		_place_module_commit(design, "sensor_array", "frame_04_rack_port", str(face))
+	ResourceNetworkScript.auto_route_missing(design, Catalog.components, Catalog.shipbuilding)
+	return design
+
+func _place_module_commit(design: ShipDesign, component_id: String, node_id: String, face: String) -> bool:
+	var candidate := PlacementRuleEngine.preview_module(design, component_id, node_id, face, "", Catalog.shipbuilding, Catalog.components)
+	if not candidate.valid:
+		return false
+	var result := PlacementRuleEngine.commit(design, candidate, Catalog.shipbuilding, Catalog.components)
+	return result.ok
+
+## 4v4 capital spawns spread to x=+/-1296: fitting the opening view to the
+## resolved player fleet must put every blue ship and blue spawn inside the
+## viewport (not merely satisfy a span-at-target ratio).
+func _run_capital_opening_camera_4v4_check(main, record: Dictionary, scale: float) -> void:
+	var records4: Array = [record, record, record, record]
+	var all_records: Array = []
+	all_records.append_array(records4)
+	all_records.append_array(records4)
+	var arena4: Dictionary = RosterStore.arena_for_records(RosterStore.get_arena("default_arena"), all_records)
+	var layout4: Dictionary = RosterStore.extract_spawn_layout(arena4, 4)
+	main._show_battle_config({
+		"ok": true, "mode_size": 4, "arena_id": "default_arena", "arena": arena4,
+		"player_fleet_id": "", "enemy_fleet_id": "",
+		"player_fleet_name": "Capital 4v4", "enemy_fleet_name": "Capital 4v4",
+		"player_slots": records4, "enemy_slots": records4,
+		"player_summary": {}, "enemy_summary": {}, "return_target": "menu"
+	})
+	get_tree().paused = true
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var battle4 = main._current_screen
+	var spawns_ok: bool = battle4 != null and battle4.get("_camera") != null and battle4._player_ships.size() == 4
+	if spawns_ok:
+		for ship in battle4._player_ships:
+			if ship == null or not is_instance_valid(ship) or not battle4._camera.is_point_in_view(ship.global_position, 0.95):
+				spawns_ok = false
+		for raw_point in layout4.get("blue", []):
+			if raw_point is Vector3 and not battle4._camera.is_point_in_view(raw_point, 0.95):
+				spawns_ok = false
+	var cam_dist4: float = float(battle4._camera.distance) if battle4 != null and battle4.get("_camera") != null else 0.0
+	_check(spawns_ok, "Capital 4v4 opening camera fits every blue ship and resolved blue spawn inside the viewport (distance=%.1f)." % cam_dist4)
+	get_tree().paused = false
+	main._show_main_menu()
+	await get_tree().process_frame
+	await get_tree().process_frame
+
+## Exercises the real DeployScreen with Pennant fleets selected through the UI
+## and picker callbacks, verifying ArenaPreview receives an arena resolved from
+## both selected fleets (340*scale x 200*scale bounds) rather than raw data.
+func _run_capital_deploy_preview_checks(main, scale: float, rules: Dictionary) -> void:
+	var prev_last_player := RosterStore.get_last_fleet_id()
+	var prev_last_enemy := RosterStore.get_last_enemy_fleet_id()
+	var pennant2: Dictionary = RosterStore.create_fleet("Capital Preview Pennant 2", 2)
+	var pennant2_id := str(pennant2.get("id", ""))
+	RosterStore.update_fleet_record(pennant2_id, {"slots": ["stock_pennant_carrier", "stock_pennant_carrier"]})
+	var pennant4: Dictionary = RosterStore.create_fleet("Capital Preview Pennant 4", 4)
+	var pennant4_id := str(pennant4.get("id", ""))
+	RosterStore.update_fleet_record(pennant4_id, {"slots": ["stock_pennant_carrier", "stock_pennant_carrier", "stock_pennant_carrier", "stock_pennant_carrier"]})
+
+	var small_fleet_id := "stock_fleet_2_picket"
+	var expected_half_x := float(rules.get("half_x", 0.0)) * scale
+	var expected_half_z := float(rules.get("half_z", 0.0)) * scale
+	main._show_deploy(pennant2_id, false, false, small_fleet_id)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var deploy = main._current_screen
+	if deploy == null or deploy.get("_arena_preview") == null:
+		_check(false, "Deploy screen with capital preview stages ArenaPreview.")
+		RosterStore.delete_fleet(pennant2_id)
+		RosterStore.delete_fleet(pennant4_id)
+		return
+	var preview = deploy._arena_preview
+	var bounds_a: Dictionary = preview.get_preview_bounds()
+	var resolved_a: Dictionary = RosterStore.arena_for_records(
+		RosterStore.get_arena("default_arena"),
+		[RosterStore.get_design_record("stock_pennant_carrier"), RosterStore.get_design_record("stock_pennant_carrier")]
+	)
+	_check(
+		str(deploy._player_fleet_id) == pennant2_id and bool(preview.arena.get("capital", false))
+		and absf(float(preview.arena.get("engagement_scale", 0.0)) - scale) < 0.001
+		and absf(float(bounds_a.get("half_x", 0.0)) - expected_half_x) < 0.001
+		and absf(float(bounds_a.get("half_z", 0.0)) - expected_half_z) < 0.001
+		and absf(float(bounds_a.get("half_y", -1.0))) < 0.001
+		and _preview_layout_matches(preview, resolved_a, 2)
+		and preview.get_slab_depth_pixels(200.0, 0.0, float(bounds_a.get("half_z", 1000.0))) < 0.001,
+		"DeployScreen shows resolved capital bounds (%.0f x %.0f) and scaled layout when a Pennant fleet is selected (half_y=0 planar)." % [
+			float(bounds_a.get("half_x", 0.0)), float(bounds_a.get("half_z", 0.0))]
+	)
+
+	# Switch player picker to a small fleet via the real callback: preview returns to k=1.
+	var small_index := _picker_index_for_metadata(deploy._player_picker, small_fleet_id)
+	if small_index >= 0:
+		deploy._on_player_picker_selected(small_index)
+	var bounds_small: Dictionary = preview.get_preview_bounds()
+	_check(
+		small_index >= 0 and not bool(preview.arena.get("capital", false))
+		and float(bounds_small.get("half_x", 99999.0)) < 1000.0 and float(bounds_small.get("half_z", 99999.0)) < 1000.0,
+		"DeployScreen picker switch back to a small fleet restores the k=1 preview bounds."
+	)
+
+	# Player small + enemy Pennant via the enemy picker proves BOTH fleets feed arena_for_records.
+	var enemy_pennant_index := _picker_index_for_metadata(deploy._enemy_picker, pennant2_id)
+	if enemy_pennant_index >= 0:
+		deploy._on_enemy_picker_selected(enemy_pennant_index)
+	var bounds_b: Dictionary = preview.get_preview_bounds()
+	_check(
+		enemy_pennant_index >= 0 and str(deploy.get_selected_enemy_fleet_id()) == pennant2_id
+		and str(deploy.get_selected_player_fleet_id()) == small_fleet_id
+		and bool(preview.arena.get("capital", false))
+		and absf(float(bounds_b.get("half_x", 0.0)) - expected_half_x) < 0.001
+		and absf(float(bounds_b.get("half_z", 0.0)) - expected_half_z) < 0.001
+		and _preview_layout_matches(preview, resolved_a, 2),
+		"DeployScreen resolves capital preview bounds from the enemy fleet too when player fleet is small."
+	)
+
+	# 4v4 Pennant player fleet: mode size switches to 4 and still frames the scaled arena.
+	deploy.set_player_fleet(pennant4_id)
+	await get_tree().process_frame
+	var bounds_c: Dictionary = preview.get_preview_bounds()
+	var resolved_c: Dictionary = RosterStore.arena_for_records(
+		RosterStore.get_arena("default_arena"),
+		[
+			RosterStore.get_design_record("stock_pennant_carrier"), RosterStore.get_design_record("stock_pennant_carrier"),
+			RosterStore.get_design_record("stock_pennant_carrier"), RosterStore.get_design_record("stock_pennant_carrier")
+		]
+	)
+	_check(
+		int(preview.mode_size) == 4 and str(deploy.get_selected_player_fleet_id()) == pennant4_id
+		and absf(float(bounds_c.get("half_x", 0.0)) - expected_half_x) < 0.001
+		and absf(float(bounds_c.get("half_z", 0.0)) - expected_half_z) < 0.001
+		and _preview_layout_matches(preview, resolved_c, 4),
+		"DeployScreen 4v4 Pennant selection keeps resolved capital bounds and shows all four scaled blue spawns."
+	)
+
+	# Slab-depth rendering helper still draws elevation strip when half_y > 0.
+	_check(
+		preview.get_slab_depth_pixels(200.0, 50.0, float(bounds_c.get("half_z", 1000.0))) > 0.0,
+		"DeployScreen ArenaPreview draws slab depth when half_y is present."
+	)
+
+	RosterStore.delete_fleet(pennant2_id)
+	RosterStore.delete_fleet(pennant4_id)
+	if not prev_last_player.is_empty() and RosterStore.has_fleet(prev_last_player):
+		RosterStore.remember_fleet(prev_last_player)
+	if not prev_last_enemy.is_empty() and RosterStore.has_fleet(prev_last_enemy):
+		RosterStore.remember_enemy_fleet(prev_last_enemy)
+	get_tree().paused = false
+	main._show_main_menu()
+	await get_tree().process_frame
+	await get_tree().process_frame
+
+func _picker_index_for_metadata(picker: OptionButton, metadata_value: String) -> int:
+	if picker == null:
+		return -1
+	for index in range(picker.item_count):
+		if str(picker.get_item_metadata(index)) == metadata_value:
+			return index
+	return -1
+
+func _preview_layout_matches(preview, expected_arena: Dictionary, mode_size: int) -> bool:
+	var expected_layout := RosterStore.extract_spawn_layout(expected_arena, mode_size)
+	var actual_blue: Array = preview._layout.get("blue", []) if preview._layout.get("blue", []) is Array else []
+	var actual_red: Array = preview._layout.get("red", []) if preview._layout.get("red", []) is Array else []
+	var expected_blue: Array = expected_layout.get("blue", []) if expected_layout.get("blue", []) is Array else []
+	var expected_red: Array = expected_layout.get("red", []) if expected_layout.get("red", []) is Array else []
+	if actual_blue.size() != expected_blue.size() or actual_red.size() != expected_red.size() or actual_blue.is_empty():
+		return false
+	for index in range(actual_blue.size()):
+		if (actual_blue[index] as Vector3).distance_to(expected_blue[index] as Vector3) > 0.01:
+			return false
+		if (actual_red[index] as Vector3).distance_to(expected_red[index] as Vector3) > 0.01:
+			return false
+	return true
 
 func _run_tactical_scenarios(main, trial_design: ShipDesign) -> void:
 	await _scenario_turret_traversal(main, trial_design)

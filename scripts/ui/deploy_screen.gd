@@ -211,10 +211,11 @@ func _refresh_all() -> void:
 	_build_summary(_player_summary_box, player_fleet, "YOUR FLEET")
 	_build_summary(_enemy_summary_box, RosterStore.get_fleet_record(_enemy_fleet_id), "ENEMY FLEET")
 	var arena_id := RosterStore.get_default_arena_id()
-	var arena := RosterStore.get_arena(arena_id)
+	var arena := RosterStore.arena_for_records(RosterStore.get_arena(arena_id), _selected_fleet_design_records())
 	_arena_preview.configure(arena, arena_id, mode_size)
-	var layout := RosterStore.get_spawn_layout(arena_id, mode_size)
-	_arena_note_label.text = "Arena data: data/arenas.json  |  %s  |  %d player / %d enemy spawn points for %dv%d" % [arena_id, (layout.get("blue", []) as Array).size(), (layout.get("red", []) as Array).size(), mode_size, mode_size] if not layout.is_empty() else "No spawn layout for this mode size."
+	var layout := RosterStore.extract_spawn_layout(arena, mode_size)
+	var scale_note := "  |  ENGAGEMENT k=%.1f" % float(arena.get("engagement_scale", 1.0)) if not is_equal_approx(float(arena.get("engagement_scale", 1.0)), 1.0) else ""
+	_arena_note_label.text = ("Arena data: data/arenas.json  |  %s  |  %d player / %d enemy spawn points for %dv%d" % [arena_id, (layout.get("blue", []) as Array).size(), (layout.get("red", []) as Array).size(), mode_size, mode_size] + scale_note) if not layout.is_empty() else "No spawn layout for this mode size."
 	_quick_button.visible = _show_quick_battle
 	var quick := RosterStore.get_quick_battle_config() if _show_quick_battle else {}
 	if _show_quick_battle and bool(quick.get("ok", false)):
@@ -390,7 +391,8 @@ func _launch_blocking_error() -> String:
 	var enemy_size := int(enemy.get("slot_count", 0))
 	if player_size != enemy_size:
 		return "Fleet sizes must match (%dv%d vs %dv%d)." % [player_size, player_size, enemy_size, enemy_size]
-	var layout := RosterStore.get_spawn_layout(RosterStore.get_default_arena_id(), player_size)
+	var resolved_arena := RosterStore.arena_for_records(RosterStore.get_arena(RosterStore.get_default_arena_id()), _selected_fleet_design_records())
+	var layout := RosterStore.extract_spawn_layout(resolved_arena, player_size)
 	if layout.is_empty() or (layout.get("blue", []) as Array).size() != player_size or (layout.get("red", []) as Array).size() != player_size:
 		return "Arena spawn layout is missing or invalid for %dv%d." % [player_size, player_size]
 	return ""
@@ -431,6 +433,23 @@ func _on_quick_battle_pressed() -> void:
 
 func build_current_config() -> Dictionary:
 	return RosterStore.build_battle_config(_player_fleet_id, _enemy_fleet_id, RosterStore.get_default_arena_id())
+
+func _selected_fleet_design_records() -> Array:
+	var records: Array = []
+	for fleet_id in [_player_fleet_id, _enemy_fleet_id]:
+		if str(fleet_id).is_empty():
+			continue
+		var fleet := RosterStore.get_fleet_record(str(fleet_id))
+		if fleet.is_empty() or not (fleet.get("slots", []) is Array):
+			continue
+		for raw_design_id in (fleet.get("slots", []) as Array):
+			var design_id := str(raw_design_id).strip_edges() if raw_design_id != null else ""
+			if design_id.is_empty():
+				continue
+			var record := RosterStore.get_design_record(design_id)
+			if not record.is_empty():
+				records.append(record)
+	return records
 
 func set_player_fleet(fleet_id: String) -> void:
 	if not RosterStore.has_fleet(fleet_id):

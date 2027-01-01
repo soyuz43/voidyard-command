@@ -162,6 +162,7 @@ func _ready() -> void:
 	_prepare_lead_designs()
 	_build_world()
 	_spawn_fleets()
+	_frame_opening_camera()
 	_build_hud()
 	_refresh_hud()
 
@@ -475,6 +476,23 @@ func _setup_starfield() -> void:
 	planet.position = Vector3(-170.0, 35.0, -250.0)
 	planet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_world.add_child(planet)
+
+## Frames the opening camera on the resolved player fleet spawns so the player
+## sees their fleet immediately (at point-blank capital staging, targeting the
+## arena origin put blue ships below and outside the viewport).
+func _frame_opening_camera() -> void:
+	if _camera == null:
+		return
+	var points: Array = []
+	for ship in _player_ships:
+		if ship != null and is_instance_valid(ship):
+			points.append(ship.global_position)
+	if points.is_empty():
+		var configured_layout = _battle_config.get("spawn_layout", {})
+		var layout: Dictionary = configured_layout if configured_layout is Dictionary and not (configured_layout as Dictionary).is_empty() else RosterStore.extract_spawn_layout(_arena_data, _mode_size)
+		if layout.get("blue", []) is Array:
+			points = (layout.get("blue", []) as Array).duplicate()
+	_camera.frame_points(points)
 
 func _spawn_fleets() -> void:
 	var layout: Dictionary = {}
@@ -2217,7 +2235,8 @@ func spawn_weapon_bolt(
 	) -> void:
 	var bolt := WeaponBolt.new()
 	_world.add_child(bolt)
-	bolt.setup(start, target, damage, speed, color, hit, damage_type, damage_profile, source_ship, aim_slot)
+	var spatial_scale := float(_combat_config.get("engagement_scale", _arena_data.get("engagement_scale", 1.0)))
+	bolt.setup(start, target, damage, speed, color, hit, damage_type, damage_profile, source_ship, aim_slot, spatial_scale)
 	_bolts.append(bolt)
 
 func spawn_impact(spawn_position: Vector3, color: Color, scale_multiplier: float = 1.0) -> void:

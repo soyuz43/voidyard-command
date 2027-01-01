@@ -196,13 +196,16 @@ func _append_ship_debug(lines: Array, ship: ShipController) -> void:
 				_line(lines, origin + center_direction * facing_radius, origin + center_direction * (facing_radius + armor_tick_scale * armor_ratio), PaletteData.color("fx.debug.armor"))
 
 	var steering_scale := float(_debug_config.get("steering_vector_scale", 0.0))
-	if ship.steering != null and steering_scale > 0.0:
-		_arrow(lines, origin, origin + _flat(ship.steering.last_desired_velocity) * steering_scale, PaletteData.color("fx.steering.desired"))
-		_arrow(lines, origin, origin + _flat(ship.steering.last_velocity) * steering_scale, PaletteData.color("fx.steering.velocity"))
-		_arrow(lines, origin, origin + _flat(ship.steering.last_separation) * steering_scale, PaletteData.color("fx.steering.separation"))
-		_arrow(lines, origin, origin + _flat(ship.steering.last_cohesion) * steering_scale, PaletteData.color("fx.steering.cohesion"))
-		_arrow(lines, origin, origin + _flat(ship.steering.last_alignment) * steering_scale, PaletteData.color("fx.steering.alignment"))
-		_arrow(lines, origin, origin + _flat(ship.steering.last_avoidance) * steering_scale, PaletteData.color("fx.steering.avoidance"))
+	var direction_scale := float(_debug_config.get("steering_direction_scale", steering_scale))
+	if ship.steering != null:
+		if steering_scale > 0.0:
+			_arrow(lines, origin, origin + _flat(ship.steering.last_desired_velocity) * steering_scale, PaletteData.color("fx.steering.desired"))
+			_arrow(lines, origin, origin + _flat(ship.steering.last_velocity) * steering_scale, PaletteData.color("fx.steering.velocity"))
+		if direction_scale > 0.0:
+			_arrow(lines, origin, origin + _flat(ship.steering.last_separation) * direction_scale, PaletteData.color("fx.steering.separation"))
+			_arrow(lines, origin, origin + _flat(ship.steering.last_cohesion) * direction_scale, PaletteData.color("fx.steering.cohesion"))
+			_arrow(lines, origin, origin + _flat(ship.steering.last_alignment) * direction_scale, PaletteData.color("fx.steering.alignment"))
+			_arrow(lines, origin, origin + _flat(ship.steering.last_avoidance) * direction_scale, PaletteData.color("fx.steering.avoidance"))
 
 func _append_structural_debug(lines: Array) -> void:
 	for node in get_tree().get_nodes_in_group("combat_ships"):

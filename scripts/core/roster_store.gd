@@ -990,9 +990,14 @@ static func build_engagement_scaled_combat_config(combat_config: Dictionary, sca
 			camera[key] = float(camera[key]) * k
 	resolved["camera"] = camera
 	var debug: Dictionary = _scaled_section(resolved, "debug")
-	for key in ["arc_preview_radius", "armor_tick_scale", "order_marker_radius", "formation_slot_radius", "steering_vector_scale"]:
+	for key in ["arc_preview_radius", "armor_tick_scale", "order_marker_radius", "formation_slot_radius"]:
 		if debug.has(key):
 			debug[key] = float(debug[key]) * k
+	if debug.has("steering_vector_scale"):
+		# Velocity arrows draw world velocities that already scale with k, so
+		# steering_vector_scale itself stays unchanged (no k^2 arrow growth).
+		# Unit-length steering direction vectors get their own k-scaled factor.
+		debug["steering_direction_scale"] = float(debug["steering_vector_scale"]) * k
 	resolved["debug"] = debug
 	if resolved.get("structural", {}) is Dictionary:
 		var structural: Dictionary = resolved.get("structural", {})

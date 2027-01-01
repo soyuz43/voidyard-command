@@ -49,6 +49,78 @@ func configure(config: Dictionary, arena_half_x: float = -1.0, arena_half_z: flo
 func visible_span_at_target() -> float:
 	return 2.0 * distance * tan(deg_to_rad(fov * 0.5))
 
+## Aspect ratio (width / height) used for framing math; falls back to the
+## project's 1440x900 ratio when no viewport rect is available (e.g. unit probes).
+func viewport_aspect() -> float:
+	var vp := get_viewport()
+	if vp != null:
+		var rect_size := vp.get_visible_rect().size
+		if rect_size.x > 1.0 and rect_size.y > 1.0:
+			return rect_size.x / rect_size.y
+	return 1440.0 / 900.0
+
+## Projects a world point into normalized device coordinates: x, y in [-1, 1]
+## lie inside the viewport and z is view depth in metres (<= 0 means behind).
+func project_ndc(point: Vector3) -> Vector3:
+	var local: Vector3 = global_transform.affine_inverse() * point
+	var depth := -local.z
+	var tan_half := tan(deg_to_rad(fov * 0.5))
+	var safe_depth := maxf(depth, 0.0001)
+	var aspect := maxf(viewport_aspect(), 0.1)
+	return Vector3(local.x / (safe_depth * tan_half * aspect), local.y / (safe_depth * tan_half), depth)
+
+## True when the point is in front of the camera and inside the viewport with
+## the given NDC margin (1.0 = viewport edge, 0.85 = 7.5% inset from each edge).
+func is_point_in_view(point: Vector3, ndc_margin: float = 1.0) -> bool:
+	var ndc := project_ndc(point)
+	var margin := clampf(ndc_margin, 0.01, 1.0)
+	return ndc.z > near and absf(ndc.x) <= margin and absf(ndc.y) <= margin
+
+## Fits the opening view to a set of world spawn points: centers the pan target
+## on their centroid (clamped to pan bounds) and zooms out from the configured
+## distance only if needed for every point to project within ndc_margin.
+func frame_points(points: Array, ndc_margin: float = 0.85) -> void:
+	var valid_points: Array[Vector3] = []
+	var centroid := Vector3.ZERO
+	for raw_point in points:
+		if raw_point is Vector3:
+			var point := Vector3(raw_point.x, 0.0, raw_point.z)
+			valid_points.append(point)
+			centroid += point
+	if valid_points.is_empty():
+		return
+	centroid /= float(valid_points.size())
+	target = Vector3(centroid.x, 0.0, centroid.z)
+	_clamp_target()
+
+	var margin := clampf(ndc_margin, 0.05, 0.99)
+	var tan_half := maxf(tan(deg_to_rad(fov * 0.5)), 0.001)
+	var aspect := maxf(viewport_aspect(), 0.1)
+	var dir_offset := Vector3(sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch)).normalized()
+	var forward := -dir_offset
+	var right_vec := forward.cross(Vector3.UP).normalized()
+	if right_vec.length_squared() <= 0.0001:
+		right_vec = Vector3.RIGHT
+	var up_vec := right_vec.cross(forward).normalized()
+	var fitted_distance := maxf(distance, min_distance)
+	for point in valid_points:
+		var rel := point - target
+		var toward_cam := rel.dot(dir_offset)
+		var x_cam := absf(rel.dot(right_vec))
+		var y_cam := absf(rel.dot(up_vec))
+		var need_x := x_cam / (margin * tan_half * aspect) + toward_cam
+		var need_y := y_cam / (margin * tan_half) + toward_cam
+		fitted_distance = maxf(fitted_distance, maxf(need_x, need_y))
+		fitted_distance = maxf(fitted_distance, toward_cam + maxf(near * 4.0, 1.0))
+	distance = fitted_distance
+	max_distance = maxf(max_distance, distance)
+	_update_camera()
+	var max_point_distance := 0.0
+	for point in valid_points:
+		max_point_distance = maxf(max_point_distance, global_position.distance_to(point))
+	far = maxf(far, max_point_distance * 1.5)
+	_update_camera()
+
 func _process(delta: float) -> void:
 	var move := Vector2.ZERO
 	if not Input.is_key_pressed(KEY_CTRL):
