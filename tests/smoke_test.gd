@@ -367,6 +367,10 @@ func _initialize() -> void:
 	_run_seal_vent_checks(hulls, components, combat, shipbuilding)
 	_run_argus_hull_checks(hulls, components, combat, shipbuilding)
 	_run_carrier_hull_checks(hulls, components, combat, shipbuilding)
+	_run_carrier_flight_ops_variants(hulls, components, combat, shipbuilding)
+	_run_pod_schema_checks(components, shipbuilding)
+	_run_pod_seam_checks(shipbuilding)
+	_run_skeleton_ordering_checks(shipbuilding)
 	_run_interior_audit_checks(hulls, components, combat, shipbuilding)
 	_run_layout_tradeoff_checks(hulls, components, combat, shipbuilding)
 	_run_work_order_formula_checks(hulls, components, combat, shipbuilding)
@@ -7289,7 +7293,7 @@ func _run_argus_hull_checks(hulls: Array, components: Dictionary, combat: Dictio
 		"Argus derives sealed compartments with a large hangar bay that holds a crew pool and emergency vent hardware and no reactors."
 	)
 	# Carrier-readiness seams exist; the strike-craft systems explicitly do not.
-	var forbidden_terms := ["fighter", "bomber", "strike_craft", "launch_bay", "pilot", "flight_deck", "hangar_launch"]
+	var forbidden_terms := ["fighter", "bomber", "strike_craft", "launch_bay", "launch_tube", "bay_door", "pilot", "flight_deck", "hangar_launch"]
 	var carrier_systems: Array[String] = []
 	for raw_id in components.keys():
 		var component: Dictionary = components[raw_id]
@@ -7444,6 +7448,42 @@ func _run_carrier_hull_checks(hulls: Array, components: Dictionary, combat: Dict
 		absf(float(template.get("cross_sections", [{}])[0].get("width_scale", 0.0)) - 0.85) < 0.06,
 		"Carrier stern cross section stays blunt (transom), unlike the tapered bow."
 	)
+	# --- Loadout contract -------------------------------------------------
+	# `loadout` present = the complete module spec ([] means zero modules, pods
+	# included); absent = the hull template default (base loadout plus pod
+	# fittings). Class Skeleton passes [], so a skeleton is bare for every hull.
+	HullTemplateGeneratorScript.last_error = ""
+	var bare: Dictionary = HullTemplateGeneratorScript.generate_blueprint("pennant_carrier", components, {"loadout": []})
+	_check(
+		not bare.is_empty() and (bare.get("modules", []) as Array).is_empty() and (bare.get("links", []) as Array).is_empty()
+		and (bare.get("nodes", []) as Array).size() == node_count and (bare.get("edges", []) as Array).size() == edge_count,
+		"Loadout contract: an explicit empty loadout builds the full carrier frame with zero modules, pods included."
+	)
+	HullTemplateGeneratorScript.last_error = ""
+	var single: Dictionary = HullTemplateGeneratorScript.generate_blueprint("pennant_carrier", components, {"loadout": ["flight_ops"]})
+	var single_types: Array = []
+	for raw_single_module in single.get("modules", []):
+		single_types.append(str((raw_single_module as Dictionary).get("type", "")))
+	_check(
+		not single.is_empty() and single_types.size() == 1 and str(single_types[0]) == "flight_ops",
+		"Loadout contract: a non-empty loadout mounts exactly those modules and nothing else (%s)." % str(single_types)
+	)
+	HullTemplateGeneratorScript.last_error = ""
+	var malformed_loadout: Dictionary = HullTemplateGeneratorScript.generate_blueprint("pennant_carrier", components, {"loadout": "not_a_list"})
+	_check(
+		malformed_loadout.is_empty() and HullTemplateGeneratorScript.last_error.contains("loadout"),
+		"Loadout contract: a malformed loadout option fails loudly instead of generating a bare hull."
+	)
+	var default_module_count := (template.get("stock_loadout", []) as Array).size()
+	for raw_default_pod in pods:
+		default_module_count += ((raw_default_pod as Dictionary).get("loadout", []) as Array).size()
+	var default_generated: Dictionary = HullTemplateGeneratorScript.generate_blueprint("pennant_carrier", components)
+	_check(
+		not default_generated.is_empty()
+		and (default_generated.get("modules", []) as Array).size() == default_module_count
+		and default_module_count > 0,
+		"Loadout contract: an absent loadout mounts the hull default in one channel (base + pod fittings = %d modules)." % default_module_count
+	)
 	# --- Stock carrier design ---------------------------------------------
 	var stock_doc = _load_json("res://data/designs_stock.json")
 	var carrier_record: Dictionary = {}
@@ -7476,7 +7516,7 @@ func _run_carrier_hull_checks(hulls: Array, components: Dictionary, combat: Dict
 				module_compartment[module_id] = str(raw_id)
 				module_type[module_id] = str((state.get("module_records", {}) as Dictionary).get(module_id, {}).get("type", ""))
 		var bridge_compartments: Dictionary = {}
-		var flight_ops_compartments: Dictionary = {}
+		var flight_ops_modules: Array[Dictionary] = []
 		for raw_module in carrier_record.get("blueprint", {}).get("modules", []):
 			var module: Dictionary = raw_module
 			var module_id := str(module.get("id", ""))
@@ -7484,19 +7524,27 @@ func _run_carrier_hull_checks(hulls: Array, components: Dictionary, combat: Dict
 			if type_id in ["command_bridge", "battle_bridge", "executive_station"]:
 				bridge_compartments[type_id] = str(module_compartment.get(module_id, module_id))
 			if type_id == "flight_ops":
-				flight_ops_compartments[module_id] = str(module_compartment.get(module_id, module_id))
+				flight_ops_modules.append(module)
 		command_ok = bridge_compartments.size() == 3 \
 			and bridge_compartments["command_bridge"] != bridge_compartments["battle_bridge"] \
 			and bridge_compartments["command_bridge"] != bridge_compartments["executive_station"] \
 			and (topology.get("order", []) as Array).size() >= 8
-		pod_ok = flight_ops_compartments.size() == 2 \
-			and flight_ops_compartments.values()[0] != flight_ops_compartments.values()[1] \
-			and module_type.values().has("flight_ops")
-	_check(stock_ok, "Carrier stock design validates and stays inside the measured hull budget.")
+		# Doctrine data: the stock primary flight ops is centralized inside the
+		# citadel, and the pods keep crew quarters plus emergency vents only.
+		var site_positions := _module_site_positions(carrier_record.get("blueprint", {}))
+		var citadel_half_width := float(template.get("shell_half_width", 0.0))
+		var flight_ops_positions: Array[Vector3] = []
+		for raw_flight_module in flight_ops_modules:
+			flight_ops_positions.append(site_positions.get(str((raw_flight_module as Dictionary).get("id", "")), Vector3.INF))
+		stock_ok = stock_ok and flight_ops_positions.size() == 1 \
+			and absf(flight_ops_positions[0].z) <= citadel_half_width \
+			and flight_ops_positions[0].x >= -49.5 and flight_ops_positions[0].x <= 33.0
+		pod_ok = _pod_fittings_match_doctrine(carrier_record.get("blueprint", {}), site_positions, template)
+	_check(stock_ok, "Carrier stock design validates, stays in budget, and keeps its single flight-ops console inside the citadel.")
 	_check(routed_ok, "Carrier stock design is fully routed: zero blocked links and zero offline modules.")
 	_check(command_ok, "Primary bridge, battle bridge, and executive station sit in three separate compartments.")
-	_check(pod_ok, "Each flight pod carries its own flight-operations console in its own sealed compartment.")
-	var forbidden_terms := ["fighter", "bomber", "strike_craft", "launch_bay", "pilot", "flight_deck", "hangar_launch"]
+	_check(pod_ok, "Stock pods carry crew quarters and emergency vents only; the primary flight-ops console lives in the central hull.")
+	var forbidden_terms := ["fighter", "bomber", "strike_craft", "launch_bay", "launch_tube", "bay_door", "pilot", "flight_deck", "hangar_launch"]
 	var carrier_systems: Array[String] = []
 	for raw_id in components.keys():
 		var component: Dictionary = components[raw_id]
@@ -7505,4 +7553,438 @@ func _run_carrier_hull_checks(hulls: Array, components: Dictionary, combat: Dict
 			if haystack.contains(term):
 				carrier_systems.append(str(raw_id))
 				break
-	_check(carrier_systems.is_empty(), "Carrier command parts add no strike-craft, launch, or pilot components.")
+	_check(carrier_systems.is_empty(), "Carrier command parts add no strike-craft, launch, bay-door, or tube components.")
+
+
+## Module id -> world position of its mounting site, read from the host record's
+## site list (a module carries its site id as host_port; hosts are nodes for
+## interior modules and panels for through-hull / external ones). Used to tell
+## which shell a module actually sits in.
+func _module_site_positions(blueprint: Dictionary) -> Dictionary:
+	var host_sites: Dictionary = {}
+	for raw_host in (blueprint.get("nodes", []) as Array) + (blueprint.get("panels", []) as Array):
+		if not (raw_host is Dictionary):
+			continue
+		var host: Dictionary = raw_host
+		var sites: Dictionary = {}
+		for raw_site in host.get("sites", []):
+			if raw_site is Dictionary:
+				sites[str((raw_site as Dictionary).get("id", ""))] = SkeletonGraphScript.array_to_vector(
+					(raw_site as Dictionary).get("world_position", [])
+				)
+		host_sites[str(host.get("id", ""))] = sites
+	var positions: Dictionary = {}
+	for raw_module in blueprint.get("modules", []):
+		if not (raw_module is Dictionary):
+			continue
+		var module: Dictionary = raw_module
+		var sites: Dictionary = host_sites.get(str(module.get("host_id", "")), {})
+		positions[str(module.get("id", ""))] = sites.get(str(module.get("host_port", "")), Vector3.INF)
+	return positions
+
+
+## Every module outside the main hull beam band belongs to a pod shell: the
+## stock carrier gives each pod a crew pool and two vents, never flight ops.
+## Every module must resolve to a site, so an unresolved module cannot pass as
+## "not in a pod".
+func _pod_fittings_match_doctrine(blueprint: Dictionary, site_positions: Dictionary, template: Dictionary) -> bool:
+	var half_width := float(template.get("shell_half_width", 0.0))
+	var pod_types: Dictionary = {"port": [], "starboard": []}
+	for raw_module in blueprint.get("modules", []):
+		if not (raw_module is Dictionary):
+			continue
+		var module: Dictionary = raw_module
+		var position: Vector3 = site_positions.get(str(module.get("id", "")), Vector3.INF)
+		if not position.is_finite():
+			return false
+		if absf(position.z) <= half_width:
+			continue
+		var key := "port" if position.z < 0.0 else "starboard"
+		var bucket: Array = pod_types[key]
+		bucket.append(str(module.get("type", "")))
+	for key in ["port", "starboard"]:
+		var types: Array = pod_types[key]
+		if types.size() != 3 or types.count("crew_quarters") != 1 or types.count("vent_hatch") != 2 or types.has("flight_ops"):
+			return false
+	return true
+
+
+func _blueprint_design_report(hull: Dictionary, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary, blueprint: Dictionary) -> Dictionary:
+	var design = ShipDesignScript.from_dict(blueprint, shipbuilding)
+	var stats: Dictionary = ShipCalculatorScript.calculate_design(hull, design, components, combat, shipbuilding)
+	var validation: Dictionary = ShipCalculatorScript.validate_graph(hull, stats, design, shipbuilding)
+	var connectivity: Dictionary = stats.get("connectivity", {})
+	return {
+		"valid": bool(validation.get("valid", false)),
+		"offline": int(stats.get("offline_module_count", -1)),
+		"blocked": int(connectivity.get("blocked_link_count", -1)),
+		"mass": float(stats.get("mass", 0.0)),
+		"cost": float(stats.get("cost", 0.0))
+	}
+
+
+## Generates the carrier with a template variant (pod loadouts, and whether the
+## central flight-ops console stays in the base loadout) through the default
+## loadout channel, which is how a data author steers a build the same way the
+## stock design does.
+func _carrier_variant_blueprint(components: Dictionary, shipbuilding: Dictionary, pod_loadouts: Dictionary, base_flight_ops: bool) -> Dictionary:
+	var template_doc = _load_json(HullTemplateGeneratorScript.TEMPLATES_PATH)
+	if typeof(template_doc) != TYPE_DICTIONARY:
+		return {}
+	var templates: Dictionary = (template_doc as Dictionary).get("templates", {})
+	if not (templates.get("pennant_carrier", {}) is Dictionary):
+		return {}
+	var carrier: Dictionary = (templates.get("pennant_carrier", {}) as Dictionary).duplicate(true)
+	for raw_pod in carrier.get("pods", []):
+		var pod: Dictionary = raw_pod
+		var pod_id := str(pod.get("id", ""))
+		if not pod_loadouts.has(pod_id):
+			continue
+		var pod_loadout: Array = (pod_loadouts[pod_id] as Array).duplicate(true)
+		pod["loadout"] = pod_loadout
+		var pod_overrides: Dictionary = pod.get("loadout_x_overrides", {}) if pod.get("loadout_x_overrides", {}) is Dictionary else {}
+		for raw_key in pod_overrides.keys().duplicate():
+			if not str(raw_key).is_valid_int() or int(str(raw_key)) >= pod_loadout.size():
+				pod_overrides.erase(raw_key)
+	if not base_flight_ops:
+		# Drop the central console and re-key the per-entry station overrides so
+		# they keep steering the entries they were authored for.
+		var stock: Array = carrier.get("stock_loadout", [])
+		var overrides: Dictionary = carrier.get("loadout_x_overrides", {}) if carrier.get("loadout_x_overrides", {}) is Dictionary else {}
+		var kept_stock: Array = []
+		var kept_overrides: Dictionary = {}
+		for index in range(stock.size()):
+			if str(stock[index]) == "flight_ops":
+				continue
+			var kept_index := kept_stock.size()
+			kept_stock.append(str(stock[index]))
+			if overrides.has(str(index)):
+				kept_overrides[str(kept_index)] = overrides[str(index)]
+		carrier["stock_loadout"] = kept_stock
+		carrier["loadout_x_overrides"] = kept_overrides
+	var config := shipbuilding.duplicate(true)
+	config["hull_templates"] = {"templates": {"pennant_carrier": carrier}}
+	HullTemplateGeneratorScript.last_error = ""
+	return HullTemplateGeneratorScript.generate_blueprint("pennant_carrier", components, {"config": config})
+
+
+func _flight_ops_positions(blueprint: Dictionary) -> Array[Vector3]:
+	var result: Array[Vector3] = []
+	if blueprint.is_empty():
+		return result
+	var positions: Dictionary = _module_site_positions(blueprint)
+	for raw_module in blueprint.get("modules", []):
+		var module: Dictionary = raw_module
+		if str(module.get("type", "")) == "flight_ops":
+			result.append(positions.get(str(module.get("id", "")), Vector3.INF))
+	return result
+
+
+## Flight-ops doctrine is a build choice, not a rule: the centralized stock
+## default, the distributed option (a console per pod), and the hybrid option
+## (protected primary plus one pod backup) must all generate and validate.
+func _run_carrier_flight_ops_variants(hulls: Array, components: Dictionary, combat: Dictionary, shipbuilding: Dictionary) -> void:
+	var hull: Dictionary = _hull_by_id(hulls, "pennant_carrier")
+	var template: Dictionary = HullTemplateGeneratorScript.get_template("pennant_carrier", shipbuilding)
+	var half_width := float(template.get("shell_half_width", 0.0))
+	var budget: Dictionary = shipbuilding.get("hull_budgets", {}).get("pennant_carrier", {})
+	var max_mass := float(budget.get("max_mass", 0.0))
+	var pod_loadout: Array = ["flight_ops", "crew_quarters", "vent_hatch", "vent_hatch"]
+
+	var distributed: Dictionary = _carrier_variant_blueprint(components, shipbuilding, {"port_pod": pod_loadout, "stbd_pod": pod_loadout}, false)
+	var distributed_positions: Array[Vector3] = _flight_ops_positions(distributed)
+	var distributed_in_pods := 0
+	for position in distributed_positions:
+		if absf(position.z) > half_width:
+			distributed_in_pods += 1
+	var distributed_report: Dictionary = _blueprint_design_report(hull, components, combat, shipbuilding, distributed) if not distributed.is_empty() else {}
+	_check(
+		not distributed.is_empty() and distributed_positions.size() == 2 and distributed_in_pods == 2
+		and bool(distributed_report.get("valid", false)) and int(distributed_report.get("offline", -1)) == 0
+		and float(distributed_report.get("mass", INF)) <= max_mass,
+		"Distributed flight ops (a console in each pod) generates, validates, and stays in budget (%d consoles, %d in pods)." % [
+			distributed_positions.size(), distributed_in_pods]
+	)
+
+	var hybrid: Dictionary = _carrier_variant_blueprint(components, shipbuilding, {"port_pod": pod_loadout}, true)
+	var hybrid_positions: Array[Vector3] = _flight_ops_positions(hybrid)
+	var hybrid_central := 0
+	var hybrid_pod := 0
+	for position in hybrid_positions:
+		if absf(position.z) <= half_width and position.x >= -49.5 and position.x <= 33.0:
+			hybrid_central += 1
+		elif absf(position.z) > half_width:
+			hybrid_pod += 1
+	var hybrid_report: Dictionary = _blueprint_design_report(hull, components, combat, shipbuilding, hybrid) if not hybrid.is_empty() else {}
+	_check(
+		not hybrid.is_empty() and hybrid_positions.size() == 2 and hybrid_central == 1 and hybrid_pod == 1
+		and bool(hybrid_report.get("valid", false)) and int(hybrid_report.get("offline", -1)) == 0
+		and float(hybrid_report.get("mass", INF)) <= max_mass,
+		"Hybrid flight ops (protected primary plus one pod backup) generates, validates, and stays in budget (%d central, %d in a pod)." % [
+			hybrid_central, hybrid_pod]
+	)
+
+
+func _pod_schema_errors(shipbuilding: Dictionary, mutate: Callable) -> Array[String]:
+	var errors: Array[String] = []
+	var template_doc = _load_json(HullTemplateGeneratorScript.TEMPLATES_PATH)
+	if typeof(template_doc) != TYPE_DICTIONARY:
+		errors.append("missing hull templates")
+		return errors
+	var templates: Dictionary = (template_doc as Dictionary).get("templates", {})
+	if not (templates.get("pennant_carrier", {}) is Dictionary):
+		errors.append("missing carrier template")
+		return errors
+	var carrier: Dictionary = (templates.get("pennant_carrier", {}) as Dictionary).duplicate(true)
+	var carrier_pods: Array = carrier.get("pods", [])
+	if carrier_pods.is_empty():
+		errors.append("missing carrier pods")
+		return errors
+	mutate.call(carrier_pods[0], carrier)
+	return HullTemplateGeneratorScript.validate_template_schema(carrier, shipbuilding)
+
+
+func _errors_contain(errors: Array[String], needle: String) -> bool:
+	for error_text in errors:
+		if error_text.contains(needle):
+			return true
+	return false
+
+
+## Pods must fail loudly: a missing or malformed pod field is an error, never a
+## silently different pod.
+func _run_pod_schema_checks(components: Dictionary, shipbuilding: Dictionary) -> void:
+	var baseline: Array[String] = _pod_schema_errors(shipbuilding, func(_pod: Dictionary, _template: Dictionary) -> void: return)
+	_check(baseline.is_empty(), "Carrier template passes pod schema validation as authored (%s)." % "; ".join(baseline))
+
+	var cases := [
+		["a missing required field", func(pod: Dictionary, _template: Dictionary) -> void: pod.erase("side"), "missing required field 'side'"],
+		["a side that is not -1/1", func(pod: Dictionary, _template: Dictionary) -> void: pod["side"] = 0, "side must be -1 (port) or 1"],
+		["non-increasing stations", func(pod: Dictionary, _template: Dictionary) -> void: (pod["station_positions"] as Array)[2] = -42.0, "strictly increasing"],
+		["a pylon index outside the stations", func(pod: Dictionary, _template: Dictionary) -> void: pod["pylons"] = [0, 99], "outside the station range"],
+		["an empty pylon list", func(pod: Dictionary, _template: Dictionary) -> void: pod["pylons"] = [], "at least one station index"],
+		["an unknown pod field", func(pod: Dictionary, _template: Dictionary) -> void: pod["bay_door"] = {}, "Unknown pod field"],
+		["a malformed deck", func(pod: Dictionary, _template: Dictionary) -> void: pod["decks"] = [{"x": "0"}], "decks.x must be numeric"],
+		["a non-component loadout entry", func(pod: Dictionary, _template: Dictionary) -> void: pod["loadout"] = [42], "non-empty component ids"],
+		["a pod override for a loadout entry that does not exist", func(pod: Dictionary, _template: Dictionary) -> void: pod["loadout_x_overrides"] = {"9": 0.0}, "outside the 0..2 loadout range"],
+		["a negative gap", func(pod: Dictionary, _template: Dictionary) -> void: pod["gap"] = -1.0, "gap must not be negative"],
+		["a non-positive ring limit", func(pod: Dictionary, _template: Dictionary) -> void: pod["max_ring_edge_length"] = 0.0, "max_ring_edge_length must be a positive number"],
+		["the reserved shell id", func(pod: Dictionary, _template: Dictionary) -> void: pod["id"] = "hull", "reserved for the main hull"],
+		["a bay door off the pod ends", func(pod: Dictionary, _template: Dictionary) -> void: pod["seams"]["bay_doors"] = [{"station": 3}], "must sit on a pod end station"],
+		["a bay door that is not sealed", func(pod: Dictionary, _template: Dictionary) -> void: pod["seams"]["bay_doors"] = [{"station": 0, "state": "open"}], "must be 'sealed'"],
+		["a launch tube that does not face perpendicular", func(pod: Dictionary, _template: Dictionary) -> void: pod["seams"]["launch_tubes"] = [{"station": 1, "flank": "outer", "facing": "parallel"}], "must be 'perpendicular'"],
+		["a launch tube on a missing station", func(pod: Dictionary, _template: Dictionary) -> void: pod["seams"]["launch_tubes"] = [{"station": 99, "flank": "outer", "facing": "perpendicular"}], "outside the station range"],
+		["an unknown seams field", func(pod: Dictionary, _template: Dictionary) -> void: pod["seams"]["doors"] = [], "unknown seams field"],
+		["a hull override for a loadout entry that does not exist", func(_pod: Dictionary, template: Dictionary) -> void: template["loadout_x_overrides"] = {"999": 0.0}, "outside the 0.."]
+	]
+	for case in cases:
+		var errors: Array[String] = _pod_schema_errors(shipbuilding, case[1])
+		_check(
+			_errors_contain(errors, str(case[2])),
+			"Pod schema rejects %s (%s)." % [str(case[0]), str(case[2])]
+		)
+
+	# A malformed pod must stop generation entirely, not produce a different pod.
+	var template_doc = _load_json(HullTemplateGeneratorScript.TEMPLATES_PATH)
+	var templates: Dictionary = (template_doc as Dictionary).get("templates", {})
+	var carrier: Dictionary = (templates.get("pennant_carrier", {}) as Dictionary).duplicate(true)
+	var pod_list: Array = carrier.get("pods", [])
+	if pod_list.is_empty():
+		_check(false, "Carrier template exposes pods for the malformed-pod check.")
+		return
+	(pod_list[0] as Dictionary)["pylons"] = [0, 99]
+	var config := shipbuilding.duplicate(true)
+	config["hull_templates"] = {"templates": {"pennant_carrier": carrier}}
+	HullTemplateGeneratorScript.last_error = ""
+	var broken: Dictionary = HullTemplateGeneratorScript.generate_blueprint("pennant_carrier", components, {"config": config})
+	_check(
+		broken.is_empty() and HullTemplateGeneratorScript.last_error.contains("schema"),
+		"A malformed pod fails generation loudly instead of misgenerating (%s)." % HullTemplateGeneratorScript.last_error
+	)
+
+
+## Recorded seams: pod ends are the future bay doors (sealed by default, traffic
+## parallel to the pod axis) and pod flanks are the future launch-tube positions
+## (perpendicular), with larger-craft tubes forward-most. Data only.
+func _run_pod_seam_checks(shipbuilding: Dictionary) -> void:
+	var template: Dictionary = HullTemplateGeneratorScript.get_template("pennant_carrier", shipbuilding)
+	var pods: Array = template.get("pods", [])
+	if pods.size() != 2:
+		_check(false, "Carrier template exposes both pods for seam checks.")
+		return
+	var recorded_ok := true
+	for raw_pod in pods:
+		var pod: Dictionary = raw_pod
+		var stations: Array = pod.get("station_positions", [])
+		if stations.size() < 3:
+			recorded_ok = false
+			continue
+		var last_index := stations.size() - 1
+		var resolved: Dictionary = HullTemplateGeneratorScript.resolve_pod_seams(pod)
+		var doors: Array = resolved.get("bay_doors", [])
+		var tubes: Array = resolved.get("launch_tubes", [])
+		var door_stations: Array = []
+		for raw_door in doors:
+			var door: Dictionary = raw_door
+			door_stations.append(int(door.get("station", -1)))
+			if str(door.get("state", "")) != "sealed" or str(door.get("traffic", "")) != "parallel_to_pod_axis":
+				recorded_ok = false
+		if door_stations != [0, last_index]:
+			recorded_ok = false
+		var larger_station := -1
+		var fighter_station := -1
+		for raw_tube in tubes:
+			var tube: Dictionary = raw_tube
+			if str(tube.get("flank", "")) != "outer" or str(tube.get("facing", "")) != "perpendicular":
+				recorded_ok = false
+			var tube_station := int(tube.get("station", -1))
+			if str(tube.get("craft_class", "")) == "larger":
+				larger_station = maxi(larger_station, tube_station)
+			else:
+				fighter_station = maxi(fighter_station, tube_station)
+		if tubes.is_empty() or larger_station <= fighter_station:
+			recorded_ok = false
+	_check(
+		recorded_ok,
+		"Both pods record sealed bay doors on their end stations and an outer-flank tube row with larger-craft tubes forward-most."
+	)
+
+	# Frame tagging resolves the annotations onto generated nodes.
+	var station := {
+		"top_chain": ["a_top_port", "a_top_mid", "a_top_stbd"],
+		"bot_chain": ["a_bot_port", "a_bot_mid", "a_bot_stbd"],
+		"port_chain": ["a_top_port", "a_side_port", "a_bot_port"],
+		"stbd_chain": ["a_top_stbd", "a_side_stbd", "a_bot_stbd"],
+		"top_port": "a_top_port",
+		"top_stbd": "a_top_stbd",
+		"bot_port": "a_bot_port",
+		"bot_stbd": "a_bot_stbd",
+		"top_mid": "a_top_mid",
+		"bot_mid": "a_bot_mid",
+		"side_port": "a_side_port",
+		"side_stbd": "a_side_stbd"
+	}
+	var station_list: Array = []
+	for _index in range(6):
+		station_list.append(station)
+	var port_tagged: Dictionary = HullTemplateGeneratorScript._tag_pod_frame_seams(pods[0], {"stations": station_list, "side": -1})
+	var starboard_tagged: Dictionary = HullTemplateGeneratorScript._tag_pod_frame_seams(pods[1], {"stations": station_list, "side": 1})
+	var port_doors: Array = port_tagged.get("bay_doors", [])
+	var port_tubes: Array = port_tagged.get("launch_tubes", [])
+	var starboard_tubes: Array = starboard_tagged.get("launch_tubes", [])
+	var door_ids: Array[String] = []
+	if not port_doors.is_empty():
+		for raw_id in port_doors[0].get("node_ids", []):
+			door_ids.append(str(raw_id))
+	_check(
+		door_ids.size() == 8 and _strictly_increasing(door_ids)
+		and door_ids.has("a_top_mid") and door_ids.has("a_bot_mid") and door_ids[0] == "a_bot_mid",
+		"Bay-door tagging resolves a pod end onto its full perimeter ring nodes in canonical order (%d nodes)." % door_ids.size()
+	)
+	_check(
+		not port_tubes.is_empty() and not starboard_tubes.is_empty()
+		and str((port_tubes[0] as Dictionary).get("node_id", "")) == "a_side_port"
+		and str((starboard_tubes[0] as Dictionary).get("node_id", "")) == "a_side_stbd",
+		"Launch-tube tagging resolves the outer flank (port pod -> port side, starboard pod -> starboard side)."
+	)
+
+
+func _record_ids(records: Array) -> Array[String]:
+	var ids: Array[String] = []
+	for raw_record in records:
+		if raw_record is Dictionary:
+			ids.append(str((raw_record as Dictionary).get("id", "")))
+	return ids
+
+
+func _strictly_increasing(ids: Array) -> bool:
+	for index in range(1, ids.size()):
+		if str(ids[index]) <= str(ids[index - 1]):
+			return false
+	return true
+
+
+## SkeletonGraph keeps its record arrays canonically sorted by id as records are
+## inserted, and replay determinism leans on it. Assert the invariant under the
+## generator's real pattern: node ids arrive in template order rather than
+## lexicographic order, while edge and panel ids arrive from counters.
+func _run_skeleton_ordering_checks(shipbuilding: Dictionary) -> void:
+	var node_ids: Array[String] = [
+		"frame_10_keel", "frame_09_keel", "core", "frame_10_top_port",
+		"frame_01_bot_stbd", "frame_00_top_mid", "frame_09_bot_port", "deck_00_port"
+	]
+	var edge_specs := [
+		["frame_09_keel", "frame_10_keel", "e001"],
+		["core", "frame_00_top_mid", "e002"],
+		["frame_01_bot_stbd", "frame_10_top_port", "e003"],
+		["deck_00_port", "frame_09_bot_port", "e004"]
+	]
+	var panel_specs := [
+		["e002", "+y", "p001"],
+		["e003", "-z", "p002"],
+		["e001", "+x", "p003"]
+	]
+	var module_specs := [["core", "m001"], ["frame_10_keel", "m002"], ["frame_00_top_mid", "m003"]]
+	var graphs: Array = [SkeletonGraphScript.new(shipbuilding), SkeletonGraphScript.new(shipbuilding)]
+	for graph_index in range(graphs.size()):
+		var graph = graphs[graph_index]
+		var reverse := graph_index == 1
+		var order: Array = range(node_ids.size())
+		if reverse:
+			order.reverse()
+		for raw_index in order:
+			var index := int(raw_index)
+			graph.add_node_exact(Vector3(float(index) * 3.0, 0.0, float(index % 3) * 3.0), node_ids[index])
+		var edge_order: Array = range(edge_specs.size())
+		if reverse:
+			edge_order.reverse()
+		for raw_index in edge_order:
+			var spec: Array = edge_specs[int(raw_index)]
+			graph.add_edge(str(spec[0]), str(spec[1]), "steel", "i_beam", str(spec[2]))
+		var panel_order: Array = range(panel_specs.size())
+		if reverse:
+			panel_order.reverse()
+		for raw_index in panel_order:
+			var spec: Array = panel_specs[int(raw_index)]
+			graph.add_panel(str(spec[0]), str(spec[1]), "steel", 0.05, str(spec[2]))
+		var module_order: Array = range(module_specs.size())
+		if reverse:
+			module_order.reverse()
+		for raw_index in module_order:
+			var spec: Array = module_specs[int(raw_index)]
+			graph.add_module_on_host("node", str(spec[0]), "crew_quarters", Vector3(1.0, 0.0, 0.0), "", "", str(spec[1]))
+
+	var first = graphs[0]
+	var second = graphs[1]
+	var first_ids: Array = [
+		_record_ids(first.nodes), _record_ids(first.edges), _record_ids(first.panels),
+		_record_ids(first.modules), _record_ids(first.links)
+	]
+	var sorted_ok := true
+	for ids in first_ids:
+		if not _strictly_increasing(ids):
+			sorted_ok = false
+	_check(
+		not (first.nodes as Array).is_empty() and not (first.edges as Array).is_empty()
+		and not (first.panels as Array).is_empty() and sorted_ok,
+		"Skeleton graph record arrays stay strictly sorted by unique id under generator-style insertion."
+	)
+	var first_dump := JSON.stringify([first.nodes, first.edges, first.panels, first.modules, first.links])
+	var second_dump := JSON.stringify([second.nodes, second.edges, second.panels, second.modules, second.links])
+	_check(
+		first_dump == second_dump,
+		"Insertion order does not change the graph arrays: forward and reversed insertion produce identical records."
+	)
+	first.sort_graph()
+	_check(
+		first_dump == JSON.stringify([first.nodes, first.edges, first.panels, first.modules, first.links]),
+		"sort_graph() is a no-op on insertion-sorted arrays, so the already-sorted short circuit cannot change output."
+	)
+	# The generator path itself stays deterministic across runs for every hull.
+	var deterministic_ok := true
+	for hull_id in ["kestrel_corvette", "bastion_frigate", "leviathan_destroyer", "argus_dreadnought", "pennant_carrier"]:
+		var run_a: Dictionary = HullTemplateGeneratorScript.generate_blueprint(hull_id, {}, {"loadout": []})
+		var run_b: Dictionary = HullTemplateGeneratorScript.generate_blueprint(hull_id, {}, {"loadout": []})
+		if run_a.is_empty() or _canonical_blueprint_json(run_a, shipbuilding) != _canonical_blueprint_json(run_b, shipbuilding):
+			deterministic_ok = false
+	_check(deterministic_ok, "Bare-frame generation is deterministic across runs for every hull template.")

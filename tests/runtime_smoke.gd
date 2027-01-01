@@ -567,8 +567,70 @@ func _run() -> void:
 	await _run_test_loop_runtime_checks(main)
 	await _run_workspace_runtime_checks(main)
 	await _run_hull_presentation_runtime_checks(main)
+	await _run_loadout_contract_runtime_checks(main)
 
 	_finish()
+
+## The loadout contract through the real UI: a class skeleton is bare for every
+## hull (pods included), and flight ops is a player decision - a console can be
+## placed in a pod or in the central hull, so distributed and hybrid builds are
+## reachable even though the stock design centralizes the primary console.
+func _run_loadout_contract_runtime_checks(main) -> void:
+	get_tree().paused = false
+	main._show_shipyard()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var shipyard = main._current_screen
+	var editor: ShipyardEditor = shipyard._editor
+	if editor == null:
+		_check(false, "Shipyard exposes an editor for loadout contract checks.")
+		return
+	var budget: Dictionary = Catalog.shipbuilding.get("hull_budgets", {}).get("pennant_carrier", {})
+	shipyard._create_new_skeleton("pennant_carrier")
+	await get_tree().process_frame
+	_check(
+		shipyard._design != null and str(shipyard._design.hull_id) == "pennant_carrier"
+		and shipyard._design.modules.is_empty() and shipyard._design.links.is_empty()
+		and shipyard._design.nodes.size() == int(budget.get("max_nodes", -1))
+		and shipyard._design.edges.size() == int(budget.get("max_edges", -1))
+		and not editor.read_only,
+		"Carrier class skeleton starts bare through the shipyard: the full measured frame with zero modules, pods included."
+	)
+
+	var port_pod_node := ""
+	var starboard_pod_node := ""
+	var central_node := ""
+	for raw_node in editor._graph.nodes:
+		var node_id := str((raw_node as Dictionary).get("id", ""))
+		if node_id.begins_with("port_pod_f") and node_id.ends_with("_keel") and port_pod_node.is_empty():
+			port_pod_node = node_id
+		elif node_id.begins_with("stbd_pod_f") and node_id.ends_with("_keel") and starboard_pod_node.is_empty():
+			starboard_pod_node = node_id
+		elif node_id.begins_with("frame_") and node_id.ends_with("_rack_stbd") and central_node.is_empty():
+			central_node = node_id
+	var flight_part: PartDefinition = Catalog.get_part_definition("module:flight_ops")
+	var placements: Array[PlacementResult] = []
+	for host_node_id in [port_pod_node, starboard_pod_node, central_node]:
+		placements.append(editor.commit_placement_context(flight_part, {
+			"action": "add_module",
+			"node_id": host_node_id,
+			"component_id": "flight_ops",
+			"normal": "+x"
+		}))
+	var all_placed := not port_pod_node.is_empty() and not starboard_pod_node.is_empty() and not central_node.is_empty()
+	for result in placements:
+		if not result.ok:
+			all_placed = false
+	var flight_ops_ids: Array[String] = []
+	for raw_module in editor._graph.modules:
+		if str((raw_module as Dictionary).get("type", "")) == "flight_ops":
+			flight_ops_ids.append(str((raw_module as Dictionary).get("host_id", "")))
+	_check(
+		all_placed and placements.size() == 3 and flight_ops_ids.size() == 3
+		and flight_ops_ids.has(port_pod_node) and flight_ops_ids.has(starboard_pod_node)
+		and flight_ops_ids.has(central_node),
+		"Flight-ops consoles accept placement in both pods and in the central hull, so distributed and hybrid builds are reachable."
+	)
 
 ## Per-hull presentation must be scoped to the hull that declares it: camera
 ## limits revert to the shared dock settings on the next hull, applying them

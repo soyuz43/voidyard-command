@@ -52,9 +52,46 @@ const POD_OPTIONAL_FIELDS := [
 	"pylons",
 	"loadout",
 	"preferred_x_overrides",
-	"loadout_x_overrides"
+	"loadout_x_overrides",
+	"seams"
 ]
 const CROSS_SECTION_FIELDS := ["width_scale", "height_scale"]
+## Pod fields that are defaulted when absent. A field that is present but
+## malformed is an error (see _validate_pod_schema), so a default only ever
+## stands in for something the template does not declare - a malformed pod must
+## fail loudly instead of silently generating a different pod.
+const POD_DEFAULTS := {
+	"z_center": "side * (main half width + gap + pod half width) unless z_center is given",
+	"gap": 0.0,
+	"frames": [],
+	"bulkheads": [],
+	"decks": [],
+	"max_ring_edge_length": "the hull template's max_ring_edge_length",
+	"outer_skin_bands": "the hull template's outer_skin_bands",
+	"outer_girder": "the hull template's outer_girder",
+	"brace_girder": "the hull template's brace_girder",
+	"outer_material": "the hull template's outer_material",
+	"brace_material": "the hull template's brace_material",
+	"sealed_bulkheads": true,
+	"pylons": "the first, middle, and last pod station",
+	"loadout": [],
+	"preferred_x_overrides": {},
+	"loadout_x_overrides": {},
+	"seams": {}
+}
+## validate_shell reserves this id for the main hull shell group.
+const RESERVED_SHELL_GROUP_ID := "hull"
+## Recorded pod seams: the future strike-craft geometry, kept as data only.
+## Bay doors sit on pod ends and stay sealed; launch tubes sit on a pod flank
+## and face perpendicular to the pod axis. No module, panel, or behaviour is
+## created from them.
+const SEAM_FIELDS := ["bay_doors", "launch_tubes", "note"]
+const SEAM_BAY_DOOR_FIELDS := ["station", "state", "traffic"]
+const SEAM_LAUNCH_TUBE_FIELDS := ["station", "flank", "facing", "craft_class"]
+const SEAM_BAY_DOOR_STATES := ["sealed"]
+const SEAM_BAY_DOOR_TRAFFIC := ["parallel_to_pod_axis"]
+const SEAM_LAUNCH_TUBE_FLANKS := ["outer", "inner"]
+const SEAM_LAUNCH_TUBE_FACING := ["perpendicular"]
 const DECK_FIELDS := ["x", "height_fraction", "width_fraction"]
 const OUTER_SKIN_FIELDS := ["material", "thickness"]
 const SURFACE_FACES := {
@@ -270,14 +307,10 @@ static func validate_template_schema(template: Dictionary, data: Dictionary = {}
 		if not (ring_limit is float or ring_limit is int) or float(ring_limit) <= 0.0:
 			errors.append("max_ring_edge_length must be a positive number.")
 	if template.has("loadout_x_overrides"):
-		var raw_index_overrides = template.get("loadout_x_overrides")
-		if not (raw_index_overrides is Dictionary):
-			errors.append("loadout_x_overrides must be an object keyed by loadout index.")
-		else:
-			for raw_key in (raw_index_overrides as Dictionary).keys():
-				var raw_value = (raw_index_overrides as Dictionary)[raw_key]
-				if not (raw_value is float or raw_value is int):
-					errors.append("loadout_x_overrides.%s must be numeric." % str(raw_key))
+		var stock_size := 0
+		if template.get("stock_loadout", []) is Array:
+			stock_size = (template.get("stock_loadout", []) as Array).size()
+		_validate_index_overrides(template.get("loadout_x_overrides"), "loadout_x_overrides", stock_size, errors)
 	if template.has("routing_overrides"):
 		var raw_routing_overrides = template.get("routing_overrides")
 		if not (raw_routing_overrides is Dictionary):
@@ -373,10 +406,25 @@ static func _validate_pod_schema(raw_pod, config_data: Dictionary) -> Array[Stri
 			var station_index := int(raw_index)
 			if station_index < 0 or (station_count > 0 and station_index >= station_count):
 				errors.append("Pod '%s' %s index %d is outside the station range." % [pod_id, field, station_index])
-	if pod.has("loadout") and not (pod.get("loadout") is Array):
-		errors.append("Pod '%s' loadout must be an array of component ids." % pod_id)
-	if pod.has("pylons") and not (pod.get("pylons") is Array):
-		errors.append("Pod '%s' pylons must be an array of pod station indices." % pod_id)
+	var pod_loadout_size := 0
+	if pod.has("loadout"):
+		var raw_pod_loadout = pod.get("loadout")
+		if not (raw_pod_loadout is Array):
+			errors.append("Pod '%s' loadout must be an array of component ids." % pod_id)
+		else:
+			pod_loadout_size = (raw_pod_loadout as Array).size()
+			for raw_component in raw_pod_loadout:
+				if not (raw_component is String) or str(raw_component).is_empty():
+					errors.append("Pod '%s' loadout entries must be non-empty component ids." % pod_id)
+	if pod.has("pylons"):
+		var raw_pylons = pod.get("pylons")
+		if not (raw_pylons is Array):
+			errors.append("Pod '%s' pylons must be an array of pod station indices." % pod_id)
+		else:
+			if (raw_pylons as Array).is_empty():
+				errors.append("Pod '%s' pylons must list at least one station index; omit the field for the default pylon stations." % pod_id)
+			for raw_pylon_index in raw_pylons:
+				_validated_index(raw_pylon_index, "Pod '%s' pylons" % pod_id, station_count, errors)
 	if pod.has("sealed_bulkheads") and not (pod.get("sealed_bulkheads") is bool):
 		errors.append("Pod '%s' sealed_bulkheads must be a boolean." % pod_id)
 	for field in ["outer_girder", "brace_girder"]:
@@ -401,7 +449,149 @@ static func _validate_pod_schema(raw_pod, config_data: Dictionary) -> Array[Stri
 			var thickness = bands.get("thickness", null)
 			if not (thickness is float or thickness is int) or float(thickness) <= 0.0:
 				errors.append("Pod '%s' outer_skin_bands.thickness must be positive." % pod_id)
+	if pod_id == RESERVED_SHELL_GROUP_ID:
+		errors.append("Pod id '%s' is reserved for the main hull shell." % RESERVED_SHELL_GROUP_ID)
+	for field in ["gap", "z_center", "max_ring_edge_length"]:
+		if not pod.has(field):
+			continue
+		var numeric = pod.get(field)
+		if not (numeric is float or numeric is int):
+			errors.append("Pod '%s' %s must be numeric." % [pod_id, field])
+			continue
+		if field == "gap" and float(numeric) < 0.0:
+			errors.append("Pod '%s' gap must not be negative." % pod_id)
+		if field == "max_ring_edge_length" and float(numeric) <= 0.0:
+			errors.append("Pod '%s' max_ring_edge_length must be a positive number." % pod_id)
+	if pod.has("decks"):
+		var raw_pod_decks = pod.get("decks")
+		if not (raw_pod_decks is Array):
+			errors.append("Pod '%s' decks must be an array." % pod_id)
+		else:
+			for raw_pod_deck in raw_pod_decks:
+				if not (raw_pod_deck is Dictionary):
+					errors.append("Pod '%s' decks entries must be objects." % pod_id)
+					continue
+				var pod_deck: Dictionary = raw_pod_deck
+				for raw_key in pod_deck.keys():
+					if not DECK_FIELDS.has(str(raw_key)):
+						errors.append("Pod '%s' has an unknown deck field '%s'." % [pod_id, str(raw_key)])
+				if not pod_deck.has("x") or not (pod_deck.get("x") is float or pod_deck.get("x") is int):
+					errors.append("Pod '%s' decks.x must be numeric." % pod_id)
+				for field in ["height_fraction", "width_fraction"]:
+					if not pod_deck.has(field) or not (pod_deck.get(field) is float or pod_deck.get(field) is int):
+						errors.append("Pod '%s' decks.%s must be numeric." % [pod_id, field])
+				if pod_deck.has("height_fraction") and absf(float(pod_deck.get("height_fraction", 0.0))) > 1.0:
+					errors.append("Pod '%s' decks.height_fraction must be within [-1, 1]." % pod_id)
+				if pod_deck.has("width_fraction"):
+					var pod_width_fraction := float(pod_deck.get("width_fraction", 0.0))
+					if pod_width_fraction <= 0.0 or pod_width_fraction > 1.0:
+						errors.append("Pod '%s' decks.width_fraction must be within (0, 1]." % pod_id)
+	if pod.has("preferred_x_overrides"):
+		var raw_pod_overrides = pod.get("preferred_x_overrides")
+		if not (raw_pod_overrides is Dictionary):
+			errors.append("Pod '%s' preferred_x_overrides must be an object." % pod_id)
+		else:
+			for raw_key in (raw_pod_overrides as Dictionary).keys():
+				var raw_value = (raw_pod_overrides as Dictionary)[raw_key]
+				if not (raw_value is float or raw_value is int):
+					errors.append("Pod '%s' preferred_x_overrides.%s must be numeric." % [pod_id, str(raw_key)])
+	if pod.has("loadout_x_overrides"):
+		_validate_index_overrides(pod.get("loadout_x_overrides"), "Pod '%s' loadout_x_overrides" % pod_id, pod_loadout_size, errors)
+	if pod.has("seams"):
+		_validate_pod_seams(pod.get("seams"), pod_id, station_count, errors)
 	return errors
+
+## Whole station index inside 0..count-1, or -1 after appending an error.
+static func _validated_index(raw_value, label: String, count: int, errors: Array[String]) -> int:
+	if not (raw_value is float or raw_value is int) or absf(float(raw_value) - roundf(float(raw_value))) > 0.0001:
+		errors.append("%s entries must be whole station indices." % label)
+		return -1
+	var index := int(raw_value)
+	if index < 0 or (count > 0 and index >= count):
+		errors.append("%s index %d is outside the station range." % [label, index])
+		return -1
+	return index
+
+## Per-loadout-entry station overrides: keys are whole loadout indices inside
+## the loadout they steer, values are numbers. A key that addresses nothing is a
+## template bug, not a no-op, so it fails here instead of misplacing modules.
+static func _validate_index_overrides(raw_overrides, label: String, loadout_size: int, errors: Array[String]) -> void:
+	if not (raw_overrides is Dictionary):
+		errors.append("%s must be an object keyed by loadout index." % label)
+		return
+	for raw_key in (raw_overrides as Dictionary).keys():
+		var key_text := str(raw_key)
+		if not key_text.is_valid_int():
+			errors.append("%s key '%s' must be a whole loadout index." % [label, key_text])
+			continue
+		var index := int(key_text)
+		if index < 0 or (loadout_size > 0 and index >= loadout_size):
+			errors.append("%s key %d is outside the 0..%d loadout range." % [label, index, maxi(loadout_size - 1, 0)])
+		var raw_value = (raw_overrides as Dictionary)[raw_key]
+		if not (raw_value is float or raw_value is int):
+			errors.append("%s.%s must be numeric." % [label, key_text])
+
+## Recorded pod seams (future strike-craft geometry). Only the shapes the future
+## milestone can build from are accepted: bay doors on pod end stations that stay
+## sealed, and launch-tube positions on a pod flank facing perpendicular to the
+## pod axis.
+static func _validate_pod_seams(raw_seams, pod_id: String, station_count: int, errors: Array[String]) -> void:
+	if not (raw_seams is Dictionary):
+		errors.append("Pod '%s' seams must be an object." % pod_id)
+		return
+	var seams: Dictionary = raw_seams
+	for raw_key in seams.keys():
+		if not SEAM_FIELDS.has(str(raw_key)):
+			errors.append("Pod '%s' has an unknown seams field '%s'." % [pod_id, str(raw_key)])
+	if seams.has("note") and not (seams.get("note") is String):
+		errors.append("Pod '%s' seams.note must be a string." % pod_id)
+	if seams.has("bay_doors"):
+		var raw_doors = seams.get("bay_doors")
+		if not (raw_doors is Array):
+			errors.append("Pod '%s' seams.bay_doors must be an array." % pod_id)
+		else:
+			for raw_door in raw_doors:
+				if not (raw_door is Dictionary):
+					errors.append("Pod '%s' seams.bay_doors entries must be objects." % pod_id)
+					continue
+				var door: Dictionary = raw_door
+				for raw_key in door.keys():
+					if not SEAM_BAY_DOOR_FIELDS.has(str(raw_key)):
+						errors.append("Pod '%s' has an unknown bay door field '%s'." % [pod_id, str(raw_key)])
+				if not door.has("station"):
+					errors.append("Pod '%s' bay doors must record a station index." % pod_id)
+					continue
+				var door_index := _validated_index(door.get("station"), "Pod '%s' bay door" % pod_id, station_count, errors)
+				if door_index >= 0 and station_count > 0 and door_index != 0 and door_index != station_count - 1:
+					errors.append("Pod '%s' bay door station %d must sit on a pod end station (0 or %d)." % [pod_id, door_index, station_count - 1])
+				if door.has("state") and not SEAM_BAY_DOOR_STATES.has(str(door.get("state"))):
+					errors.append("Pod '%s' bay door state must be 'sealed'; doors that cannot open yet are recorded, not modelled." % pod_id)
+				if door.has("traffic") and not SEAM_BAY_DOOR_TRAFFIC.has(str(door.get("traffic"))):
+					errors.append("Pod '%s' bay door traffic must be 'parallel_to_pod_axis'." % pod_id)
+	if seams.has("launch_tubes"):
+		var raw_tubes = seams.get("launch_tubes")
+		if not (raw_tubes is Array):
+			errors.append("Pod '%s' seams.launch_tubes must be an array." % pod_id)
+		else:
+			for raw_tube in raw_tubes:
+				if not (raw_tube is Dictionary):
+					errors.append("Pod '%s' seams.launch_tubes entries must be objects." % pod_id)
+					continue
+				var tube: Dictionary = raw_tube
+				for raw_key in tube.keys():
+					if not SEAM_LAUNCH_TUBE_FIELDS.has(str(raw_key)):
+						errors.append("Pod '%s' has an unknown launch tube field '%s'." % [pod_id, str(raw_key)])
+				for field in ["station", "flank", "facing"]:
+					if not tube.has(field):
+						errors.append("Pod '%s' launch tubes must record '%s'." % [pod_id, field])
+				if tube.has("station"):
+					_validated_index(tube.get("station"), "Pod '%s' launch tube" % pod_id, station_count, errors)
+				if tube.has("flank") and not SEAM_LAUNCH_TUBE_FLANKS.has(str(tube.get("flank"))):
+					errors.append("Pod '%s' launch tube flank must be 'outer' or 'inner'." % pod_id)
+				if tube.has("facing") and not SEAM_LAUNCH_TUBE_FACING.has(str(tube.get("facing"))):
+					errors.append("Pod '%s' launch tube facing must be 'perpendicular'." % pod_id)
+				if tube.has("craft_class") and (not (tube.get("craft_class") is String) or str(tube.get("craft_class")).is_empty()):
+					errors.append("Pod '%s' launch tube craft_class must be a non-empty string." % pod_id)
 
 static func generate_design(hull_id: String, components: Dictionary = {}, options: Dictionary = {}) -> ShipDesign:
 	var blueprint := generate_blueprint(hull_id, components, options)
@@ -443,17 +633,52 @@ static func generate_blueprint(hull_id: String, components: Dictionary = {}, opt
 	var context := _build_structure(graph, template, data)
 	if not last_error.is_empty():
 		return {}
-	var loadout: Array = []
+	# Loadout contract. There is exactly one rule, no flags:
+	#   * `loadout` present  -> it is the complete module spec. [] means zero
+	#     modules, pods included; a non-empty list means exactly those modules.
+	#   * `loadout` absent   -> the hull template default, i.e. the base
+	#     stock loadout plus the pod fittings, resolved through one channel.
+	# A class skeleton asks for [] and is therefore bare for every hull, pods
+	# included; a stock ship asks for nothing and is fully fitted.
+	var loadout_groups: Array[Dictionary] = []
 	if options.has("loadout"):
 		var raw_loadout = options.get("loadout", [])
-		loadout = raw_loadout.duplicate(true) if raw_loadout is Array else []
+		if not (raw_loadout is Array):
+			last_error = "The 'loadout' option must be an array of component ids."
+			return {}
+		if not (raw_loadout as Array).is_empty():
+			loadout_groups.append({
+				"template": template,
+				"context": context,
+				"loadout": (raw_loadout as Array).duplicate(true),
+				"pod_scope": false
+			})
 	else:
 		var raw_stock = template.get("stock_loadout", [])
-		loadout = raw_stock.duplicate(true) if raw_stock is Array else []
-	if not loadout.is_empty() or not (context.get("pods", []) as Array).is_empty():
-		_mount_loadout(graph, template, context, loadout, component_map, data)
-		if not last_error.is_empty():
-			return {}
+		if raw_stock is Array and not (raw_stock as Array).is_empty():
+			loadout_groups.append({
+				"template": template,
+				"context": context,
+				"loadout": (raw_stock as Array).duplicate(true),
+				"pod_scope": false
+			})
+		for raw_pod in context.get("pods", []):
+			if not (raw_pod is Dictionary):
+				continue
+			var pod_context: Dictionary = raw_pod
+			var pod_template: Dictionary = pod_context.get("template", {}) if pod_context.get("template", {}) is Dictionary else {}
+			var raw_pod_loadout = pod_template.get("loadout", [])
+			if not (raw_pod_loadout is Array) or (raw_pod_loadout as Array).is_empty():
+				continue
+			loadout_groups.append({
+				"template": pod_template,
+				"context": pod_context,
+				"loadout": (raw_pod_loadout as Array).duplicate(true),
+				"pod_scope": true
+			})
+	_mount_loadout(graph, loadout_groups, component_map, data)
+	if not last_error.is_empty():
+		return {}
 	ResourceNetworkScript.auto_route_missing(graph, component_map, data)
 	graph.sort_graph()
 	var result := BlueprintSerializerScript.to_dict(graph, data)
@@ -592,6 +817,7 @@ static func _build_structure(graph, template: Dictionary, data: Dictionary) -> D
 			pod_frame["half_width"] = pod_half_width
 			pod_frame["max_w"] = pod_max_w
 			pod_frame["template"] = pod
+			pod_frame["seams"] = _tag_pod_frame_seams(pod, pod_frame)
 			pods.append(pod_frame)
 			shell_groups.append({
 				"id": pod_id,
@@ -1029,6 +1255,91 @@ static func _pod_station_metrics(pod: Dictionary, precision: int) -> Dictionary:
 		hs.append(maxf(half_height * height_scale, 0.0))
 	return {"xs": xs, "ws": ws, "hs": hs}
 
+## The pod's recorded seams as read-only annotations: which station carries a
+## future bay door (pod ends, sealed by default, traffic parallel to the pod
+## axis) and which station carries a launch-tube position (a pod flank, facing
+## perpendicular). Annotations only - they generate no nodes, edges, panels, or
+## modules, and there is no door, tube, launch, or docking behaviour.
+static func resolve_pod_seams(pod: Dictionary) -> Dictionary:
+	var seams: Dictionary = pod.get("seams", {}) if pod.get("seams", {}) is Dictionary else {}
+	var doors: Array[Dictionary] = []
+	for raw_door in seams.get("bay_doors", []):
+		if not (raw_door is Dictionary):
+			continue
+		var door: Dictionary = raw_door
+		if not (door.get("station") is float or door.get("station") is int):
+			continue
+		doors.append({
+			"station": int(door.get("station")),
+			"state": str(door.get("state", "sealed")),
+			"traffic": str(door.get("traffic", "parallel_to_pod_axis")),
+			"surface": "pod_end"
+		})
+	var tubes: Array[Dictionary] = []
+	for raw_tube in seams.get("launch_tubes", []):
+		if not (raw_tube is Dictionary):
+			continue
+		var tube: Dictionary = raw_tube
+		if not (tube.get("station") is float or tube.get("station") is int):
+			continue
+		tubes.append({
+			"station": int(tube.get("station")),
+			"flank": str(tube.get("flank", "outer")),
+			"facing": str(tube.get("facing", "perpendicular")),
+			"craft_class": str(tube.get("craft_class", "")),
+			"surface": "pod_flank"
+		})
+	return {"bay_doors": doors, "launch_tubes": tubes}
+
+## Tags the generated pod frame with the frame nodes its recorded seams fall
+## on, so the eventual strike-craft milestone can find pod ends and flanks
+## without re-deriving the geometry. The tagging lives in the generator frame and
+## in the template schema; it is deliberately not serialized into blueprints,
+## which carry only buildable structure and modules.
+static func _tag_pod_frame_seams(pod: Dictionary, pod_frame: Dictionary) -> Dictionary:
+	var resolved := resolve_pod_seams(pod)
+	var stations: Array = pod_frame.get("stations", []) if pod_frame.get("stations", []) is Array else []
+	var side := int(pod_frame.get("side", 1))
+	for raw_door in resolved.get("bay_doors", []):
+		var door: Dictionary = raw_door
+		var index := int(door.get("station", -1))
+		door["node_ids"] = _station_ring_node_ids(stations[index]) if index >= 0 and index < stations.size() else []
+	for raw_tube in resolved.get("launch_tubes", []):
+		var tube: Dictionary = raw_tube
+		var tube_index := int(tube.get("station", -1))
+		if tube_index < 0 or tube_index >= stations.size():
+			tube["node_id"] = ""
+			continue
+		tube["node_id"] = _pod_flank_node_id(stations[tube_index], str(tube.get("flank", "outer")), side)
+	return resolved
+
+## Every perimeter node of one cross section, used for a pod end boundary.
+static func _station_ring_node_ids(station: Dictionary) -> Array[String]:
+	var ids: Array[String] = []
+	for chain_key in ["top_chain", "bot_chain", "port_chain", "stbd_chain"]:
+		var chain = station.get(chain_key, [])
+		if not (chain is Array):
+			continue
+		for raw_id in chain:
+			var chain_node_id := str(raw_id)
+			if not chain_node_id.is_empty() and not ids.has(chain_node_id):
+				ids.append(chain_node_id)
+	for corner_key in ["top_port", "top_stbd", "bot_port", "bot_stbd", "top_mid", "bot_mid", "side_port", "side_stbd"]:
+		var corner_node_id := str(station.get(corner_key, ""))
+		if not corner_node_id.is_empty() and not ids.has(corner_node_id):
+			ids.append(corner_node_id)
+	ids.sort()
+	return ids
+
+## The flank node for one seam: the outer flank faces away from the hull, so a
+## port pod (side -1) is outer on its port side and a starboard pod (side 1) is
+## outer on its starboard side.
+static func _pod_flank_node_id(station: Dictionary, flank: String, side: int) -> String:
+	var outer_key := "side_port" if side < 0 else "side_stbd"
+	if flank == "inner":
+		outer_key = "side_stbd" if side < 0 else "side_port"
+	return str(station.get(outer_key, ""))
+
 static func validate_blueprint_geometry(blueprint: Dictionary, template: Dictionary, components: Dictionary = {}, data: Dictionary = {}) -> Dictionary:
 	var config_data := data if not data.is_empty() else MaterialLibraryScript.load_config()
 	var component_map := components if not components.is_empty() else PartCatalogScript._load_components()
@@ -1443,28 +1754,25 @@ static func _has_edge_between(edges: Dictionary, first_id: String, second_id: St
 			return true
 	return false
 
-static func _mount_loadout(graph, template: Dictionary, context: Dictionary, loadout: Array, components: Dictionary, data: Dictionary) -> void:
+## Mounts the resolved loadout groups. Each group is one shell's own placement
+## pass: pod fittings install into their own shell using the same rules, and
+## installed-module ids and site ids continue from the main hull so nothing
+## collides across shells.
+static func _mount_loadout(graph, loadout_groups: Array, components: Dictionary, data: Dictionary) -> void:
 	var placed: Array[Dictionary] = []
 	var item_offset := 0
-	if not loadout.is_empty():
-		if not _mount_loadout_group(graph, template, context, loadout, components, data, placed, item_offset, false):
+	for raw_group in loadout_groups:
+		if not (raw_group is Dictionary):
+			continue
+		var group: Dictionary = raw_group
+		var loadout: Array = group.get("loadout", []) if group.get("loadout", []) is Array else []
+		if loadout.is_empty():
+			continue
+		var group_template: Dictionary = group.get("template", {}) if group.get("template", {}) is Dictionary else {}
+		var group_context: Dictionary = group.get("context", {}) if group.get("context", {}) is Dictionary else {}
+		if not _mount_loadout_group(graph, group_template, group_context, loadout, components, data, placed, item_offset, bool(group.get("pod_scope", false))):
 			return
 		item_offset += loadout.size()
-	# Pod loadouts install into their own shell using the same placement rules;
-	# installed-module ids and site ids continue from the main hull so nothing
-	# collides across shells.
-	for raw_pod in context.get("pods", []):
-		if not (raw_pod is Dictionary):
-			continue
-		var pod_context: Dictionary = raw_pod
-		var pod_template: Dictionary = pod_context.get("template", {}) if pod_context.get("template", {}) is Dictionary else {}
-		var raw_pod_loadout = pod_template.get("loadout", [])
-		var pod_loadout: Array = raw_pod_loadout if raw_pod_loadout is Array else []
-		if pod_loadout.is_empty():
-			continue
-		if not _mount_loadout_group(graph, pod_template, pod_context, pod_loadout, components, data, placed, item_offset, true):
-			return
-		item_offset += pod_loadout.size()
 
 static func _mount_loadout_group(graph, template: Dictionary, context: Dictionary, loadout: Array, components: Dictionary, data: Dictionary, placed: Array[Dictionary], item_offset: int, pod_scope: bool) -> bool:
 	var station_xs: Array = context.get("station_xs", [])

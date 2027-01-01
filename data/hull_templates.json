@@ -623,7 +623,8 @@
         "47": 33.0,
         "48": 49.5,
         "49": 0.0,
-        "50": -33.0
+        "50": -33.0,
+        "51": 8.25
       },
       "stock_loadout": [
         "plasma_drive",
@@ -676,7 +677,8 @@
         "composite_plating",
         "composite_plating",
         "reactive_plating",
-        "reactive_plating"
+        "reactive_plating",
+        "flight_ops"
       ],
       "pods": [
         {
@@ -744,16 +746,55 @@
             "thickness": 0.05
           },
           "loadout": [
-            "flight_ops",
             "crew_quarters",
             "vent_hatch",
             "vent_hatch"
           ],
           "loadout_x_overrides": {
-            "0": 0.0,
-            "1": -8.4,
-            "2": 8.4,
-            "3": 25.2
+            "0": -8.4,
+            "1": 8.4,
+            "2": 25.2
+          },
+          "seams": {
+            "note": "Recorded geometry only: no door, tube, launch, or docking behaviour exists. Bay doors stay sealed.",
+            "bay_doors": [
+              {
+                "station": 0,
+                "state": "sealed",
+                "traffic": "parallel_to_pod_axis"
+              },
+              {
+                "station": 5,
+                "state": "sealed",
+                "traffic": "parallel_to_pod_axis"
+              }
+            ],
+            "launch_tubes": [
+              {
+                "station": 4,
+                "flank": "outer",
+                "facing": "perpendicular",
+                "craft_class": "larger"
+              },
+              {
+                "station": 3,
+                "flank": "outer",
+                "facing": "perpendicular",
+                "craft_class": "fighter"
+              },
+              {
+                "station": 2,
+                "flank": "outer",
+                "facing": "perpendicular",
+                "craft_class": "fighter"
+              },
+              {
+                "station": 1,
+                "flank": "outer",
+                "facing": "perpendicular",
+                "craft_class": "fighter"
+              }
+            ]
           }
         },
         {
@@ -821,16 +862,55 @@
             "thickness": 0.05
           },
           "loadout": [
-            "flight_ops",
             "crew_quarters",
             "vent_hatch",
             "vent_hatch"
           ],
           "loadout_x_overrides": {
-            "0": 0.0,
-            "1": -8.4,
-            "2": 8.4,
-            "3": 25.2
+            "0": -8.4,
+            "1": 8.4,
+            "2": 25.2
+          },
+          "seams": {
+            "note": "Recorded geometry only: no door, tube, launch, or docking behaviour exists. Bay doors stay sealed.",
+            "bay_doors": [
+              {
+                "station": 0,
+                "state": "sealed",
+                "traffic": "parallel_to_pod_axis"
+              },
+              {
+                "station": 5,
+                "state": "sealed",
+                "traffic": "parallel_to_pod_axis"
+              }
+            ],
+            "launch_tubes": [
+              {
+                "station": 4,
+                "flank": "outer",
+                "facing": "perpendicular",
+                "craft_class": "larger"
+              },
+              {
+                "station": 3,
+                "flank": "outer",
+                "facing": "perpendicular",
+                "craft_class": "fighter"
+              },
+              {
+                "station": 2,
+                "flank": "outer",
+                "facing": "perpendicular",
+                "craft_class": "fighter"
+              },
+              {
+                "station": 1,
+                "flank": "outer",
+                "facing": "perpendicular",
+                "craft_class": "fighter"
+              }
+            ]
           }
         }
       ]
