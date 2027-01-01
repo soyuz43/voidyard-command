@@ -147,6 +147,7 @@ func _ready() -> void:
 	_max_ticks_per_frame = maxi(int(_simulation_config.get("max_ticks_per_frame", 0)), 1)
 	_arena_half_x = float(_simulation_config.get("arena_half_x", 0.0))
 	_arena_half_z = float(_simulation_config.get("arena_half_z", 0.0))
+
 	_grid_step = maxf(float(_simulation_config.get("arena_grid_step", 0.0)), 1.0)
 	_rng.seed = int(_simulation_config.get("rng_seed", 0))
 	telemetry.configure(_combat_config.get("structural", {}))
@@ -154,6 +155,7 @@ func _ready() -> void:
 	var formations_config: Dictionary = _combat_config.get("formations", {})
 	_formation_template_id = str(formations_config.get("default_template", ""))
 	_resolve_battle_config()
+	_apply_arena_bounds()
 	_init_scenario()
 	_prepare_lead_designs()
 	_build_world()
@@ -182,6 +184,24 @@ func _resolve_battle_config() -> void:
 	_player_slot_records = _collect_slot_records(_battle_config.get("player_slots", []))
 	_enemy_slot_records = _collect_slot_records(_battle_config.get("enemy_slots", []))
 	_scenario_id = str(_battle_config.get("scenario_id", ""))
+
+## Arenas may override the simulation half extents (capital spawn rules do), so
+## a super-capital hull is not staged inside the default engagement box.
+##
+## The override has to land in the shared simulation config, not only on this
+## screen's floor and click clamps: ships clamp themselves every tick from it
+## (ShipController._clamp_point), and wreckage and formation groups read the same
+## config. Applying it here keeps the screen and the ships on one pair of bounds.
+func _apply_arena_bounds() -> void:
+	var half_x := float(_arena_data.get("half_x", 0.0))
+	var half_z := float(_arena_data.get("half_z", 0.0))
+	if half_x > 0.0:
+		_arena_half_x = half_x
+		_simulation_config["arena_half_x"] = half_x
+	if half_z > 0.0:
+		_arena_half_z = half_z
+		_simulation_config["arena_half_z"] = half_z
+	_combat_config["simulation"] = _simulation_config
 
 func _init_scenario() -> void:
 	if _scenario_id.is_empty():
@@ -346,6 +366,7 @@ func _setup_environment() -> void:
 	_world.add_child(light)
 
 func _setup_arena() -> void:
+	# _arena_half_x / _arena_half_z already carry any arena override (_apply_arena_bounds).
 	var plane_mesh := PlaneMesh.new()
 	plane_mesh.size = Vector2(_arena_half_x * 2.0, _arena_half_z * 2.0)
 	var plane_material := StandardMaterial3D.new()

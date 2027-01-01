@@ -112,7 +112,14 @@ var cutaway_depth: float = 0.0
 var cutaway_beyond_mode: String = "ghost"
 var network_overlay_enabled: bool = true
 var port_overlay_enabled: bool = true
+## The user's dry dock preference. It is kept as-is while the dock is
+## unavailable so a hull change restores the dock the user asked for; use
+## is_dry_dock_enabled() for the effective state.
 var dry_dock_enabled: bool = true
+## A hull may declare that it has no orbital dry dock (presentation data). The
+## dock rig, its adaptive fixture solver, and placement retraction are then
+## skipped entirely; the orbital environment and planet stay.
+var dry_dock_available: bool = true
 var read_only: bool = false
 var hover_text: String = ""
 var hover_type: String = ""
@@ -578,7 +585,9 @@ func _sync_layer_controls() -> void:
 		"markers": markers_visible,
 		"stress": stress_overlay_enabled,
 		"grid": grid_visible,
-		"dock": dry_dock_enabled
+		# The dock toggle shows the effective state: a hull without a dock keeps
+		# the preference (get_layer_state) but must not read as dock-on.
+		"dock": dry_dock_enabled and dry_dock_available
 	}
 	for key in toggle_values.keys():
 		if _layer_toggles.has(key):
@@ -1143,7 +1152,7 @@ func set_layer_state(state: Dictionary) -> void:
 	cutaway_depth = float(normalized.get("cutaway_depth", 0.0))
 	cutaway_beyond_mode = str(normalized.get("cutaway_beyond_mode", "ghost"))
 	if _dry_dock_host != null:
-		_dry_dock_host.visible = dry_dock_enabled
+		_dry_dock_host.visible = dry_dock_enabled and dry_dock_available
 	if _grid_root != null:
 		_grid_root.visible = grid_visible
 	_rebuild_visuals()
@@ -2177,7 +2186,7 @@ func _present_drag_candidate(candidate: PlacementCandidate, port: Dictionary, sc
 		"has_part_preview": has_part_preview,
 		"drag": true
 	}
-	_dry_dock_work_active = true
+	_dry_dock_work_active = dry_dock_available
 	_dry_dock_work_point = snap_position
 	var feedback_message := _contextual_instruction() if candidate.valid else candidate.message()
 	if feedback_message != _last_preview_feedback:
@@ -3838,7 +3847,48 @@ func set_camera_preset(preset_name: String) -> void:
 func get_camera_preset() -> String:
 	return _camera.preset if _camera != null else ""
 
+func set_dry_dock_available(value: bool) -> void:
+	if dry_dock_available == value:
+		return
+	dry_dock_available = value
+	if not value:
+		# Hide the rig and drop its solved state, but keep dry_dock_enabled: it
+		# is the user's preference, not this hull's state, so the dock comes
+		# back on a hull that has one.
+		_dry_dock_work_active = false
+		_dry_dock_result = {}
+		_dry_dock_plan_signature = ""
+		_has_dry_dock_bounds = false
+	if _dry_dock_host != null:
+		_dry_dock_host.visible = dry_dock_enabled and dry_dock_available
+	if dry_dock_available:
+		_rebuild_dry_dock_if_needed()
+	_sync_layer_controls()
+	_fit_camera_to_design()
+	_emit_layer_state_changed()
+
+func is_dry_dock_available() -> bool:
+	return dry_dock_available
+
+## Applies the hull record's `presentation` block: dock availability and
+## per-hull camera limits. Applied unconditionally so a hull without a
+## `presentation` block restores the shared dock camera settings.
+func apply_hull_presentation(hull: Dictionary) -> void:
+	var presentation: Dictionary = hull.get("presentation", {}) if hull.get("presentation", {}) is Dictionary else {}
+	var camera_overrides: Dictionary = presentation.get("camera", {}) if presentation.get("camera", {}) is Dictionary else {}
+	if _camera != null:
+		_camera.apply_overrides(camera_overrides)
+	set_dry_dock_available(bool(presentation.get("dry_dock", true)))
+	_fit_camera_to_design()
+
 func set_dry_dock_enabled(value: bool) -> void:
+	if not dry_dock_available:
+		# This hull has no dock, so the toggle is a no-op; the preference stays
+		# as the user last set it for hulls that do.
+		if _dry_dock_host != null:
+			_dry_dock_host.visible = false
+		_sync_layer_controls()
+		return
 	if dry_dock_enabled == value:
 		_sync_layer_controls()
 		return
@@ -3849,10 +3899,12 @@ func set_dry_dock_enabled(value: bool) -> void:
 	_emit_layer_state_changed()
 
 func toggle_dry_dock() -> void:
+	if not dry_dock_available:
+		return
 	set_dry_dock_enabled(not dry_dock_enabled)
 
 func is_dry_dock_enabled() -> bool:
-	return dry_dock_enabled
+	return dry_dock_enabled and dry_dock_available
 
 func get_dry_dock_result() -> Dictionary:
 	return _dry_dock_result
@@ -4052,7 +4104,7 @@ func _fit_camera_to_design() -> void:
 		_dry_dock_bounds_max,
 		_has_dry_dock_bounds
 	)
-	_camera.fit_to_bounds(dry_dock_enabled and _has_dry_dock_bounds and view_mode != VIEW_COMPONENTS)
+	_camera.fit_to_bounds(dry_dock_enabled and dry_dock_available and _has_dry_dock_bounds and view_mode != VIEW_COMPONENTS)
 	_mark_pointer_exposure_dirty()
 
 func focus_view_point(point: Vector3) -> void:
@@ -5102,6 +5154,11 @@ func _holder_world_aabb(holder: Variant) -> AABB:
 	return AABB(minimum, maximum - minimum) if found else AABB()
 
 func _rebuild_dry_dock_if_needed() -> void:
+	if not dry_dock_available:
+		_has_dry_dock_bounds = false
+		if _dry_dock_host != null:
+			_dry_dock_host.visible = false
+		return
 	if _dry_dock_host == null or _dry_dock_instance == null or not _has_ship_bounds:
 		return
 	var extraction: Dictionary = {}
@@ -5125,6 +5182,8 @@ func _rebuild_dry_dock_if_needed() -> void:
 	_refresh_dry_dock_plan(false)
 
 func _refresh_dry_dock_plan(immediate: bool = false) -> void:
+	if not dry_dock_available:
+		return
 	if _dry_dock_instance == null or _dry_dock_bounds_input.is_empty():
 		return
 	var work_context := {"active": _dry_dock_work_active, "point": _dry_dock_work_point}
@@ -5381,9 +5440,9 @@ func _update_placement_preview_from(world_point: Vector3, hit: Dictionary) -> Di
 		"reasons": candidate.blocking_codes(),
 		"has_part_preview": has_part_preview
 	}
-	_dry_dock_work_active = true
+	_dry_dock_work_active = dry_dock_available
 	_dry_dock_work_point = snap_position
-	if not was_active or not previous_position.is_equal_approx(snap_position):
+	if dry_dock_available and (not was_active or not previous_position.is_equal_approx(snap_position)):
 		_refresh_dry_dock_plan(false)
 	var feedback_message := _contextual_instruction() if candidate.valid else candidate.message()
 	if feedback_message != _last_preview_feedback:

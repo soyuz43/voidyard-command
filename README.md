@@ -254,6 +254,145 @@ The first playable objective loop, blending the fleet-command pressure of an Emp
 & "E:\Video_Games\Godot_4.7.2\Godot_v4.7.2-stable_win64.exe" --path . res://tests/seal_vent_gui_verification.tscn
 ```
 
+## Super-Capital Carrier Hull (Pennant class)
+
+`pennant_carrier` is a new **twin-flight-pod super-capital carrier** class. It is
+original IP: function-first geometry only, no named or inscribed reference, no
+alligator-head bow, no bone/ribbed surface treatment, no new palette tokens, no
+meshes.
+
+### Silhouette (measured from the generated frame)
+
+| Feature | Detail |
+| --- | --- |
+| Length | 198 m (13 stations at 16.5 m) |
+| Beam | 74 m (midbody 34 m + 6 m pylons + two 14 m pods) |
+| Height | 25 m |
+| Bow | Narrowed, windowless armored sensor prow (`width_scale 0.50`) |
+| Midbody | Widened beam around the vitals (citadel) |
+| Stern | Flat transom (`width_scale 0.85`), not a tapered point; engines on the transom, thrust axis on the hull centreline |
+| Flight pods | Port + starboard, 84 m x 14 m x 10 m each, sealed hangar compartments on pylon edges |
+| Flight ops | One primary `flight_ops` console in the central hull (citadel); each pod carries a crew pool and two emergency vent hatches |
+
+**Scale rationale.** The carrier is ~200 m in the game's compressed units. That
+is ~5x the Argus hull record's advertised length and ~6.6x the Argus generated
+frame, and ~14x a Leviathan. It is *not* a true-scale capital: proportions are
+translated, meters are not. The pods clear a Leviathan-length hull (14.3 m
+generated) with a large margin; that is a sizing constraint only - docking is
+not implemented.
+
+### Generator extension (data-driven, opt-in)
+
+`HullTemplateGenerator` gained two additive, opt-in blocks. Hulls without them
+generate byte-identical frames (verified by digest against the pre-change
+baseline for all four original hulls and both Argus stock designs).
+
+- `max_ring_edge_length` - subdivides each cross-section side so no ring edge
+  exceeds the construction limit. The crown and side mids always land exactly on
+  a chain node; caps and bulkheads are split into one transverse panel per
+  segment so they still tile the whole cross section.
+- `pods` - a secondary sealed shell with its own stations, panels, bulkheads,
+  decks, pylon edges, and module loadout, built by the same ring/rail/panel
+  code as the main hull.
+- `routing_overrides` - per-hull auto-route reach and channel search radius
+  (generation only) so a 198 m hull can be fully routed.
+- `loadout_x_overrides` - per-loadout-entry preferred station, used to split
+  reactors and damage-control coordinators across separate compartments.
+
+### Loadout contract (generator)
+
+`HullTemplateGenerator.generate_blueprint()` has exactly one rule, with no
+flags and no second knob:
+
+| `options` | Result |
+| --- | --- |
+| `loadout` present | It is the **complete** module spec. `[]` means zero modules, pods included; a non-empty list means exactly those modules. |
+| `loadout` absent | The hull template default: the base loadout plus the pod fittings, resolved through one channel. |
+
+The two shipyard call sites - **Class Skeleton** and the starter-template modal -
+pass `[]`, so a skeleton is bare for every hull, pods included. A **Stock Ship**
+asks for nothing and is fully fitted. `tests/carrier_stock_builder.gd`
+regenerates the stock design through that same default path.
+
+### Flight-ops doctrine
+
+Flight ops is a build decision, not an enforced rule. `flight_ops` is an
+ordinary catalog part and is player-placeable in a pod or in the central hull,
+so all three shapes are buildable:
+
+- **Centralized (stock default).** A single primary console inside the citadel.
+  It sits inside the armored belt, so it is the survivable option, but it is one
+  point of failure and it is farther from pod incidents, which makes damage
+  control travel slower once that model lands.
+- **Distributed.** One console per pod. Lose a pod and the other still flies,
+  and DC response is local and fast - but pods sit outside the citadel, so this
+  is the exposed, lightly armored option.
+- **Hybrid.** A protected primary in the citadel plus a small backup console in
+  one pod.
+
+The choice is template and player data only; nothing in code requires a console
+per pod, and no command-authority handoff exists.
+
+### Pod seams (recorded, not built)
+
+The eventual strike-craft milestone will need geometry long before it needs
+mechanics, so the pod template records that geometry now as data annotations
+(`seams` on each pod):
+
+- **Pod ends are the future bay doors.** Larger craft would enter and leave
+  through the pod ends with traffic parallel to the pod axis, and every door is
+  recorded `sealed`. No door module exists.
+- **Pod flanks are the future launch tubes.** Fighters would launch
+  perpendicular from a tube row along the outer flank, with larger-craft tubes
+  forward-most. No tube module exists.
+- Proportions for that work: the pods are ~42% of hull length (84 m of 198 m),
+  with room for a Leviathan-length hull.
+
+There are deliberately no `bay_door` / `launch_tube` parts and no launch,
+docking, or strike-craft behaviour: a door that cannot open is a dead module.
+The annotations are validated (bay doors must sit on pod end stations, tubes
+must face perpendicular, stations must exist) and are resolved onto frame nodes
+inside the generator; they are not serialized into blueprints, which carry only
+buildable structure and modules. The template data is the authoritative record.
+
+### Hull budget (measured)
+
+| Budget | Value |
+| --- | --- |
+| `max_nodes` / `max_edges` | 332 / 687 (exact frame) |
+| `max_module_slots` | 80 (stock design installs 58) |
+| `max_mass` / `max_cost` | 130,000 t / 300,000 (stock 96,816 t / 230,785) |
+| Structure cells | ~28,400 (routing cap 120,000) |
+| Compartments | 14 derived in battle |
+
+### Command and survivability
+
+All command parts are ordinary catalog parts and are player-placeable; nothing
+is hardcoded. `command_bridge`, the new `battle_bridge` (secondary conn), and
+the new `executive_station` (XO) are steered by template data into **three
+physically separate compartments**; the stock `flight_ops` console is
+centralized in the citadel (see Flight-ops doctrine).
+Reactors are split across five compartments, the two damage-control
+coordinators are separated, and sealed bulkheads seal every bay. Command-authority
+handoff is explicitly **deferred** - the parts exist so the redundancy is
+buildable, not because a handoff mechanic exists.
+
+### Shipyard presentation
+
+The carrier declares `presentation.dry_dock = false` in `data/hulls.json`. The
+dock rig, its adaptive fixture solver, and placement retraction are skipped for
+it and the D toggle no-ops; the orbital environment and planet stay. Its
+`presentation.camera` block widens `max_distance`, `max_ortho_size`, and `far`
+so the ship-only fit can frame ~200 m. Other hulls keep the dock unchanged.
+
+### Arena
+
+Weapon ranges (68-128 m) are shorter than the hull, so `data/arenas.json`
+carries `capital_spawn_rules`: when any participating hull is longer than the
+threshold, the arena swaps to capital spawn layouts that stage the hulls at a
+point-blank standoff with no spawn overlap at 1v1 to 4v4, and widens the arena
+half extents. Every other hull is unaffected.
+
 ## Tests
 
 ```powershell
@@ -310,6 +449,18 @@ The heavy focus-fire keel window remains unchanged (21.22 s steel / 13.25 s alum
 - Balance/pacing values and the dry dock fixture rig are initial approximations for iteration. One arena (`Derelict Reach`) with data-driven spawn layouts exists.
 - The dry dock is a fixed deterministic primitive rig with kinematic fixtures; poses are solver outputs, not physics bodies, and never alter blueprints/stats/combat.
 - Windowed harnesses are scripted verification passes; human playtesting is still needed for feel.
+
+- **Pennant super-capital carrier**: layout only. No strike craft, launch, docking, pilot, or command-authority handoff mechanics exist. Pod seams (bay doors on pod ends, launch tubes on pod flanks) are recorded dataset only - no door or tube parts, no open/close or launch behaviour. Career construction presentation for a hull this size is deferred.
+- **Pod seam annotations**: they live in `data/hull_templates.json` and are resolved onto frame nodes inside the generator; they are not persisted in blueprints, so a hand-built design keeps only its buildable structure and modules.
+- **Carrier mobility**: the existing thrust-to-mass speed model scales with hull mass (skin area grows with the square of length) while thrust scales with engine count, so the stock carrier measures ~0.21 u/s and reports "Low thrust-to-mass ratio". This needs a balance pass (mass-independent or hull-class speed term); no balance value was retuned here.
+- **Carrier build warnings** (measured, non-blocking): off-axis thrust torque ~225 (engines sit on the transom centreline; the residual comes from module placement), 4 overstressed i-beam girders, shared fuel trunks, and bounded power/fuel raceway crossings in the auto-routed links.
+- **Carrier auto-routing** uses a per-hull `routing_overrides` block at generation time only. Manual/auto routing of edited carrier designs in the shipyard still uses the global routing limits.
+- **Double hull**: the citadel is expressed as widening, armored plating modules, and sealed bulkhead isolation plus redundancy - a second inner skin is not generated.
+- **Structural region-fill tool**: deferred to a later session; not implemented.
+- **Compartment resolution** for a 198 m hull falls back to a coarse cell size inside the 4096-cell cap; the grid margin now scales with the resolved cell size so at least one exterior layer always exists.
+- **Cosmetic arena overhang**: in the capital 3v3/4v4 spawn layouts a 198 m hull overhangs the drawn arena border by ~23 m (`half_z` 200 m, bow to ~223 m). The spawn point is still inside the arena, the layouts do not overlap, and they were verified as authored; nothing about them was changed.
+- **Deferred performance work**: interior bulkhead panel tagging in `hull_template_generator.gd` still rescans the panel list per bulkhead segment (fine at one capital hull; index it if capitals grow). No behaviour depends on the scan order.
+- **Data-file formatting churn**: the JSON data files are pretty-printed (2-space indent, no trailing newline), and a stock-design regeneration rewrites the whole file, so unrelated entries can churn textually even when their content is unchanged. Content equality is checked, formatting is not policed.
 
 ## Changelog
 

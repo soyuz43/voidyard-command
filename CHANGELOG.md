@@ -1,5 +1,37 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **Pennant-class super-capital carrier hull** (`pennant_carrier`, `data/hulls.json` + `data/hull_templates.json`): 198 x 74 x 25 m twin-flight-pod carrier with an armored sensor prow, widened midbody citadel, port/starboard sealed hangar pods, and a flat transom stern. Measured frame 332 nodes / 687 edges / 125 panels; stock design installs 58 modules, derives 14 sealed compartments, and is fully routed (0 blocked links, 0 offline modules).
+- **Generator extension (opt-in, data-driven)**: `max_ring_edge_length` (subdivided cross-section rings and tiled caps/bulkheads), `pods` (secondary sealed shells with their own stations/panels/bulkheads/pylons/loadout), `routing_overrides`, and `loadout_x_overrides`. The four original hulls and both Argus stock designs generate byte-identical frames.
+- **New command parts**: `battle_bridge`, `executive_station`, `flight_ops` (all category `bridge`, buildable and player-placeable).
+- **Shipyard presentation**: per-hull `presentation` block - the carrier has no dry dock (fixture solver and retraction skipped, D no-ops) and widens the camera fit limits for a ~200 m hull.
+- **Arena capital spawn rules**: point-blank capital spawn layouts plus arena half-extent overrides, engaged only when a participating hull exceeds the length threshold.
+- **Tests**: carrier checks in `tests/smoke_test.gd` (frame budget, determinism, silhouette, pod sizing, command separation, routing, budget) and a new `tests/carrier_battle_scenario.tscn` (capital spawn separation, focus-fire telemetry, replay determinism) wired into `run.ps1 -Mode test`; `tests/carrier_stock_builder.gd` regenerates the stock design.
+- **Pod seam annotations (recorded, not built)**: pods may declare `seams` - bay doors on pod end stations (`sealed`, traffic parallel to the pod axis, for larger craft) and launch-tube positions on a pod flank (`perpendicular`, larger-craft tubes forward-most). They are validated and resolved onto frame nodes inside the generator; no door/tube parts and no launch, docking, or strike-craft behaviour were added.
+- **Pod schema hardening**: required/optional pod fields are validated with explicit defaults (station-only pylon indices must exist, a present pylon list must be non-empty, decks/overrides/loadout entries must be well formed, seam stations must exist, bay doors must sit on pod ends, the reserved `hull` shell id is rejected). A malformed pod now stops generation instead of misgenerating.
+- **Tests**: loadout contract (present/absent/empty/malformed), skeleton-bare and stock-fitted regressions, centralized/distributed/hybrid flight-ops variants plus shipyard placement in pods and central hull, `_insert_sorted` ordering determinism under the generator's insertion pattern, pod schema and pod seam checks.
+
+### Changed
+
+- **Generator loadout contract (one rule, no flags)**: `generate_blueprint()` treats a present `loadout` option as the complete module spec - `[]` means zero modules, pods included, and a non-empty list means exactly those modules - while an absent `loadout` resolves the hull template default (base loadout plus pod fittings) through one channel. The pod-always-mounting override is gone, so **Class Skeleton is bare for every hull** (the carrier skeleton now has 0 modules instead of 8 pod fittings) and a **Stock Ship** stays fully fitted. Malformed `loadout` values fail loudly.
+- **Stock flight ops is centralized**: the stock carrier's primary `flight_ops` console moved from the pods to the central hull citadel; pods retain a crew pool and two emergency vent hatches. Flight ops remains an ordinary player-placeable part, so distributed (a console per pod) and hybrid (central primary plus one pod backup) builds stay available; doctrine is documented in the README, not enforced by code. Stock design regenerated: 58 modules, 43 links, 14 compartments, fully routed (0 blocked links, 0 offline modules).
+
+### Fixed
+
+- **Capital arena half extents reach the simulation**: arena `half_x` / `half_z` overrides were applied to the battle screen's floor, border, and click clamps only. Ships read their bounds from the shared `combat.json` simulation block and clamp themselves every tick, so a hull staged at point-blank snapped back into the default 70 x 55 m box. `BattleScreen._apply_arena_bounds()` now writes the resolved extents into the simulation config before the world is built, which also covers wreckage and formation groups.
+- **Trial and scenario battles resolve the capital spawn rules**: `build_legacy_trial_config()` (shipyard Trial, `carrier_battle_scenario`) and `build_scenario_battle_config()` returned the raw arena, so a super-capital hull spawned on the small-hull layout. Both now pass their participating designs through `arena_for_records()` like fleet battles and Test Sortie already did.
+- **Per-hull camera limits no longer leak or reset the view**: `ShipyardCamera.apply_overrides()` used to mutate the shared settings, so a carrier's wide limits stayed for every later hull, and it re-ran `configure()`, which reset the preset to `hero`. Overrides are now layered on a stored base each time (an empty block restores it) and only re-apply limits, keeping preset, yaw/pitch/roll, and any active fit.
+- **Dry dock preference survives a hull without a dock**: `set_dry_dock_available(false)` cleared `dry_dock_enabled`, so returning to a dock hull left the rig hidden until the user toggled it, and `set_layer_state()` could re-show it on a hull that has none. The preference is now left alone while unavailable, the rig visibility and layer toggle report the effective state, and the dock is rebuilt when a hull that has one comes back.
+
+### Notes
+
+- No strike craft, launch, docking, pilot, or command-authority handoff mechanics. No balance retune. No RNG added to sim code. No palette/stylebox changes. Pod seams are recorded dataset only: no door or tube parts and no open/close or launch behaviour.
+- Deferred: structural region-fill tool (Phase C), inner-skin double hull, carrier mobility balance, bulkhead panel-tag indexing, data-file formatting churn, and the cosmetic capital arena border overhang (spawn point still inside the arena).
+
+
 ## [0.22.0] - 2026-12-30
 
 ### Added

@@ -810,6 +810,46 @@ static func extract_spawn_points(raw) -> Array[Vector3]:
 				result.append(Vector3(float((item as Array)[0]), 0.0, float((item as Array)[1])))
 	return result
 
+## Longest hull in a set of design records, used to decide whether an arena
+## needs its capital (point-blank) spawn layout.
+static func capital_length_for_records(records: Array) -> float:
+	var longest := 0.0
+	for raw_record in records:
+		if not (raw_record is Dictionary):
+			continue
+		var record: Dictionary = raw_record
+		var hull_id := str(record.get("hull_class", ""))
+		if hull_id.is_empty():
+			continue
+		var hull: Dictionary = Catalog.get_hull(hull_id)
+		var dimensions: Dictionary = hull.get("dimensions", {}) if hull.get("dimensions", {}) is Dictionary else {}
+		longest = maxf(longest, float(dimensions.get("length", 0.0)))
+	return longest
+
+## Returns a copy of the arena that uses its capital spawn layouts when any
+## participating hull is longer than the arena's capital threshold. Arenas
+## without capital rules (and every hull under the threshold) are untouched.
+static func arena_for_records(arena: Dictionary, records: Array) -> Dictionary:
+	if arena.is_empty():
+		return arena
+	var rules = arena.get("capital_spawn_rules", {})
+	if not (rules is Dictionary):
+		return arena
+	var threshold := float((rules as Dictionary).get("length_threshold", INF))
+	if capital_length_for_records(records) <= threshold:
+		return arena
+	var resolved: Dictionary = arena.duplicate(true)
+	var capital_layouts = (rules as Dictionary).get("spawn_layouts", {})
+	if capital_layouts is Dictionary:
+		resolved["spawn_layouts"] = (capital_layouts as Dictionary).duplicate(true)
+	var capital_test = (rules as Dictionary).get("test_sortie_spawn_layout", {})
+	if capital_test is Dictionary and not (capital_test as Dictionary).is_empty():
+		resolved["test_sortie_spawn_layout"] = (capital_test as Dictionary).duplicate(true)
+	resolved["half_x"] = float((rules as Dictionary).get("half_x", 0.0))
+	resolved["half_z"] = float((rules as Dictionary).get("half_z", 0.0))
+	resolved["capital"] = true
+	return resolved
+
 static func extract_spawn_layout(arena: Dictionary, mode_size: int) -> Dictionary:
 	var layouts = arena.get("spawn_layouts", {})
 	if not (layouts is Dictionary):
@@ -1600,11 +1640,15 @@ func build_battle_config(player_fleet_id: String, enemy_fleet_id: String, arena_
 		enemy_designs.append(enemy_record.duplicate(true))
 	remember_fleet(player_fleet_id)
 	remember_enemy_fleet(enemy_fleet_id)
+	var all_designs: Array = []
+	all_designs.append_array(player_designs)
+	all_designs.append_array(enemy_designs)
+	var resolved_arena: Dictionary = arena_for_records(get_arena(resolved_arena_id), all_designs)
 	return {
 		"ok": true,
 		"mode_size": player_slots,
 		"arena_id": resolved_arena_id,
-		"arena": get_arena(resolved_arena_id),
+		"arena": resolved_arena,
 		"player_fleet_id": player_fleet_id,
 		"player_fleet_name": str(player_fleet.get("name", "Player Fleet")),
 		"enemy_fleet_id": enemy_fleet_id,
@@ -1620,7 +1664,7 @@ func build_scenario_battle_config(scenario_id: String) -> Dictionary:
 	var enemy_record := get_design_record("stock_bastion_frigate")
 	if player_record.is_empty() or enemy_record.is_empty():
 		return {"ok": false, "error": "Scenario stock designs are unavailable."}
-	var arena: Dictionary = get_arena("default_arena")
+	var arena: Dictionary = arena_for_records(get_arena("default_arena"), [player_record, enemy_record])
 	var combat: Dictionary = Catalog.get_combat_config()
 	var dc = combat.get("damage_control_sim", null)
 	if not (dc is Dictionary):
@@ -1693,11 +1737,17 @@ func build_legacy_trial_config(design: ShipDesign) -> Dictionary:
 		player_slots.append(player_record.duplicate(true))
 		enemy_slots.append(stock_enemy.duplicate(true))
 	var arena_id := get_default_arena_id()
+	# A trial stages the submitted design against stock designs, so it resolves
+	# the arena's capital spawn rules exactly like a fleet battle does; otherwise
+	# a super-capital hull spawns inside the small-hull layout.
+	var trial_designs: Array = []
+	trial_designs.append_array(player_slots)
+	trial_designs.append_array(enemy_slots)
 	return {
 		"ok": true,
 		"mode_size": mode_size,
 		"arena_id": arena_id,
-		"arena": get_arena(arena_id),
+		"arena": arena_for_records(get_arena(arena_id), trial_designs),
 		"player_fleet_id": "",
 		"player_fleet_name": "%s Trial" % design.name,
 		"enemy_fleet_id": "",
@@ -1708,6 +1758,18 @@ func build_legacy_trial_config(design: ShipDesign) -> Dictionary:
 		"enemy_summary": {},
 		"legacy_trial": true,
 		"return_target": "shipyard"
+	}
+
+static func extract_test_sortie_spawn_layout(arena: Dictionary) -> Dictionary:
+	var raw_layout = arena.get("test_sortie_spawn_layout", {})
+	if not (raw_layout is Dictionary):
+		return {}
+	var layout: Dictionary = raw_layout
+	return {
+		"blue": extract_spawn_points(layout.get("blue", [])),
+		"red": extract_spawn_points(layout.get("red", [])),
+		"blue_yaw_deg": float(arena.get("blue_yaw_deg", 0.0)),
+		"red_yaw_deg": float(arena.get("red_yaw_deg", 180.0))
 	}
 
 func get_test_sortie_spawn_layout(arena_id: String = "") -> Dictionary:
@@ -1776,7 +1838,8 @@ func build_test_sortie_config(player_design_id: String, enemy_design_id: String,
 				]
 			}
 	var resolved_arena_id := arena_id if not arena_id.is_empty() else get_default_arena_id()
-	var spawn_layout := get_test_sortie_spawn_layout(resolved_arena_id)
+	var sortie_arena: Dictionary = arena_for_records(get_arena(resolved_arena_id), [player_record, enemy_record])
+	var spawn_layout := extract_test_sortie_spawn_layout(sortie_arena)
 	if (spawn_layout.get("blue", []) as Array).is_empty() or (spawn_layout.get("red", []) as Array).is_empty():
 		return {"ok": false, "error": "Arena '%s' has no Test Sortie spawn layout." % resolved_arena_id}
 	remember_design(player_design_id)
@@ -1785,7 +1848,7 @@ func build_test_sortie_config(player_design_id: String, enemy_design_id: String,
 		"ok": true,
 		"mode_size": 1,
 		"arena_id": resolved_arena_id,
-		"arena": get_arena(resolved_arena_id),
+		"arena": sortie_arena,
 		"spawn_layout": spawn_layout,
 		"player_fleet_id": "",
 		"player_fleet_name": str(player_record.get("name", "Player Design")),

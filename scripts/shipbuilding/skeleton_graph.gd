@@ -73,8 +73,7 @@ func add_node(position: Vector3, node_id: String = "") -> Dictionary:
 	if has_node(node_id):
 		return {}
 	var node := _make_node(node_id, snapped)
-	nodes.append(node)
-	sort_graph()
+	_insert_sorted(nodes, node)
 	return node
 
 func add_node_exact(position: Vector3, node_id: String = "") -> Dictionary:
@@ -90,8 +89,7 @@ func add_node_exact(position: Vector3, node_id: String = "") -> Dictionary:
 	if has_node(node_id):
 		return {}
 	var node := _make_node(node_id, snapped)
-	nodes.append(node)
-	sort_graph()
+	_insert_sorted(nodes, node)
 	return node
 
 func add_edge(node_a: String, node_b: String, material_id: String, girder_type: String, edge_id: String = "") -> Dictionary:
@@ -116,8 +114,7 @@ func add_edge(node_a: String, node_b: String, material_id: String, girder_type: 
 		"girder_type": girder_type,
 		"section_rating": float(effective.get("strength_rating", 0.0))
 	}
-	edges.append(edge)
-	sort_graph()
+	_insert_sorted(edges, edge)
 	return edge
 
 func add_panel(edge_id: String, face: String, material_id: String, thickness: float, panel_id: String = "") -> Dictionary:
@@ -145,8 +142,7 @@ func add_panel(edge_id: String, face: String, material_id: String, thickness: fl
 		"material": material_id,
 		"thickness": clamped_thickness
 	}
-	panels.append(panel)
-	sort_graph()
+	_insert_sorted(panels, panel)
 	return panel
 
 func add_module(node_id: String, component_id: String, normal: Vector3 = Vector3.ZERO, module_id: String = "") -> Dictionary:
@@ -292,12 +288,40 @@ func delete_module(module_id: String) -> bool:
 			return true
 	return false
 
+func _insert_sorted(records: Array[Dictionary], record: Dictionary) -> void:
+	var record_id := str(record.get("id", ""))
+	var low := 0
+	var high := records.size()
+	while low < high:
+		var middle := (low + high) >> 1
+		if str((records[middle] as Dictionary).get("id", "")) < record_id:
+			low = middle + 1
+		else:
+			high = middle
+	records.insert(low, record)
+
+func _already_sorted(records: Array[Dictionary]) -> bool:
+	var previous := ""
+	for record in records:
+		var record_id := str(record.get("id", ""))
+		if record_id < previous:
+			return false
+		previous = record_id
+	return true
+
+## Records stay sorted by id as they are added (ids are unique), so the
+## explicit sort only pays for arrays something appended to out of band.
 func sort_graph() -> void:
-	nodes.sort_custom(func(first, second): return str(first.get("id", "")) < str(second.get("id", "")))
-	edges.sort_custom(func(first, second): return str(first.get("id", "")) < str(second.get("id", "")))
-	panels.sort_custom(func(first, second): return str(first.get("id", "")) < str(second.get("id", "")))
-	modules.sort_custom(func(first, second): return str(first.get("id", "")) < str(second.get("id", "")))
-	links.sort_custom(func(first, second): return str(first.get("id", "")) < str(second.get("id", "")))
+	if not _already_sorted(nodes):
+		nodes.sort_custom(func(first, second): return str(first.get("id", "")) < str(second.get("id", "")))
+	if not _already_sorted(edges):
+		edges.sort_custom(func(first, second): return str(first.get("id", "")) < str(second.get("id", "")))
+	if not _already_sorted(panels):
+		panels.sort_custom(func(first, second): return str(first.get("id", "")) < str(second.get("id", "")))
+	if not _already_sorted(modules):
+		modules.sort_custom(func(first, second): return str(first.get("id", "")) < str(second.get("id", "")))
+	if not _already_sorted(links):
+		links.sort_custom(func(first, second): return str(first.get("id", "")) < str(second.get("id", "")))
 
 func has_node(node_id: String) -> bool:
 	for node in nodes:

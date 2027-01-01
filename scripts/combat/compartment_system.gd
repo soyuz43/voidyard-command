@@ -463,17 +463,23 @@ static func _bounds_for(state: Dictionary, panels: Array[Dictionary]) -> AABB:
 static func _build_grid(state: Dictionary, panels: Array[Dictionary], pressure_cfg: Dictionary) -> Dictionary:
 	var bounds := _bounds_for(state, panels)
 	var requested_size := maxf(float(pressure_cfg.get("cell_size", 1.0)), 0.1)
-	var margin := maxf(float(pressure_cfg.get("bounds_margin", 1.0)), 0.0) * requested_size
-	var min_point := bounds.position - Vector3.ONE * margin
-	var max_point := bounds.position + bounds.size + Vector3.ONE * margin
+	var margin_factor := maxf(float(pressure_cfg.get("bounds_margin", 1.0)), 0.0)
 	var max_cells := maxi(int(pressure_cfg.get("max_cells", 4096)), 1)
 	var cell_size := requested_size
+	var min_point := bounds.position
+	var max_point := bounds.position + bounds.size
 	var nx := 1
 	var ny := 1
 	var nz := 1
 	var guard := 0
 	while guard < 64:
 		guard += 1
+		# The margin scales with the cell size actually used, so a hull that
+		# forces a coarser grid still keeps one full exterior layer around the
+		# shell. Hulls that keep the requested cell size are unchanged.
+		var margin := margin_factor * cell_size
+		min_point = bounds.position - Vector3.ONE * margin
+		max_point = bounds.position + bounds.size + Vector3.ONE * margin
 		var span := max_point - min_point
 		nx = maxi(int(ceil(span.x / cell_size)), 1)
 		ny = maxi(int(ceil(span.y / cell_size)), 1)

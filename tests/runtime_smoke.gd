@@ -50,8 +50,8 @@ func _run() -> void:
 	await get_tree().process_frame
 	await get_tree().process_frame
 	_check(main._current_screen != null and main._current_screen.has_method("_on_battle_pressed"), "Main opens the shipyard.")
-	_check(Catalog.hull_order.size() == 4, "Catalog autoload loaded four hulls.")
-	_check(Catalog.components.size() == 32, "Catalog autoload loaded thirty-two modules.")
+	_check(Catalog.hull_order.size() == 5, "Catalog autoload loaded five hulls.")
+	_check(Catalog.components.size() == 35, "Catalog autoload loaded thirty-five modules.")
 	var shipyard = main._current_screen
 	_check(shipyard._design != null, "Shipyard selects a starting design.")
 	shipyard._select_hull("bastion_frigate")
@@ -566,8 +566,131 @@ func _run() -> void:
 	_run_seal_unseal_runtime_checks()
 	await _run_test_loop_runtime_checks(main)
 	await _run_workspace_runtime_checks(main)
+	await _run_hull_presentation_runtime_checks(main)
+	await _run_loadout_contract_runtime_checks(main)
 
 	_finish()
+
+## The loadout contract through the real UI: a class skeleton is bare for every
+## hull (pods included), and flight ops is a player decision - a console can be
+## placed in a pod or in the central hull, so distributed and hybrid builds are
+## reachable even though the stock design centralizes the primary console.
+func _run_loadout_contract_runtime_checks(main) -> void:
+	get_tree().paused = false
+	main._show_shipyard()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var shipyard = main._current_screen
+	var editor: ShipyardEditor = shipyard._editor
+	if editor == null:
+		_check(false, "Shipyard exposes an editor for loadout contract checks.")
+		return
+	var budget: Dictionary = Catalog.shipbuilding.get("hull_budgets", {}).get("pennant_carrier", {})
+	shipyard._create_new_skeleton("pennant_carrier")
+	await get_tree().process_frame
+	_check(
+		shipyard._design != null and str(shipyard._design.hull_id) == "pennant_carrier"
+		and shipyard._design.modules.is_empty() and shipyard._design.links.is_empty()
+		and shipyard._design.nodes.size() == int(budget.get("max_nodes", -1))
+		and shipyard._design.edges.size() == int(budget.get("max_edges", -1))
+		and not editor.read_only,
+		"Carrier class skeleton starts bare through the shipyard: the full measured frame with zero modules, pods included."
+	)
+
+	var port_pod_node := ""
+	var starboard_pod_node := ""
+	var central_node := ""
+	for raw_node in editor._graph.nodes:
+		var node_id := str((raw_node as Dictionary).get("id", ""))
+		if node_id.begins_with("port_pod_f") and node_id.ends_with("_keel") and port_pod_node.is_empty():
+			port_pod_node = node_id
+		elif node_id.begins_with("stbd_pod_f") and node_id.ends_with("_keel") and starboard_pod_node.is_empty():
+			starboard_pod_node = node_id
+		elif node_id.begins_with("frame_") and node_id.ends_with("_rack_stbd") and central_node.is_empty():
+			central_node = node_id
+	var flight_part: PartDefinition = Catalog.get_part_definition("module:flight_ops")
+	var placements: Array[PlacementResult] = []
+	for host_node_id in [port_pod_node, starboard_pod_node, central_node]:
+		placements.append(editor.commit_placement_context(flight_part, {
+			"action": "add_module",
+			"node_id": host_node_id,
+			"component_id": "flight_ops",
+			"normal": "+x"
+		}))
+	var all_placed := not port_pod_node.is_empty() and not starboard_pod_node.is_empty() and not central_node.is_empty()
+	for result in placements:
+		if not result.ok:
+			all_placed = false
+	var flight_ops_ids: Array[String] = []
+	for raw_module in editor._graph.modules:
+		if str((raw_module as Dictionary).get("type", "")) == "flight_ops":
+			flight_ops_ids.append(str((raw_module as Dictionary).get("host_id", "")))
+	_check(
+		all_placed and placements.size() == 3 and flight_ops_ids.size() == 3
+		and flight_ops_ids.has(port_pod_node) and flight_ops_ids.has(starboard_pod_node)
+		and flight_ops_ids.has(central_node),
+		"Flight-ops consoles accept placement in both pods and in the central hull, so distributed and hybrid builds are reachable."
+	)
+
+## Per-hull presentation must be scoped to the hull that declares it: camera
+## limits revert to the shared dock settings on the next hull, applying them
+## leaves the current view alone, and a hull without a dock must not consume the
+## user's dock preference.
+func _run_hull_presentation_runtime_checks(main) -> void:
+	get_tree().paused = false
+	main._show_shipyard()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var shipyard = main._current_screen
+	var editor: ShipyardEditor = shipyard._editor
+	if editor == null or editor._camera == null:
+		_check(false, "Shipyard exposes an editor and camera for hull presentation checks.")
+		return
+	var camera = editor._camera
+	var dock_camera: Dictionary = DryDockBuilderScript.config_dictionary(DryDockBuilderScript.load_config(), "camera", "dry_dock")
+	var dock_max_distance := float(dock_camera.get("max_distance", 0.0))
+	var dock_max_ortho := float(dock_camera.get("max_ortho_size", 0.0))
+	var carrier: Dictionary = Catalog.get_hull("pennant_carrier")
+	var carrier_presentation: Dictionary = carrier.get("presentation", {}) if carrier.get("presentation", {}) is Dictionary else {}
+	var carrier_camera: Dictionary = carrier_presentation.get("camera", {}) if carrier_presentation.get("camera", {}) is Dictionary else {}
+	var previous_preset: String = str(camera.preset)
+	var previous_roll: float = float(camera.roll)
+	var previous_dock: bool = editor.dry_dock_enabled
+
+	# A dock hull first, with the dock on, so the preference is observable.
+	editor.apply_hull_presentation({})
+	editor.set_dry_dock_enabled(true)
+	editor.set_camera_preset("side")
+	editor.apply_hull_presentation(carrier)
+	_check(
+		absf(float(camera._max_distance()) - float(carrier_camera.get("max_distance", 0.0))) < 0.001
+		and absf(float(camera._max_ortho_size()) - float(carrier_camera.get("max_ortho_size", 0.0))) < 0.001,
+		"Carrier presentation widens the shipyard camera limits."
+	)
+	_check(str(camera.preset) == "side", "Applying hull presentation keeps the active camera preset.")
+	_check(
+		not editor.is_dry_dock_available() and not editor.is_dry_dock_enabled()
+		and editor._dry_dock_host != null and not editor._dry_dock_host.visible,
+		"Carrier hull stages without a dry dock rig."
+	)
+	_check(editor.dry_dock_enabled, "Dry dock preference is kept while the hull has no dock.")
+
+	editor.apply_hull_presentation({})
+	_check(
+		editor.is_dry_dock_available() and editor.is_dry_dock_enabled()
+		and editor._dry_dock_host != null and editor._dry_dock_host.visible,
+		"Returning to a dock hull restores the dock the user had enabled."
+	)
+	_check(
+		absf(float(camera._max_distance()) - dock_max_distance) < 0.001
+		and absf(float(camera._max_ortho_size()) - dock_max_ortho) < 0.001,
+		"Carrier camera overrides do not leak into the next hull."
+	)
+
+	editor.set_dry_dock_enabled(previous_dock)
+	editor.set_camera_preset(previous_preset)
+	camera.set_roll(previous_roll)
+	shipyard._sync_dry_dock_button()
 
 func _rt_mouse_button(editor: ShipyardEditor, button_index: int, pressed: bool, position: Vector2, shift: bool = false, alt: bool = false, ctrl: bool = false) -> void:
 	var event := InputEventMouseButton.new()
@@ -2168,8 +2291,8 @@ func _run_test_sortie_routing_checks(main, player_id: String, enemy_id: String, 
 	_check(
 		enemy_ids.has("stock_kestrel_corvette") and enemy_ids.has("stock_bastion_frigate")
 		and enemy_ids.has("stock_leviathan_destroyer") and enemy_ids.has("stock_argus_carrier")
-		and enemy_ids.has("stock_argus_siege") and enemy_ids.has("dummy")
-		and enemy_options.size() == 6 and stock_options_ok,
+		and enemy_ids.has("stock_argus_siege") and enemy_ids.has("stock_pennant_carrier") and enemy_ids.has("dummy")
+		and enemy_options.size() == 7 and stock_options_ok,
 		"Test Sortie enemy list offers every stock design plus a passive Dummy Target."
 	)
 	var rejected_user_enemy: Dictionary = RosterStore.build_test_sortie_config(player_id, player_id)
@@ -3707,14 +3830,14 @@ func _run_seal_unseal_runtime_checks() -> void:
 		"Seal then unseal restores gas exchange links and crew/DC transit routing through the section.")
 
 func _run_hull_generator_runtime_checks() -> void:
-	var hull_ids := ["kestrel_corvette", "bastion_frigate", "leviathan_destroyer", "argus_dreadnought"]
+	var hull_ids := ["kestrel_corvette", "bastion_frigate", "leviathan_destroyer", "argus_dreadnought", "pennant_carrier"]
 	var templates: Dictionary = HullTemplateGeneratorScript.load_templates(Catalog.shipbuilding)
 	var parsed_file = JSON.parse_string(FileAccess.get_file_as_string(HullTemplateGeneratorScript.TEMPLATES_PATH))
 	_check(
 		typeof(parsed_file) == TYPE_DICTIONARY
 		and int((parsed_file as Dictionary).get("schema_version", 0)) == HullTemplateGeneratorScript.SCHEMA_VERSION
 		and templates.size() == hull_ids.size(),
-		"Hull templates load at the supported schema version with all four stock hulls."
+		"Hull templates load at the supported schema version with all five stock hulls."
 	)
 	var required_fields: Array[String] = []
 	for raw_required in HullTemplateGeneratorScript.TEMPLATE_FIELDS:
@@ -3793,10 +3916,12 @@ func _run_hull_generator_runtime_checks() -> void:
 		var geometry_validation: Dictionary = HullTemplateGeneratorScript.validate_blueprint_geometry(first, template, Catalog.components, Catalog.shipbuilding)
 		var shell_validation: Dictionary = geometry_validation.get("shell", {})
 		var module_validation: Dictionary = geometry_validation.get("modules", {})
+		var template_pods: Array = template.get("pods", []) if template.get("pods", []) is Array else []
 		_check(
 			bool(geometry_validation.get("valid", false))
-			and actual_shell_panels == expected_shell_panels
-			and int(shell_validation.get("covered_intervals", 0)) == expected_shell_panels
+			and actual_shell_panels == int(shell_validation.get("shell_panels", -1))
+			and (not template_pods.is_empty() or actual_shell_panels == expected_shell_panels)
+			and int(shell_validation.get("covered_intervals", 0)) >= expected_shell_panels
 			and int(shell_validation.get("closed_sections", 0)) >= 3
 			and int(shell_validation.get("internal_rails", 0)) >= maxi(station_count - 1, 2)
 			and int(shell_validation.get("rack_rails", 0)) >= 2,
@@ -3817,13 +3942,35 @@ func _run_hull_generator_runtime_checks() -> void:
 		var hull_center_x := (float(station_positions[0]) + float(station_positions[station_positions.size() - 1])) * 0.5
 		var combat_hull_center := PanelSystemScript.graph_to_combat_vector(Vector3(hull_center_x, 0.0, 0.0))
 		var compiled_normals_outward := not panel_metrics.is_empty()
+		# A hull with pods is several closed shells, so outwardness is measured
+		# against the centre of the shell the panel belongs to.
+		var max_width_scale := 0.0
+		for raw_section in template.get("cross_sections", []):
+			max_width_scale = maxf(max_width_scale, float((raw_section as Dictionary).get("width_scale", 1.0)))
+		var main_half_width := float(template.get("shell_half_width", 0.0)) * max_width_scale
+		var shell_centers: Array[Vector3] = [combat_hull_center]
+		var shell_extents: Array[float] = [main_half_width + 0.5]
+		for raw_pod in template_pods:
+			var pod: Dictionary = raw_pod
+			var pod_half_width := float(pod.get("half_width", 0.0))
+			var pod_z := float(int(pod.get("side", 1))) * (main_half_width + float(pod.get("gap", 0.0)) + pod_half_width)
+			shell_centers.append(PanelSystemScript.graph_to_combat_vector(Vector3(hull_center_x, 0.0, pod_z)))
+			shell_extents.append(pod_half_width + 0.5)
 		for raw_panel in first.get("panels", []):
 			if not (raw_panel is Dictionary) or not bool((raw_panel as Dictionary).get("shell", false)):
 				continue
 			var metric: Dictionary = panel_metrics.get(str((raw_panel as Dictionary).get("id", "")), {})
 			var normal: Vector3 = metric.get("normal", Vector3.ZERO)
 			var center: Vector3 = metric.get("center", Vector3.ZERO)
-			if metric.is_empty() or normal.length_squared() <= 0.000001 or normal.dot(center - combat_hull_center) <= 0.0:
+			if metric.is_empty() or normal.length_squared() <= 0.000001:
+				compiled_normals_outward = false
+				continue
+			var shell_center := combat_hull_center
+			for shell_index in range(shell_centers.size()):
+				if absf(center.x - (shell_centers[shell_index] as Vector3).x) <= float(shell_extents[shell_index]):
+					shell_center = shell_centers[shell_index]
+					break
+			if normal.dot(center - shell_center) <= 0.0:
 				compiled_normals_outward = false
 		_check(
 			compiled_normals_outward,
@@ -4382,7 +4529,7 @@ func _run_shipyard_foundation_runtime_checks(shipyard, editor: ShipyardEditor) -
 	var undo_before := editor._command_stack.undo_depth()
 
 	var catalog_entries: Array[PartDefinition] = Catalog.get_part_definitions(false)
-	var tray_keys_ok: bool = shipyard._parts_tray_buttons.size() == catalog_entries.size() and catalog_entries.size() == 38
+	var tray_keys_ok: bool = shipyard._parts_tray_buttons.size() == catalog_entries.size() and catalog_entries.size() == 41
 	var catalog_selection_ok := true
 	var selection_cancel_ok := true
 	var catalog_errors: Array[String] = []
