@@ -19,6 +19,7 @@ const PressureSystemScript = preload("res://scripts/combat/pressure_system.gd")
 const FuelSystemScript = preload("res://scripts/combat/fuel_system.gd")
 const CompartmentSystemScript = preload("res://scripts/combat/compartment_system.gd")
 const ShipyardBindingsScript = preload("res://scripts/shipbuilding/binding_table.gd")
+const Battle3DRuntimeChecks = preload("res://tests/battle3d_runtime_checks.gd")
 const WorkspaceStateScript = preload("res://scripts/shipbuilding/workspace_state.gd")
 const DamageControlFixtureScript = preload("res://tests/damage_control_fixture.gd")
 const DamageControlSystemScript = preload("res://scripts/combat/damage_control_system.gd")
@@ -580,6 +581,7 @@ func _run() -> void:
 	await _run_tactical_scenarios(main, trial_design)
 
 	await _run_capital_scale_runtime_checks(main)
+	await Battle3DRuntimeChecks.run(main, Callable(self, "_check"))
 	await _run_roster_runtime_checks(main)
 	await _run_resource_network_runtime_checks(main)
 	await _run_view_mode_runtime_checks(main)
@@ -5863,8 +5865,9 @@ func _run_capital_scale_runtime_checks(main) -> void:
 		and absf(float(arena.get("engagement_scale", 0.0)) - scale) < 0.001
 		and absf(float(arena.get("half_x", 0.0)) - float(rules.get("half_x", 0.0)) * scale) < 0.001
 		and absf(float(arena.get("half_z", 0.0)) - float(rules.get("half_z", 0.0)) * scale) < 0.001
-		and absf(float(arena.get("half_y", -1.0))) < 0.001,
-		"Capital arena resolution applies the engagement transform and keeps half_y=0 planar."
+		and absf(float(arena.get("half_y", -1.0)) - float(rules.get("half_y", 0.0)) * scale) < 0.001
+		and float(arena.get("half_y", 0.0)) > 0.0,
+		"Capital arena resolution applies the engagement transform to half_x, half_z, and real half_y."
 	)
 	main._show_battle_config({
 		"ok": true, "mode_size": 1, "arena_id": "default_arena", "arena": arena,
@@ -5891,9 +5894,9 @@ func _run_capital_scale_runtime_checks(main) -> void:
 	_check(
 		player.global_position.distance_to(expected_blue) < 5.0 and enemy.global_position.distance_to(expected_red) < 5.0
 		and absf(player._arena_half_x - float(rules.get("half_x", 0.0)) * scale) < 0.001
-		and absf(player._arena_half_y) < 0.001
+		and absf(player._arena_half_y - float(rules.get("half_y", 0.0)) * scale) < 0.001
 		and absf(player.global_position.y) < 0.001 and absf(enemy.global_position.y) < 0.001,
-		"Scaled capital spawn separations reach the ships; movement stays on the y=0 plane (p=%s e=%s expected=%s/%s half=%s/%s y=%s/%s)." % [
+		"Scaled capital spawn separations and real half_y reach the ships while reference-plane spawns stay at y=0 (p=%s e=%s expected=%s/%s half=%s/%s y=%s/%s)." % [
 			str(player.global_position), str(enemy.global_position), str(expected_blue), str(expected_red),
 			str(player._arena_half_x), str(player._arena_half_y), str(player.global_position.y), str(enemy.global_position.y)]
 	)
@@ -5951,7 +5954,7 @@ func _run_capital_scale_runtime_checks(main) -> void:
 	_check(
 		shots > 0 and player.global_position.distance_to(start_pos) > 0.5
 		and absf(player.global_position.y) < 0.001 and absf(enemy.global_position.y) < 0.001,
-		"Capital ships maneuver and fire inside the km-scale engagement while staying planar."
+		"Capital ships maneuver and fire inside the km-scale engagement while planar orders stay on the y=0 reference plane."
 	)
 	await _run_capital_missile_flight_check(battle, player, enemy, scale)
 	_run_capital_steering_arrow_check(battle, player, scale, base_combat)
@@ -6217,11 +6220,13 @@ func _run_capital_deploy_preview_checks(main, scale: float, rules: Dictionary) -
 		and absf(float(preview.arena.get("engagement_scale", 0.0)) - scale) < 0.001
 		and absf(float(bounds_a.get("half_x", 0.0)) - expected_half_x) < 0.001
 		and absf(float(bounds_a.get("half_z", 0.0)) - expected_half_z) < 0.001
-		and absf(float(bounds_a.get("half_y", -1.0))) < 0.001
+		and absf(float(bounds_a.get("half_y", -1.0)) - float(rules.get("half_y", 0.0)) * scale) < 0.001
+		and float(bounds_a.get("half_y", 0.0)) > 0.0
 		and _preview_layout_matches(preview, resolved_a, 2)
+		and preview.get_slab_depth_pixels(200.0, float(bounds_a.get("half_y", 0.0)), float(bounds_a.get("half_z", 1000.0))) > 0.0
 		and preview.get_slab_depth_pixels(200.0, 0.0, float(bounds_a.get("half_z", 1000.0))) < 0.001,
-		"DeployScreen shows resolved capital bounds (%.0f x %.0f) and scaled layout when a Pennant fleet is selected (half_y=0 planar)." % [
-			float(bounds_a.get("half_x", 0.0)), float(bounds_a.get("half_z", 0.0))]
+		"DeployScreen shows resolved capital bounds (%.0f x %.0f, real half_y=%.0f) and slab elevation strip for Pennant fleets." % [
+			float(bounds_a.get("half_x", 0.0)), float(bounds_a.get("half_z", 0.0)), float(bounds_a.get("half_y", 0.0))]
 	)
 
 	# Switch player picker to a small fleet via the real callback: preview returns to k=1.

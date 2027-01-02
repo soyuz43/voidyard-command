@@ -126,7 +126,7 @@
         "length_threshold": 60.0,
         "engagement_scale": 10.0,
         "half_x": 340.0,
-        "half_y": 0.0,
+        "half_y": 100.0,
         "half_z": 200.0,
         "spawn_layouts": {
           "1": {

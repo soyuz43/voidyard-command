@@ -36,7 +36,7 @@ func set_stance(next_stance: String, reason: String = "command") -> bool:
 	return changed
 
 func set_guard_anchor(point: Vector3) -> void:
-	guard_anchor = Vector3(point.x, 0.0, point.z)
+	guard_anchor = Vector3(point.x, point.y, point.z)
 
 func on_damaged(attacker) -> void:
 	if attacker == null or not is_instance_valid(attacker):

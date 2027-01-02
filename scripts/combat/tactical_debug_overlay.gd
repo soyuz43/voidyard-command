@@ -39,6 +39,16 @@ var _compartment_debug_state: Dictionary = {
 }
 var _module_labels_root: Node3D
 var _module_label_signature: String = ""
+var _y_labels_root: Node3D = null
+var _y_label_pool: Array[Label3D] = []
+var _debug_3d_state: Dictionary = {
+	"altitude_discs": 0,
+	"drop_lines": 0,
+	"y_readouts": [],
+	"y_labels_visible": 0,
+	"formation_markers": 0,
+	"steering_vertical_vectors": 0
+}
 var _module_debug_state: Dictionary = {
 	"modules": 0,
 	"bars": 0,
@@ -96,6 +106,9 @@ func refresh() -> void:
 	var debug_lines: Array = []
 	var order_lines: Array = []
 	var selected: Array = []
+	_debug_3d_state["steering_vertical_vectors"] = 0
+	_debug_3d_state["drop_lines"] = 0
+	_debug_3d_state["formation_markers"] = 0
 	if _battle != null and _battle.has_method("get_selected_ships"):
 		selected = _battle.get_selected_ships()
 	for ship in selected:
@@ -112,11 +125,19 @@ func refresh() -> void:
 			_append_ship_debug(debug_lines, ship)
 			if not selected.has(ship):
 				_append_order_queue(order_lines, ship)
+		_append_altitude_debug(debug_lines)
 		_append_structural_debug(debug_lines)
 		_append_module_debug(debug_lines)
 		_append_compartment_debug(debug_lines)
 		_append_detached_sections(debug_lines)
 	else:
+		_hide_altitude_labels()
+		# Keep drop_lines from selected ships' waypoints (computed above even with F3 off).
+		_debug_3d_state["altitude_discs"] = 0
+		_debug_3d_state["y_readouts"] = []
+		_debug_3d_state["y_labels_visible"] = 0
+		_debug_3d_state["formation_markers"] = 0
+		_debug_3d_state["steering_vertical_vectors"] = 0
 		_hide_compartment_visuals()
 		_hide_module_visuals()
 	_commit(_debug_instance, _debug_mesh, debug_lines)
@@ -198,14 +219,17 @@ func _append_ship_debug(lines: Array, ship: ShipController) -> void:
 	var steering_scale := float(_debug_config.get("steering_vector_scale", 0.0))
 	var direction_scale := float(_debug_config.get("steering_direction_scale", steering_scale))
 	if ship.steering != null:
+		# Full 3D steering vectors (y = 0 at planar inputs, so planar arrows are unchanged).
 		if steering_scale > 0.0:
-			_arrow(lines, origin, origin + _flat(ship.steering.last_desired_velocity) * steering_scale, PaletteData.color("fx.steering.desired"))
-			_arrow(lines, origin, origin + _flat(ship.steering.last_velocity) * steering_scale, PaletteData.color("fx.steering.velocity"))
+			_arrow(lines, origin, origin + ship.steering.last_desired_velocity * steering_scale, PaletteData.color("fx.steering.desired"))
+			_arrow(lines, origin, origin + ship.steering.last_velocity * steering_scale, PaletteData.color("fx.steering.velocity"))
+			if absf(ship.steering.last_desired_velocity.y) > 0.01 or absf(ship.steering.last_velocity.y) > 0.01:
+				_debug_3d_state["steering_vertical_vectors"] = int(_debug_3d_state.get("steering_vertical_vectors", 0)) + 1
 		if direction_scale > 0.0:
-			_arrow(lines, origin, origin + _flat(ship.steering.last_separation) * direction_scale, PaletteData.color("fx.steering.separation"))
-			_arrow(lines, origin, origin + _flat(ship.steering.last_cohesion) * direction_scale, PaletteData.color("fx.steering.cohesion"))
-			_arrow(lines, origin, origin + _flat(ship.steering.last_alignment) * direction_scale, PaletteData.color("fx.steering.alignment"))
-			_arrow(lines, origin, origin + _flat(ship.steering.last_avoidance) * direction_scale, PaletteData.color("fx.steering.avoidance"))
+			_arrow(lines, origin, origin + ship.steering.last_separation * direction_scale, PaletteData.color("fx.steering.separation"))
+			_arrow(lines, origin, origin + ship.steering.last_cohesion * direction_scale, PaletteData.color("fx.steering.cohesion"))
+			_arrow(lines, origin, origin + ship.steering.last_alignment * direction_scale, PaletteData.color("fx.steering.alignment"))
+			_arrow(lines, origin, origin + ship.steering.last_avoidance * direction_scale, PaletteData.color("fx.steering.avoidance"))
 
 func _append_structural_debug(lines: Array) -> void:
 	for node in get_tree().get_nodes_in_group("combat_ships"):
@@ -758,6 +782,14 @@ func _append_order_queue(lines: Array, ship: ShipController) -> void:
 				color = PaletteData.color("fx.hull")
 		_line(lines, previous, point, PaletteData.with_alpha(color, 0.85))
 		_diamond(lines, point, marker_radius, color)
+		var raw_waypoint_pos = waypoint.get("position", ship.global_position)
+		if raw_waypoint_pos is Vector3 and absf((raw_waypoint_pos as Vector3).y) > 0.001:
+			# Drop-line from 3D waypoint down to the reference plane (y = 0).
+			var wp: Vector3 = raw_waypoint_pos
+			var plane_point := Vector3(wp.x, 0.0, wp.z)
+			_line(lines, point, plane_point, PaletteData.with_alpha(color, 0.4))
+			_diamond(lines, plane_point, marker_radius * 0.6, PaletteData.with_alpha(color, 0.4))
+			_debug_3d_state["drop_lines"] = int(_debug_3d_state.get("drop_lines", 0)) + 1
 		previous = point
 
 func _append_formations(lines: Array) -> void:
@@ -770,18 +802,26 @@ func _append_formations(lines: Array) -> void:
 			continue
 		var offsets: Array = group.get_slot_offsets()
 		for index in range(offsets.size()):
-			var target: Vector3 = group.slot_target(index) + Vector3.UP * 0.45
+			var slot_pos: Vector3 = group.slot_target(index)
+			var target: Vector3 = slot_pos + Vector3.UP * 0.45
 			_diamond(lines, target, radius, PaletteData.color("fx.route"))
+			if absf(slot_pos.y) > 0.001:
+				_line(lines, target, Vector3(slot_pos.x, 0.0, slot_pos.z), PaletteData.with_alpha(PaletteData.color("fx.route"), 0.3))
+				_debug_3d_state["formation_markers"] = int(_debug_3d_state.get("formation_markers", 0)) + 1
 		var anchor: Vector3 = group.anchor + Vector3.UP * 0.35
 		var destination: Vector3 = group.destination + Vector3.UP * 0.35
 		_line(lines, anchor, destination, PaletteData.with_alpha(PaletteData.color("fx.route"), 0.45))
+		if absf(group.anchor.y) > 0.001 or absf(group.destination.y) > 0.001:
+			_diamond(lines, destination, radius * 1.35, PaletteData.color("ui.accent"))
+			_line(lines, destination, Vector3(group.destination.x, 0.0, group.destination.z), PaletteData.with_alpha(PaletteData.color("ui.accent"), 0.35))
 
 func _append_obstacles(lines: Array) -> void:
 	if _battle == null or not _battle.has_method("get_obstacles"):
 		return
 	var obstacles: Array = _battle.get_obstacles()
 	for obstacle in obstacles:
-		var center: Vector3 = obstacle.get("position", Vector3.ZERO) + Vector3.UP * 0.4
+		var obstacle_pos: Vector3 = obstacle.get("position", Vector3.ZERO)
+		var center: Vector3 = obstacle_pos + Vector3.UP * 0.4
 		var radius := float(obstacle.get("radius", 0.0))
 		var previous := center + Vector3(radius, 0.0, 0.0)
 		for segment in range(1, 17):
@@ -789,6 +829,123 @@ func _append_obstacles(lines: Array) -> void:
 			var point := center + Vector3(cos(angle), 0.0, sin(angle)) * radius
 			_line(lines, previous, point, PaletteData.color("fx.impact"))
 			previous = point
+		if absf(obstacle_pos.y) > 0.001:
+			_circle(lines, obstacle_pos, radius, PaletteData.color("fx.impact"), 24, Vector3.FORWARD)
+			_circle(lines, obstacle_pos, radius, PaletteData.color("fx.impact"), 24, Vector3.RIGHT)
+
+## F3 3D volume overlay: per-ship altitude ring at its current y, drop-line to
+## the y=0 reference plane when off-plane, and a numeric y readout Label3D.
+func _append_altitude_debug(lines: Array) -> void:
+	var arena_half_y := 0.0
+	if _battle != null:
+		var raw_half_y = _battle.get("_arena_half_y")
+		if raw_half_y is float or raw_half_y is int:
+			arena_half_y = float(raw_half_y)
+	var readouts: Array = []
+	var visible_labels := 0
+	var disc_count := 0
+	var drop_count := int(_debug_3d_state.get("drop_lines", 0))
+	var label_color := PaletteData.color("ui.accent.bright")
+	var ring_color := PaletteData.with_alpha(PaletteData.color("ui.accent"), 0.5)
+	var drop_color := PaletteData.with_alpha(PaletteData.color("ui.accent"), 0.3)
+	var order_cfg: Dictionary = {}
+	if _battle != null and _battle.has_method("get_combat_config"):
+		var combat: Dictionary = _battle.get_combat_config()
+		if combat.get("orders", {}) is Dictionary:
+			order_cfg = combat["orders"]
+	var label_height_offset := maxf(float(order_cfg.get("altitude_label_height_offset", 3.0)), 0.5)
+	var cam_dist := 100.0
+	if _battle != null:
+		var cam_node = _battle.get("_camera")
+		if cam_node != null and is_instance_valid(cam_node):
+			cam_dist = maxf(float(cam_node.get("distance")), 10.0)
+	var desired_count := 0
+	if arena_half_y > 0.0:
+		var cam_pos := Vector3.ZERO
+		var fov_deg := 46.0
+		var viewport_h := 900.0
+		var cam_node = _battle.get("_camera") if _battle != null else null
+		if cam_node != null and is_instance_valid(cam_node):
+			cam_pos = cam_node.global_position
+			fov_deg = float(cam_node.get("fov"))
+			var vp = cam_node.get_viewport()
+			if vp != null:
+				viewport_h = maxf(float(vp.get_visible_rect().size.y), 1.0)
+		for node in get_tree().get_nodes_in_group("combat_ships"):
+			var ship := node as ShipController
+			if ship == null or not ship.alive:
+				continue
+			var pos := ship.global_position
+			var ring_radius := maxf(ship.visual_radius * 1.55, 1.0)
+			_circle(lines, pos, ring_radius, ring_color, 32, Vector3.UP)
+			disc_count += 1
+			if absf(pos.y) > 0.05:
+				_line(lines, pos, Vector3(pos.x, 0.0, pos.z), drop_color)
+				drop_count += 1
+			var text := "y %+.0f m" % pos.y
+			readouts.append(text)
+			_ensure_y_label_pool(desired_count + 1)
+			var label := _y_label_pool[desired_count]
+			var bar_offset := maxf(float(ship.get("_bar_vertical_offset")), 3.0)
+			var label_pos := Vector3(pos.x, pos.y + bar_offset + 1.8, pos.z)
+			var dist_to_label := maxf(cam_pos.distance_to(label_pos), 5.0) if cam_pos != Vector3.ZERO else cam_dist
+			var world_per_px := (2.0 * dist_to_label * tan(deg_to_rad(fov_deg * 0.5))) / viewport_h
+			label.visible = true
+			label.text = text
+			label.font_size = 20
+			label.pixel_size = maxf((16.0 * world_per_px) / 20.0, 0.0005)
+			label.position = label_pos
+			desired_count += 1
+			visible_labels += 1
+	for index in range(desired_count, _y_label_pool.size()):
+		if is_instance_valid(_y_label_pool[index]):
+			_y_label_pool[index].visible = false
+	_debug_3d_state["altitude_discs"] = disc_count
+	_debug_3d_state["drop_lines"] = drop_count
+	_debug_3d_state["y_readouts"] = readouts
+	_debug_3d_state["y_labels_visible"] = visible_labels
+	_debug_3d_state["steering_vertical_vectors"] = 0 if arena_half_y <= 0.0 else int(_debug_3d_state.get("steering_vertical_vectors", 0))
+
+func _ensure_y_label_pool(count: int) -> void:
+	if _y_labels_root == null or not is_instance_valid(_y_labels_root):
+		_y_labels_root = Node3D.new()
+		_y_labels_root.name = "AltitudeReadouts"
+		add_child(_y_labels_root)
+	while _y_label_pool.size() < count:
+		var label := Label3D.new()
+		label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		label.no_depth_test = true
+		label.font_size = 28
+		label.outline_size = 6
+		label.render_priority = 4
+		label.modulate = PaletteData.color("ui.accent.bright")
+		label.outline_modulate = PaletteData.color("scene.background")
+		label.pixel_size = 0.09
+		_y_labels_root.add_child(label)
+		_y_label_pool.append(label)
+
+func _hide_altitude_labels() -> void:
+	for label in _y_label_pool:
+		if label != null and is_instance_valid(label):
+			label.visible = false
+
+func get_3d_debug_state() -> Dictionary:
+	return _debug_3d_state.duplicate(true)
+
+func _circle(lines: Array, center: Vector3, radius: float, color: Color, segments: int, normal: Vector3) -> void:
+	var basis_normal := normal.normalized() if normal.length_squared() > 0.0001 else Vector3.UP
+	var tangent_a := basis_normal.cross(Vector3.RIGHT)
+	if tangent_a.length_squared() < 0.0001:
+		tangent_a = basis_normal.cross(Vector3.FORWARD)
+	tangent_a = tangent_a.normalized()
+	var tangent_b := basis_normal.cross(tangent_a).normalized()
+	var count := maxi(segments, 6)
+	var previous := center + tangent_a * radius
+	for i in range(1, count + 1):
+		var angle := TAU * float(i) / float(count)
+		var point := center + (tangent_a * cos(angle) + tangent_b * sin(angle)) * radius
+		_line(lines, previous, point, color)
+		previous = point
 
 func _commit(instance: MeshInstance3D, mesh: ImmediateMesh, lines: Array) -> void:
 	mesh.clear_surfaces()
@@ -816,6 +973,8 @@ func _arrow(lines: Array, start: Vector3, finish: Vector3, color: Color) -> void
 	var vector_length := direction.length()
 	direction = direction / vector_length
 	var side := Vector3(-direction.z, 0.0, direction.x)
+	if side.length_squared() < 0.000001:
+		side = Vector3.RIGHT if absf(direction.y) > 0.5 else Vector3.UP
 	var head_size := minf(vector_length * 0.25, 1.2)
 	_line(lines, finish, finish - direction * head_size + side * head_size * 0.5, color)
 	_line(lines, finish, finish - direction * head_size - side * head_size * 0.5, color)

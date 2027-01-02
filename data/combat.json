@@ -90,7 +90,11 @@
     "pan_speed_fraction": 0.48,
     "drag_pan_fraction": 0.00135,
     "zoom_step_min": 5,
-    "zoom_step_fraction": 0.1
+    "zoom_step_fraction": 0.1,
+    "pitch_min_deg": 5.0,
+    "pitch_max_deg": 85.0,
+    "orbit_sensitivity": 0.006,
+    "pitch_key_speed_deg": 60.0
   },
   "engagement": {
     "standoff_fraction": 0.82,
@@ -612,6 +616,23 @@
     "obstacle_lookahead": 12,
     "obstacle_margin": 2.2,
     "ship_collision_radius_factor": 0.35
+  },
+  "orders": {
+    "altitude_drag_threshold_px": 24.0,
+    "altitude_sensitivity": 1.25,
+    "altitude_disc_radius": 9.0,
+    "altitude_disc_segments": 48,
+    "altitude_label_pixel_size": 0.09,
+    "altitude_label_height_offset": 3.0,
+    "altitude_field_step": 1.0
+  },
+  "ai_commander": {
+    "altitude_enabled": true,
+    "evaluation_interval_ticks": 90,
+    "min_vertical_offset": 25.0,
+    "min_half_y_fraction": 0.05,
+    "sensor_range_fraction": 1.0,
+    "climb_band_fraction": 0.9
   },
   "formations": {
     "default_template": "line",

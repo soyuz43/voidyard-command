@@ -36,8 +36,9 @@ func setup(
 	template_id = p_template_id
 	template = p_template
 	mode = p_mode
-	anchor = Vector3(start_anchor.x, 0.0, start_anchor.z)
-	destination = Vector3(p_destination.x, 0.0, p_destination.z)
+	# Interim: horizontal templates translated to the 3D anchor altitude (y).
+	anchor = Vector3(start_anchor.x, start_anchor.y, start_anchor.z)
+	destination = Vector3(p_destination.x, p_destination.y, p_destination.z)
 	var flat_heading := Vector3(p_heading.x, 0.0, p_heading.z)
 	heading = flat_heading.normalized() if flat_heading.length_squared() > 0.0001 else Vector3.FORWARD
 	member_count = members.size()
@@ -62,7 +63,7 @@ func tick(delta: float, hold: bool = false) -> void:
 	if arrived or hold or speed <= 0.0:
 		anchor_velocity = Vector3.ZERO
 		return
-	var offset := Vector3(destination.x - anchor.x, 0.0, destination.z - anchor.z)
+	var offset := destination - anchor
 	var distance := offset.length()
 	if distance <= arrival_radius:
 		anchor = destination
@@ -73,7 +74,7 @@ func tick(delta: float, hold: bool = false) -> void:
 	var step := minf(speed * delta, distance)
 	anchor += direction * step
 	anchor_velocity = direction * speed
-	if Vector3(destination.x - anchor.x, 0.0, destination.z - anchor.z).length() <= arrival_radius:
+	if (destination - anchor).length() <= arrival_radius:
 		anchor = destination
 		arrived = true
 		anchor_velocity = Vector3.ZERO

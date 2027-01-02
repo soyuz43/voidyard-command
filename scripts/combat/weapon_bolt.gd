@@ -151,4 +151,5 @@ func _face_target() -> void:
 		_face_direction(direction.normalized())
 
 func _face_direction(direction: Vector3) -> void:
-	look_at(global_position + direction, Vector3.UP)
+	var up := Vector3.UP if absf(direction.y) < 0.999 else Vector3.FORWARD
+	look_at(global_position + direction, up)

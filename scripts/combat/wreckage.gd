@@ -11,6 +11,7 @@ var linear_damp: float = 0.02
 var angular_damp: float = 0.12
 var arena_half_x: float = 0.0
 var arena_half_z: float = 0.0
+var arena_half_y: float = 0.0
 var source_ship_key: String = ""
 var source_display_name: String = ""
 var source_team: int = 0
@@ -30,6 +31,7 @@ func configure(
 	angular_velocity = p_angular_velocity
 	arena_half_x = maxf(float(p_bounds.get("half_x", 0.0)), 0.0)
 	arena_half_z = maxf(float(p_bounds.get("half_z", 0.0)), 0.0)
+	arena_half_y = maxf(float(p_bounds.get("half_y", 0.0)), 0.0)
 	linear_damp = maxf(float(p_damping.get("linear_damp", 0.02)), 0.0)
 	angular_damp = maxf(float(p_damping.get("angular_damp", 0.12)), 0.0)
 	source_ship_key = str(p_source.get("ship_key", ""))
@@ -57,7 +59,10 @@ func _process(delta: float) -> void:
 		next_position.x = clampf(next_position.x, -arena_half_x, arena_half_x)
 	if arena_half_z > 0.0:
 		next_position.z = clampf(next_position.z, -arena_half_z, arena_half_z)
-	next_position.y = 0.0
+	if arena_half_y > 0.0:
+		next_position.y = clampf(next_position.y, -arena_half_y, arena_half_y)
+	else:
+		next_position.y = 0.0
 	var angular_speed := angular_velocity.length()
 	if angular_speed > 0.0001:
 		var axis := angular_velocity / angular_speed
